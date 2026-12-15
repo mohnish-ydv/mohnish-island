@@ -214,6 +214,17 @@ object CoreCommandHandler {
         DiagLog.log(DiagLog.STATE, "core command $command")
         when (command) {
             CoreCommand.MASTER_ON -> {
+                // Re-verify after the disk reload above: a stale or
+                // reordered MASTER_ON must never resurrect the
+                // island after the owner turned master off.
+                if (!Prefs.masterEnabled) {
+                    DiagLog.log(
+                        DiagLog.STATE,
+                        "MASTER_ON ignored: master_enabled=false on disk"
+                    )
+                    CoreStatus.write(app, force = true)
+                    return
+                }
                 IslandService.intentionalStop = false
                 IslandState.refreshMaster()
                 IslandService.armHeartbeat(app)
@@ -240,9 +251,17 @@ object CoreCommandHandler {
                 if (Prefs.masterEnabled) {
                     OverlayController.refreshVisibility()
                 }
+                // Banner desire may have flipped with the prefs
+                // (notifications/block-banner toggles): reconcile
+                // here too, not only on the explicit command.
+                HeadsUpBlock.reconcile(app, "prefs-changed") {
+                    CoreStatus.write(app)
+                }
             }
             CoreCommand.PREVIEW -> {
-                if (key != null) {
+                // Master off: no service start, no overlay attach,
+                // no poller — previews never resurrect the island.
+                if (key != null && Prefs.masterEnabled) {
                     IslandService.start(app)
                     OverlayController.attach(app)
                     Previews.show(app, key)
@@ -252,7 +271,7 @@ object CoreCommandHandler {
                 val capsuleEvent = CapsuleEvent.entries.firstOrNull {
                     it.name == event
                 }
-                if (capsuleEvent != null) {
+                if (capsuleEvent != null && Prefs.masterEnabled) {
                     IslandService.start(app)
                     OverlayController.attach(app)
                     CapsuleHub.fire(
@@ -265,7 +284,7 @@ object CoreCommandHandler {
             }
             CoreCommand.CALIBRATION_CHANGED -> {
                 IslandState.bumpCalibration()
-                if (preview) {
+                if (preview && Prefs.masterEnabled) {
                     IslandService.start(app)
                     OverlayController.attach(app)
                     // Show a pill so calibration is visible live.

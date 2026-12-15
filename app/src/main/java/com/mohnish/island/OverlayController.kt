@@ -328,6 +328,15 @@ object OverlayController {
         val app = context.applicationContext
         appContext = app
         Prefs.init(app)
+        // Master off (fresh disk read — the UI process may have
+        // toggled it): never attach a window or start the gate
+        // poller, whoever asked (preview/calibration/service).
+        // MASTER_ON re-attaches and registers everything then.
+        Prefs.reloadFromDisk()
+        if (!Prefs.masterEnabled) {
+            DiagLog.log(DiagLog.WINDOW, "attach skipped: master off")
+            return
+        }
         reconcileAccessibility()
         registerAccessibilityObserver(app)
         DiagLog.init(app)

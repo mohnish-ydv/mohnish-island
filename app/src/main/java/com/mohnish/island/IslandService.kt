@@ -52,6 +52,20 @@ class IslandService : Service() {
         // startForeground stays unguarded: swallowing its failure
         // would only trade it for an FGS-start-timeout crash.
         LaunchGuard.run("service-create-prefs") { Prefs.init(this) }
+        // Master guard BEFORE arming any net/source/overlay: a
+        // stale start after master-off must not resurrect nets.
+        // Fresh disk read (UI process may have toggled it).
+        // startForeground still runs first-class: an FGS start
+        // that never goes foreground crashes the app.
+        LaunchGuard.run("service-create-prefsReload") {
+            Prefs.reloadFromDisk()
+        }
+        if (!Prefs.masterEnabled) {
+            intentionalStop = true
+            startForegroundWithNotification()
+            stopSelf()
+            return
+        }
         intentionalStop = false
         startForegroundWithNotification()
         LaunchGuard.run("service-create-heartbeat") { armHeartbeat(this) }
@@ -82,6 +96,9 @@ class IslandService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         LaunchGuard.run("service-start-prefs") { Prefs.init(this) }
+        LaunchGuard.run("service-start-prefsReload") {
+            Prefs.reloadFromDisk()
+        }
         val master = try {
             Prefs.masterEnabled
         } catch (t: Throwable) {

@@ -55,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -151,13 +152,26 @@ fun rememberCoreStatus(refresh: Int): CoreStatusSnapshot? {
     var snapshot by remember(refresh) {
         mutableStateOf(CoreStatus.read(context))
     }
+    // Freshness tick (QA v4.2.13): when core is dead the snapshot
+    // file never changes, so re-reading yields an EQUAL snapshot
+    // and structural-equality state never recomposes — fresh()
+    // would freeze on its first verdict and a dead core would
+    // look bound forever. The tick state is read below (subscribing
+    // the caller) and bumped every poll, forcing recomposition so
+    // fresh() re-evaluates against the current time each second.
+    var tickMs by remember(refresh) {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
     LaunchedEffect(refresh) {
         CoreCommand.send(context, CoreCommand.STATUS_REQUEST)
         while (true) {
             snapshot = CoreStatus.read(context)
+            tickMs = System.currentTimeMillis()
             delay(1_000)
         }
     }
+    @Suppress("UNUSED_EXPRESSION")
+    tickMs // read = subscribe caller to the freshness tick
     return snapshot
 }
 

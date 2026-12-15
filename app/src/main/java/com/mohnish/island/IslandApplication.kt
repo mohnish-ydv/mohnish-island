@@ -46,6 +46,13 @@ class IslandApplication : Application() {
                 if (Prefs.masterEnabled) {
                     OverlayController.refreshVisibility()
                 }
+                // FileObserver path (missed command): banner
+                // desire may have flipped — reconcile like
+                // PREFS_CHANGED does. Own writes never reach here
+                // (overrides already equal disk, reload = no-op).
+                HeadsUpBlock.reconcile(this, "prefs-reloaded") {
+                    CoreStatus.write(this)
+                }
                 CoreStatus.write(this)
             }
             Prefs.startFileObserver()

@@ -6,6 +6,8 @@ import android.os.FileObserver
 import android.os.Handler
 import android.os.Looper
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.channels.FileLock
 
 /** All preferences, keys/defaults transcribed from the feature spec. */
 object Prefs {
@@ -115,29 +117,150 @@ object Prefs {
         }
     }
 
+    // ---- Single-writer-safe merged writes (QA v4.2.13 critical) ----
+    // SharedPreferences caches the WHOLE map per process and commit()
+    // rewrites the whole XML from that cache. With core + :ui both
+    // alive, a stale process writing any key resurrects every value
+    // the other process changed since (e.g. core cache still held
+    // master_enabled=true, so any core write rewrote the file with
+    // master back ON after the owner turned it off in settings).
+    // Fix: every write, under a cross-process file lock, re-reads
+    // the latest disk XML, merges ONLY this write's keys onto that
+    // snapshot (disk is the base, never the stale cache), then
+    // commits an editor that forces this process's cache to exactly
+    // the merged map. Neither process can revert the other's keys,
+    // and keys deleted on disk are not resurrected from cache.
+    private val writeLock = Any()
+    private var writeDepth = 0 // guarded by writeLock
+
+    private fun readDiskMap(): Map<String, Any?>? {
+        val file = prefsFile() ?: return null
+        repeat(3) { attempt ->
+            try {
+                if (!file.exists()) return emptyMap()
+                return PrefsXmlParser.parse(file.readText())
+            } catch (t: Throwable) {
+                if (attempt < 2) {
+                    try { Thread.sleep(10) } catch (ignored: Throwable) { }
+                }
+            }
+        }
+        return null
+    }
+
+    /** Run [block] holding the cross-process prefs file lock.
+     *  Reentrant within this process via [writeDepth] (a second
+     *  FileLock attempt in the same JVM would throw
+     *  OverlappingFileLockException). Lock failure degrades to
+     *  merge-only, which still fixes the sequential stale case. */
+    private fun <T> withPrefsFileLock(block: () -> T): T {
+        synchronized(writeLock) {
+            if (writeDepth > 0) {
+                writeDepth++
+                try { return block() } finally { writeDepth-- }
+            }
+            var raf: RandomAccessFile? = null
+            var lock: FileLock? = null
+            try {
+                val dir = prefsFile()?.parentFile
+                if (dir != null) {
+                    dir.mkdirs()
+                    raf = RandomAccessFile(
+                        File(dir, "$PREFS_NAME.lock"), "rw"
+                    )
+                    lock = raf.channel.lock()
+                }
+            } catch (t: Throwable) {
+                lock = null // merge-only fallback, never block a write
+            }
+            writeDepth = 1
+            try {
+                return block()
+            } finally {
+                writeDepth = 0
+                try { lock?.release() } catch (t: Throwable) { }
+                try { raf?.close() } catch (t: Throwable) { }
+            }
+        }
+    }
+
+    private fun editorPut(
+        editor: SharedPreferences.Editor, key: String, value: Any?
+    ) {
+        when (value) {
+            is Boolean -> editor.putBoolean(key, value)
+            is Int -> editor.putInt(key, value)
+            is Long -> editor.putLong(key, value)
+            is Float -> editor.putFloat(key, value)
+            is String -> editor.putString(key, value)
+            is Set<*> -> editor.putStringSet(
+                key, value.filterIsInstance<String>().toSet()
+            )
+            null -> editor.remove(key)
+            else -> editor.putString(key, value.toString())
+        }
+    }
+
+    /**
+     * The ONLY write path. [writes] maps key -> value (null removes).
+     * Merges onto the latest disk snapshot under the file lock, so
+     * a stale cache in either process can never revert keys the
+     * other process owns. Returns the merged full map.
+     */
+    internal fun writeMerged(
+        writes: Map<String, Any?>,
+        removals: Set<String> = emptySet()
+    ): Map<String, Any?> {
+        val real = spRef
+        if (real == null) {
+            // Pre-init / unit tests: in-memory fallback only.
+            val editor = fallback.edit()
+            for ((k, v) in writes) editorPut(editor, k, v)
+            for (k in removals) editor.remove(k)
+            editor.commit()
+            noteWrites(writes, removals)
+            return fallback.all
+        }
+        val merged = withPrefsFileLock {
+            val disk = readDiskMap()
+                // Torn/unreadable disk after retries: fall back to
+                // the freshest snapshot we have rather than lose
+                // the write or wipe the file.
+                ?: overrides ?: real.all
+            val result = PrefsMerge.merge(disk, writes, removals)
+            val editor = real.edit()
+            // Force cache == merged: drop stale-only keys (deleted
+            // on disk or never committed) so commit() cannot
+            // resurrect them, then write every merged entry.
+            for (staleKey in real.all.keys) {
+                if (staleKey !in result) editor.remove(staleKey)
+            }
+            for ((k, v) in result) editorPut(editor, k, v)
+            editor.commit()
+            result
+        }
+        synchronized(overrideLock) { overrides = merged }
+        scheduleCoreNotify()
+        return merged
+    }
+
     private fun putBool(key: String, v: Boolean) {
-        sp.edit().putBoolean(key, v).commit()
-        noteWrites(mapOf(key to v))
+        writeMerged(mapOf(key to v))
     }
     private fun putInt(key: String, v: Int) {
-        sp.edit().putInt(key, v).commit()
-        noteWrites(mapOf(key to v))
+        writeMerged(mapOf(key to v))
     }
     private fun putLong(key: String, v: Long) {
-        sp.edit().putLong(key, v).commit()
-        noteWrites(mapOf(key to v))
+        writeMerged(mapOf(key to v))
     }
     private fun putFloat(key: String, v: Float) {
-        sp.edit().putFloat(key, v).commit()
-        noteWrites(mapOf(key to v))
+        writeMerged(mapOf(key to v))
     }
     private fun putString(key: String, v: String) {
-        sp.edit().putString(key, v).commit()
-        noteWrites(mapOf(key to v))
+        writeMerged(mapOf(key to v))
     }
     private fun putStringSet(key: String, v: Set<String>) {
-        sp.edit().putStringSet(key, v).commit()
-        noteWrites(mapOf(key to v.toSet()))
+        writeMerged(mapOf(key to v.toSet()))
     }
 
     private fun prefsFile(): File? = appContext?.let {
@@ -228,21 +351,13 @@ object Prefs {
                 // them over instead of silently reverting them
                 // (QA v4.2.10).
                 val pending = fallback.all
-                if (pending.isNotEmpty()) {
-                    val editor = real.edit()
-                    for ((k, v) in pending) when (v) {
-                        is Boolean -> editor.putBoolean(k, v)
-                        is Int -> editor.putInt(k, v)
-                        is Long -> editor.putLong(k, v)
-                        is Float -> editor.putFloat(k, v)
-                        is String -> editor.putString(k, v)
-                        is Set<*> -> editor.putStringSet(
-                            k, v.filterIsInstance<String>().toSet()
-                        )
-                    }
-                    editor.commit()
-                }
                 spRef = real
+                if (pending.isNotEmpty()) {
+                    // Merged write: pre-init values land on top of
+                    // the latest disk snapshot, never reverting
+                    // keys the other process wrote meanwhile.
+                    writeMerged(pending)
+                }
                 migrateCalibration()
                 migrateThemeMode()
             } catch (t: Throwable) {
@@ -266,18 +381,19 @@ object Prefs {
      */
     private fun migrateCalibration() {
         if (int("calibration_version", 1) >= 2) return
-        val e = sp.edit()
+        val removals = mutableSetOf<String>()
         for (profile in listOf("portrait", "landscape", "unfolded_portrait", "unfolded_landscape")) {
-            e.remove("calibration_${profile}_enabled")
-                .remove("calibration_${profile}_alignment")
-                .remove("calibration_${profile}_horizontal")
-                .remove("calibration_${profile}_vertical")
-                .remove("calibration_${profile}_width")
-                .remove("calibration_${profile}_height")
-                .remove("calibration_${profile}_expanded_below_status")
+            removals += listOf(
+                "calibration_${profile}_enabled",
+                "calibration_${profile}_alignment",
+                "calibration_${profile}_horizontal",
+                "calibration_${profile}_vertical",
+                "calibration_${profile}_width",
+                "calibration_${profile}_height",
+                "calibration_${profile}_expanded_below_status"
+            )
         }
-        e.putInt("calibration_version", 2).commit()
-        noteWrites(mapOf("calibration_version" to 2))
+        writeMerged(mapOf("calibration_version" to 2), removals)
     }
 
     /**
@@ -289,16 +405,15 @@ object Prefs {
     private fun migrateThemeMode() {
         val version = int("theme_mode_migration_v4211", 0)
         if (version >= 1) return
-        sp.edit()
-            .putString(
-                "theme_mode",
-                SettingsThemeLogic.migratedMode(
+        writeMerged(
+            mapOf(
+                "theme_mode" to SettingsThemeLogic.migratedMode(
                     string("theme_mode", "System") ?: "System",
                     version
-                )
+                ),
+                "theme_mode_migration_v4211" to 1
             )
-            .putInt("theme_mode_migration_v4211", 1)
-            .commit()
+        )
     }
 
     // ---- ColorOS keep-alive checklist (user-confirmed where no API) ----
@@ -578,16 +693,7 @@ object Prefs {
     )
 
     fun saveCalibration(profile: String, c: Calibration) {
-        sp.edit()
-            .putBoolean("calibration_${profile}_enabled", c.enabled)
-            .putString("calibration_${profile}_alignment", c.alignment)
-            .putFloat("calibration_${profile}_horizontal", c.horizontal)
-            .putFloat("calibration_${profile}_vertical", c.vertical)
-            .putFloat("calibration_${profile}_width", c.width)
-            .putFloat("calibration_${profile}_height", c.height)
-            .putBoolean("calibration_${profile}_expanded_below_status", c.expandedBelowStatus)
-            .commit()
-        noteWrites(
+        writeMerged(
             mapOf(
                 "calibration_${profile}_enabled" to c.enabled,
                 "calibration_${profile}_alignment" to c.alignment,
@@ -625,6 +731,28 @@ object Prefs {
     )
 }
 
+
+/**
+ * Pure merge for single-writer-safe prefs writes: the latest disk
+ * snapshot is the base and only the writer's own keys are applied
+ * on top. A stale writer's cache is never an input, so it cannot
+ * revert keys another process changed or deleted. Unit-tested
+ * with two simulated stale writers.
+ */
+object PrefsMerge {
+    fun merge(
+        disk: Map<String, Any?>,
+        writes: Map<String, Any?>,
+        removals: Set<String> = emptySet()
+    ): Map<String, Any?> {
+        val out = LinkedHashMap<String, Any?>(disk)
+        for ((k, v) in writes) {
+            if (v == null) out.remove(k) else out[k] = v
+        }
+        for (k in removals) out.remove(k)
+        return out
+    }
+}
 
 /**
  * Parser for the SharedPreferences XML format, used by the core
