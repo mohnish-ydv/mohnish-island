@@ -16,6 +16,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -95,6 +96,9 @@ class IslandService : Service() {
         startForegroundWithNotification()
         LaunchGuard.run("service-start-heartbeat") { armHeartbeat(this) }
         LaunchGuard.run("service-start-crashNet") { armCrashNet(this) }
+        LaunchGuard.run("service-start-watchdog") {
+            scheduleWatchdogJob(this)
+        }
         LaunchGuard.run("service-start-overlay") {
             OverlayController.attach(this)
         }
@@ -114,8 +118,14 @@ class IslandService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Recents swipe: direct restart while still foreground (legal),
-        // immediate exact-alarm net as backup. Distinct PI from heartbeat.
+        // Recents swipe: with the :ui split this should now only
+        // fire for the core task itself, but keep every net armed:
+        // direct restart while still foreground (legal), immediate
+        // exact-alarm net as backup. Distinct PI from heartbeat.
+        // Fresh master read: the UI process may have toggled it.
+        LaunchGuard.run("taskRemoved-prefsReload") {
+            Prefs.reloadFromDisk()
+        }
         if (Prefs.masterEnabled && !intentionalStop) {
             try {
                 startForegroundService(Intent(this, IslandService::class.java))
@@ -129,6 +139,10 @@ class IslandService : Service() {
 
     override fun onDestroy() {
         verifyHandler.removeCallbacks(bannerVerify)
+        // Fresh master read (v4.2.13): never resurrect after the
+        // owner turned the island off from the UI process, and
+        // never skip a restart because core prefs were stale.
+        LaunchGuard.run("destroy-prefsReload") { Prefs.reloadFromDisk() }
         if (Prefs.masterEnabled && !intentionalStop) {
             scheduleRestart(this, 400)
         }
@@ -148,8 +162,13 @@ class IslandService : Service() {
         nm?.createNotificationChannel(channel)
         val openIntent = PendingIntent.getActivity(
             this, 0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
+            Intent(this, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            ),
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
         )
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Mohnish Island")
@@ -210,7 +229,9 @@ class IslandService : Service() {
                 // Background FGS start blocked: heartbeat net (never the
                 // immediate PI, which must stay free for swipe restarts).
                 Log.w(TAG, "FGS start blocked, heartbeat will retry", e)
-                armHeartbeat(context)
+                // Never push an existing sooner heartbeat later:
+                // that would delay the very retry we depend on.
+                armHeartbeat(context, onlyIfSooner = true)
             }
         }
 
@@ -230,6 +251,7 @@ class IslandService : Service() {
             try {
                 context.stopService(Intent(context, IslandService::class.java))
             } catch (e: Exception) { /* ignore */ }
+            CoreStatus.write(context, force = true)
         }
 
         fun scheduleRestart(context: Context, delayMs: Long) =
@@ -248,10 +270,72 @@ class IslandService : Service() {
             }
         }
 
-        fun armHeartbeat(context: Context) {
+        /** Elapsed-realtime trigger of the pending heartbeat, 0 = none. */
+        @Volatile var nextHeartbeatTriggerMs: Long = 0L
+            private set
+
+        /**
+         * Pure heartbeat decision (unit-tested): a blocked-start
+         * retry must never move an existing sooner alarm later.
+         */
+        fun heartbeatShouldArm(
+            nowElapsedMs: Long,
+            existingTriggerMs: Long,
+            delayMs: Long,
+            onlyIfSooner: Boolean
+        ): Boolean {
+            if (!onlyIfSooner) return true
+            if (existingTriggerMs <= nowElapsedMs) return true
+            return nowElapsedMs + delayMs < existingTriggerMs
+        }
+
+        fun armHeartbeat(context: Context, onlyIfSooner: Boolean = false) {
             Prefs.init(context)
             if (Prefs.masterEnabled && !intentionalStop) {
-                scheduleAlarm(context, HEARTBEAT_MS, PI_HEARTBEAT)
+                val now = SystemClock.elapsedRealtime()
+                if (heartbeatShouldArm(
+                        now, nextHeartbeatTriggerMs,
+                        HEARTBEAT_MS, onlyIfSooner
+                    )
+                ) {
+                    scheduleAlarm(context, HEARTBEAT_MS, PI_HEARTBEAT)
+                } else {
+                    DiagLog.log(
+                        DiagLog.STATE,
+                        "heartbeat kept sooner existing alarm"
+                    )
+                }
+            }
+        }
+
+        /** Alarm kind per PendingIntent request code (pure). */
+        fun alarmKind(requestCode: Int): String = when (requestCode) {
+            PI_IMMEDIATE -> "immediate"
+            PI_HEARTBEAT -> "heartbeat"
+            PI_CRASH -> "crash"
+            else -> "unknown"
+        }
+
+        fun alarmAction(kind: String): String =
+            "com.mohnish.island.action.RESTART.$kind"
+
+        fun kindFromAction(action: String?): String {
+            val prefix = "com.mohnish.island.action.RESTART."
+            return if (action != null && action.startsWith(prefix)) {
+                action.removePrefix(prefix).ifBlank { "unknown" }
+            } else "unknown"
+        }
+
+        /**
+         * Restart intent distinguished by action + data per alarm
+         * kind, so PendingIntent identity can never merge the
+         * immediate / heartbeat / crash nets into one.
+         */
+        private fun restartIntent(context: Context, requestCode: Int): Intent {
+            val kind = alarmKind(requestCode)
+            return Intent(context, RestartReceiver::class.java).apply {
+                action = alarmAction(kind)
+                data = Uri.parse("island://restart/$kind")
             }
         }
 
@@ -259,10 +343,13 @@ class IslandService : Service() {
             try {
                 val am = context.getSystemService(AlarmManager::class.java) ?: return
                 val pending = PendingIntent.getBroadcast(
-                    context, requestCode, Intent(context, RestartReceiver::class.java),
+                    context, requestCode, restartIntent(context, requestCode),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 val trigger = SystemClock.elapsedRealtime() + delayMs
+                if (requestCode == PI_HEARTBEAT) {
+                    nextHeartbeatTriggerMs = trigger
+                }
                 if (Build.VERSION.SDK_INT >= 31 && am.canScheduleExactAlarms()) {
                     am.setExactAndAllowWhileIdle(
                         AlarmManager.ELAPSED_REALTIME_WAKEUP, trigger, pending
@@ -281,10 +368,13 @@ class IslandService : Service() {
             try {
                 val am = context.getSystemService(AlarmManager::class.java) ?: return
                 val pending = PendingIntent.getBroadcast(
-                    context, requestCode, Intent(context, RestartReceiver::class.java),
+                    context, requestCode, restartIntent(context, requestCode),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 am.cancel(pending)
+                if (requestCode == PI_HEARTBEAT) {
+                    nextHeartbeatTriggerMs = 0L
+                }
             } catch (e: Exception) { /* ignore */ }
         }
 
@@ -307,9 +397,17 @@ class IslandService : Service() {
                     .setPeriodic(15 * 60_000L)
                     .setPersisted(true)
                     .build()
-                scheduler.schedule(job)
+                val result = scheduler.schedule(job)
+                DiagLog.log(
+                    DiagLog.STATE,
+                    "watchdog job schedule result=$result"
+                )
             } catch (e: Exception) {
                 Log.w(TAG, "watchdog job schedule failed", e)
+                DiagLog.log(
+                    DiagLog.STATE,
+                    "watchdog job schedule FAILED ${e.javaClass.simpleName}"
+                )
             }
         }
     }
@@ -344,14 +442,26 @@ class IslandWatchdogJobService : JobService() {
 
 class RestartReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        // Alarm kind travels in the intent action/data (v4.2.13),
+        // so immediate / heartbeat / crash nets are distinguishable
+        // in logs and can never merge into one PendingIntent.
+        val kind = IslandService.kindFromAction(intent?.action)
         LaunchGuard.run("restart-prefs") { Prefs.init(context) }
+        LaunchGuard.run("restart-prefsReload") { Prefs.reloadFromDisk() }
         val master = try { Prefs.masterEnabled } catch (t: Throwable) {
             LaunchGuard.run("restart-masterRead") { throw t }; false
         }
+        DiagLog.log(
+            DiagLog.STATE,
+            "restart alarm kind=$kind master=$master"
+        )
         if (!master || IslandService.intentionalStop) return
         // Re-arm FIRST: the next SIGKILL must also leave a pending net.
         LaunchGuard.run("restart-heartbeat") {
             IslandService.armHeartbeat(context)
+        }
+        LaunchGuard.run("restart-crashNet") {
+            IslandService.armCrashNet(context)
         }
         LaunchGuard.run("restart-service") { IslandService.start(context) }
         LaunchGuard.run("restart-overlay") {
@@ -361,8 +471,41 @@ class RestartReceiver : android.content.BroadcastReceiver() {
             FlashlightSource.start(context, from = "restart")
         }
         LaunchGuard.run("restart-battery") { BatterySource.start(context) }
+        LaunchGuard.run("restart-capsule") { CapsuleHub.start(context) }
+        LaunchGuard.run("restart-media") { MediaSource.start(context) }
         LaunchGuard.run("restart-headsup") {
             HeadsUpBlock.reapply(context, "heartbeat", force = true)
+        }
+        LaunchGuard.run("restart-status") { CoreStatus.write(context) }
+    }
+}
+
+/**
+ * Exact-alarm permission granted/revoked in Settings: re-arm every
+ * net immediately so alarms convert between exact and inexact
+ * without waiting for the next service start.
+ */
+class ExactAlarmReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        LaunchGuard.run("exactAlarm-prefs") { Prefs.init(context) }
+        LaunchGuard.run("exactAlarm-prefsReload") {
+            Prefs.reloadFromDisk()
+        }
+        val allowed = IslandService.exactAlarmsAllowed(context)
+        DiagLog.log(DiagLog.STATE, "exact alarm permission allowed=$allowed")
+        if (Prefs.masterEnabled && !IslandService.intentionalStop) {
+            LaunchGuard.run("exactAlarm-heartbeat") {
+                IslandService.armHeartbeat(context)
+            }
+            LaunchGuard.run("exactAlarm-crashNet") {
+                IslandService.armCrashNet(context)
+            }
+            LaunchGuard.run("exactAlarm-service") {
+                IslandService.start(context)
+            }
+        }
+        LaunchGuard.run("exactAlarm-status") {
+            CoreStatus.write(context, force = true)
         }
     }
 }
@@ -370,17 +513,42 @@ class RestartReceiver : android.content.BroadcastReceiver() {
 class BootReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         LaunchGuard.run("boot-prefs") { Prefs.init(context) }
+        LaunchGuard.run("boot-prefsReload") { Prefs.reloadFromDisk() }
         val master = try { Prefs.masterEnabled } catch (t: Throwable) {
             LaunchGuard.run("boot-masterRead") { throw t }; false
         }
         when (intent?.action) {
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 if (!master) return
+                // Re-arm every net + source after an update: the
+                // update kills both processes, and nothing else is
+                // guaranteed to run until the owner opens the app.
+                LaunchGuard.run("package-replaced-heartbeat") {
+                    IslandService.armHeartbeat(context)
+                }
+                LaunchGuard.run("package-replaced-crashNet") {
+                    IslandService.armCrashNet(context)
+                }
+                LaunchGuard.run("package-replaced-watchdog") {
+                    IslandService.scheduleWatchdogJob(context)
+                }
                 LaunchGuard.run("package-replaced-flashlight") {
                     FlashlightSource.start(context, from = "package-replaced")
                 }
+                LaunchGuard.run("package-replaced-battery") {
+                    BatterySource.start(context)
+                }
+                LaunchGuard.run("package-replaced-capsule") {
+                    CapsuleHub.start(context)
+                }
+                LaunchGuard.run("package-replaced-media") {
+                    MediaSource.start(context)
+                }
                 LaunchGuard.run("package-replaced-service") {
                     IslandService.start(context)
+                }
+                LaunchGuard.run("package-replaced-overlay") {
+                    OverlayController.attach(context)
                 }
                 LaunchGuard.run("package-replaced-headsup") {
                     HeadsUpBlock.reapply(
@@ -392,9 +560,18 @@ class BootReceiver : android.content.BroadcastReceiver() {
                         context, "package-replaced", force = true
                     )
                 }
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    CapsuleHub.fire(CapsuleEvent.APP_UPDATED, "")
-                }, 1500)
+                // goAsync: keep the process alive for the delayed
+                // APP_UPDATED capsule instead of hoping it survives.
+                val pending = goAsync()
+                android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed({
+                        try {
+                            CapsuleHub.fire(CapsuleEvent.APP_UPDATED, "")
+                            CoreStatus.write(context)
+                        } finally {
+                            pending.finish()
+                        }
+                    }, 1500)
             }
             else -> if (master) {
                 LaunchGuard.run("boot-heartbeat") {
@@ -409,6 +586,10 @@ class BootReceiver : android.content.BroadcastReceiver() {
                 LaunchGuard.run("boot-battery") {
                     BatterySource.start(context)
                 }
+                LaunchGuard.run("boot-capsule") {
+                    CapsuleHub.start(context)
+                }
+                LaunchGuard.run("boot-media") { MediaSource.start(context) }
                 // Banner persistence: reapply heads_up=0 at boot,
                 // before any message can banner (grant write needs
                 // no Shizuku once self-granted).

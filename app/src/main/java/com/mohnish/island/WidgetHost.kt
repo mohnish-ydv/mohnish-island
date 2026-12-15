@@ -102,6 +102,10 @@ class WidgetConfigActivity : ComponentActivity() {
                                 try { host.deleteAppWidgetId(Prefs.selectedWidgetId) }
                                 catch (e: Exception) { /* ignore */ }
                                 Prefs.selectedWidgetId = 0
+                                CoreCommand.send(
+                                    this@WidgetConfigActivity,
+                                    CoreCommand.WIDGET_CHANGED
+                                )
                                 finish()
                             }
                             .padding(16.dp)
@@ -173,6 +177,7 @@ class WidgetConfigActivity : ComponentActivity() {
 
     private fun saveAndFinish() {
         Prefs.selectedWidgetId = pendingId
+        CoreCommand.send(this, CoreCommand.WIDGET_CHANGED)
         Toast.makeText(this, "Widget selected", Toast.LENGTH_SHORT).show()
         setResult(Activity.RESULT_OK)
         finish()

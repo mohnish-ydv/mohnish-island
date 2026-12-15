@@ -47,19 +47,23 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+        // UI process (:ui, v4.2.13): never touch core singletons.
+        // Ask core to refresh sources/service/overlay instead; the
+        // explicit command also wakes core after a force-stop-then-
+        // reopen, which is the one recovery Android allows.
+        LaunchGuard.run("activity-create-prefsReload") {
+            Prefs.reloadFromDisk()
+        }
         if (masterEnabledSafe()) {
-            // Belt-and-braces for force-stop-then-reopen: torch
-            // callback registers on this manual launch.
-            // v4.2.7: anchors isolated so the UI always opens.
-            LaunchGuard.run("activity-create-flashlight") {
-                FlashlightSource.start(this, from = "activity-create")
+            LaunchGuard.run("activity-create-coreRefresh") {
+                CoreCommand.send(
+                    this, CoreCommand.SOURCES_REFRESH,
+                    reason = "activity-create"
+                )
             }
-            LaunchGuard.run("activity-create-service") {
-                IslandService.start(this)
-            }
-            LaunchGuard.run("activity-create-overlay") {
-                OverlayController.attach(this)
-            }
+        }
+        LaunchGuard.run("activity-create-status") {
+            CoreCommand.send(this, CoreCommand.STATUS_REQUEST)
         }
         val showIntro = savedInstanceState == null
         SettingsThemeState.sync()
@@ -87,19 +91,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        LaunchGuard.run("activity-resume-prefsReload") {
+            Prefs.reloadFromDisk()
+        }
         if (masterEnabledSafe()) {
-            LaunchGuard.run("activity-resume-flashlight") {
-                FlashlightSource.start(this, from = "activity-resume")
+            LaunchGuard.run("activity-resume-coreRefresh") {
+                CoreCommand.send(
+                    this, CoreCommand.SOURCES_REFRESH,
+                    reason = "app-open"
+                )
             }
-            LaunchGuard.run("activity-resume-service") {
-                IslandService.start(this)
-            }
-            LaunchGuard.run("activity-resume-overlay") {
-                OverlayController.attach(this)
-            }
-            LaunchGuard.run("activity-resume-headsup") {
-                HeadsUpBlock.reapply(this, "app-open")
-            }
+        }
+        LaunchGuard.run("activity-resume-status") {
+            CoreCommand.send(this, CoreCommand.STATUS_REQUEST)
         }
     }
 }

@@ -51,6 +51,9 @@ class ExpressiveIslandAccessibilityService : AccessibilityService() {
         LaunchGuard.run("a11y-overlay") {
             OverlayController.onAccessibilityBound(this)
         }
+        LaunchGuard.run("a11y-status") {
+            CoreStatus.write(this, force = true)
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -559,6 +562,9 @@ class ExpressiveIslandAccessibilityService : AccessibilityService() {
         DiagLog.log(DiagLog.A11Y, "onUnbind")
         if (instance === this) instance = null
         OverlayController.onAccessibilityUnbound()
+        LaunchGuard.run("a11y-unbind-status") {
+            CoreStatus.write(this, force = true)
+        }
         // Toolbar buttons must disappear honestly when a11y dies.
         RecordingControlHub.refresh()
         // Warn if permission revoked (owner decision)

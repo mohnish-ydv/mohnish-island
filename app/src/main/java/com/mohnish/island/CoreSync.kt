@@ -1,0 +1,501 @@
+package com.mohnish.island
+
+import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import java.io.File
+import java.net.URLDecoder
+import java.net.URLEncoder
+
+/**
+ * v4.2.13 process split (Recents-swipe persistence).
+ *
+ * The settings UI runs in a separate `:ui` process (MainActivity /
+ * WidgetConfigActivity), so swiping the app card out of Recents kills
+ * only the UI process. Everything that keeps the island alive —
+ * foreground service, overlay windows, accessibility + notification
+ * listener services, event sources — stays in the core (main) process,
+ * which is the same arrangement dynamicSpot uses to survive the swipe.
+ *
+ * The two processes talk through:
+ *  - [CoreCommand]: explicit, non-exported broadcast intents from UI
+ *    to core (master on/off, previews, calibration, ...). An explicit
+ *    broadcast also wakes the core process if it is dead.
+ *  - [Prefs] commit() writes + a core-side XML reload override, so a
+ *    preference written in the UI process is what core getters return.
+ *  - [CoreStatus]: a small snapshot file written by core (bound
+ *    states, heads-up status, companion state, ...) that the UI reads
+ *    freshness-checked instead of touching core singletons that do
+ *    not exist in its process.
+ *
+ * Honest limit, unchanged: Force stop still stops everything until
+ * the owner opens the app again. No non-root app can survive that.
+ */
+object ProcessGuard {
+    enum class Kind { CORE, UI, OTHER }
+
+    @Volatile private var packageName: String? = null
+    @Volatile private var processName: String? = null
+
+    fun init(context: Context) {
+        packageName = context.packageName
+        processName = currentProcessName()
+    }
+
+    fun currentProcessName(): String? = try {
+        Application.getProcessName()
+    } catch (t: Throwable) {
+        null
+    }
+
+    /** Pure classification, unit-tested. */
+    fun classify(packageName: String?, processName: String?): Kind {
+        val proc = processName?.takeIf { it.isNotBlank() } ?: return Kind.CORE
+        val pkg = packageName?.takeIf { it.isNotBlank() }
+        if (pkg != null) {
+            return when (proc) {
+                pkg -> Kind.CORE
+                "$pkg:ui" -> Kind.UI
+                else -> Kind.OTHER
+            }
+        }
+        // Package unknown (very early / unit tests): the core process
+        // is the one without a ":suffix".
+        return when {
+            proc.endsWith(":ui") -> Kind.UI
+            ':' in proc -> Kind.OTHER
+            else -> Kind.CORE
+        }
+    }
+
+    fun kind(): Kind = classify(
+        packageName, processName ?: currentProcessName()
+    )
+
+    fun isCoreProcess(): Boolean = kind() == Kind.CORE
+    fun isUiProcess(): Boolean = kind() == Kind.UI
+}
+
+/** Commands the UI process may ask the core process to run. */
+object CoreCommand {
+    const val MASTER_ON = "MASTER_ON"
+    const val MASTER_OFF = "MASTER_OFF"
+    const val PREFS_CHANGED = "PREFS_CHANGED"
+    const val PREVIEW = "PREVIEW"
+    const val CAPSULE_PREVIEW = "CAPSULE_PREVIEW"
+    const val CALIBRATION_CHANGED = "CALIBRATION_CHANGED"
+    const val WIDGET_CHANGED = "WIDGET_CHANGED"
+    const val HEADSUP_RECONCILE = "HEADSUP_RECONCILE"
+    const val COMPANION_SET = "COMPANION_SET"
+    const val SOURCES_REFRESH = "SOURCES_REFRESH"
+    const val STATUS_REQUEST = "STATUS_REQUEST"
+
+    val KNOWN: Set<String> = setOf(
+        MASTER_ON, MASTER_OFF, PREFS_CHANGED, PREVIEW, CAPSULE_PREVIEW,
+        CALIBRATION_CHANGED, WIDGET_CHANGED, HEADSUP_RECONCILE,
+        COMPANION_SET, SOURCES_REFRESH, STATUS_REQUEST
+    )
+
+    fun isKnown(command: String?): Boolean = command in KNOWN
+
+    const val EXTRA_COMMAND = "command"
+    const val EXTRA_KEY = "key"
+    const val EXTRA_EVENT = "event"
+    const val EXTRA_BT_KIND = "btKind"
+    const val EXTRA_REASON = "reason"
+    const val EXTRA_ENABLED = "enabled"
+    const val EXTRA_USER_INITIATED = "userInitiated"
+    const val EXTRA_PREVIEW = "preview"
+
+    /**
+     * Send a command to core. From core itself this runs directly
+     * (no broadcast round-trip); from UI/other it is an explicit
+     * intent to the non-exported manifest receiver, which also
+     * starts the core process if it is not running.
+     */
+    fun send(
+        context: Context,
+        command: String,
+        key: String? = null,
+        event: String? = null,
+        btKind: String? = null,
+        reason: String? = null,
+        enabled: Boolean? = null,
+        userInitiated: Boolean = false,
+        preview: Boolean = false
+    ) {
+        if (!isKnown(command)) return
+        val app = context.applicationContext
+        if (ProcessGuard.isCoreProcess()) {
+            CoreCommandHandler.handle(
+                app, command, key, event, btKind, reason,
+                enabled, userInitiated, preview
+            )
+            return
+        }
+        try {
+            val intent = Intent().apply {
+                component = ComponentName(app, CoreCommandReceiver::class.java)
+                putExtra(EXTRA_COMMAND, command)
+                if (key != null) putExtra(EXTRA_KEY, key)
+                if (event != null) putExtra(EXTRA_EVENT, event)
+                if (btKind != null) putExtra(EXTRA_BT_KIND, btKind)
+                if (reason != null) putExtra(EXTRA_REASON, reason)
+                if (enabled != null) putExtra(EXTRA_ENABLED, enabled)
+                putExtra(EXTRA_USER_INITIATED, userInitiated)
+                putExtra(EXTRA_PREVIEW, preview)
+            }
+            app.sendBroadcast(intent)
+        } catch (t: Throwable) {
+            // Never let a sync failure crash the settings UI; the
+            // FileObserver backstop + next resume still converge.
+            android.util.Log.w(
+                "MohnishIsland",
+                "core command send failed $command ${t.javaClass.simpleName}"
+            )
+        }
+    }
+}
+
+/** Manifest receiver, exported=false, explicit intents only. */
+class CoreCommandReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (!ProcessGuard.isCoreProcess()) return
+        val command = intent?.getStringExtra(CoreCommand.EXTRA_COMMAND)
+        if (!CoreCommand.isKnown(command)) return
+        LaunchGuard.run("core-command-$command") {
+            CoreCommandHandler.handle(
+                context.applicationContext,
+                command!!,
+                key = intent.getStringExtra(CoreCommand.EXTRA_KEY),
+                event = intent.getStringExtra(CoreCommand.EXTRA_EVENT),
+                btKind = intent.getStringExtra(CoreCommand.EXTRA_BT_KIND),
+                reason = intent.getStringExtra(CoreCommand.EXTRA_REASON),
+                enabled = if (intent.hasExtra(CoreCommand.EXTRA_ENABLED)) {
+                    intent.getBooleanExtra(CoreCommand.EXTRA_ENABLED, false)
+                } else null,
+                userInitiated = intent.getBooleanExtra(
+                    CoreCommand.EXTRA_USER_INITIATED, false
+                ),
+                preview = intent.getBooleanExtra(
+                    CoreCommand.EXTRA_PREVIEW, false
+                )
+            )
+        }
+    }
+}
+
+object CoreCommandHandler {
+    private val handler = Handler(Looper.getMainLooper())
+
+    fun handle(
+        context: Context,
+        command: String,
+        key: String? = null,
+        event: String? = null,
+        btKind: String? = null,
+        reason: String? = null,
+        enabled: Boolean? = null,
+        userInitiated: Boolean = false,
+        preview: Boolean = false
+    ) {
+        if (!ProcessGuard.isCoreProcess()) return
+        val app = context.applicationContext
+        Prefs.init(app)
+        DiagLog.init(app)
+        // Every command first converges core preferences with what
+        // the UI process committed to disk.
+        Prefs.reloadFromDisk()
+        DiagLog.log(DiagLog.STATE, "core command $command")
+        when (command) {
+            CoreCommand.MASTER_ON -> {
+                IslandService.intentionalStop = false
+                IslandState.refreshMaster()
+                IslandService.armHeartbeat(app)
+                IslandService.start(app)
+                OverlayController.attach(app)
+                OverlayController.refreshVisibility()
+                startSources(app, "master-on")
+                HeadsUpBlock.reconcile(app, "master-on") {
+                    CoreStatus.write(app)
+                }
+            }
+            CoreCommand.MASTER_OFF -> {
+                // Restore phone banners first, then stop everything
+                // (intentionalStop + cancel nets + detach in stop()).
+                HeadsUpBlock.reconcile(app, "master-off") {
+                    CoreStatus.write(app)
+                }
+                IslandService.stop(app)
+            }
+            CoreCommand.PREFS_CHANGED -> {
+                IslandState.refreshMaster()
+                // Never re-attach a window while master is off
+                // (the debounced notify lands after MASTER_OFF).
+                if (Prefs.masterEnabled) {
+                    OverlayController.refreshVisibility()
+                }
+            }
+            CoreCommand.PREVIEW -> {
+                if (key != null) {
+                    IslandService.start(app)
+                    OverlayController.attach(app)
+                    Previews.show(app, key)
+                }
+            }
+            CoreCommand.CAPSULE_PREVIEW -> {
+                val capsuleEvent = CapsuleEvent.entries.firstOrNull {
+                    it.name == event
+                }
+                if (capsuleEvent != null) {
+                    IslandService.start(app)
+                    OverlayController.attach(app)
+                    CapsuleHub.fire(
+                        capsuleEvent, capsuleEvent.label,
+                        btKind = BtKind.entries.firstOrNull {
+                            it.name == btKind
+                        }
+                    )
+                }
+            }
+            CoreCommand.CALIBRATION_CHANGED -> {
+                IslandState.bumpCalibration()
+                if (preview) {
+                    IslandService.start(app)
+                    OverlayController.attach(app)
+                    // Show a pill so calibration is visible live.
+                    if (IslandState.state.value.cards.isEmpty()) {
+                        Previews.show(app, "charging")
+                        IslandState.setExpanded(false)
+                    } else {
+                        OverlayController.refreshVisibility()
+                    }
+                } else if (Prefs.masterEnabled) {
+                    OverlayController.refreshVisibility()
+                }
+            }
+            CoreCommand.WIDGET_CHANGED -> {
+                // Tick forces the overlay to recompose and re-read
+                // the selected widget id.
+                IslandState.bumpCalibration()
+                if (Prefs.masterEnabled) {
+                    OverlayController.refreshVisibility()
+                }
+            }
+            CoreCommand.HEADSUP_RECONCILE -> {
+                HeadsUpBlock.reconcile(
+                    app, reason ?: "ui", userInitiated = userInitiated
+                ) { CoreStatus.write(app) }
+            }
+            CoreCommand.COMPANION_SET -> {
+                if (enabled != null) {
+                    CallControlHub.setCompanionEnabled(app, enabled)
+                    // Setup verifies asynchronously; refresh the
+                    // snapshot again once it has had time to land.
+                    handler.postDelayed({ CoreStatus.write(app) }, 2_500)
+                    handler.postDelayed({ CoreStatus.write(app) }, 7_000)
+                }
+            }
+            CoreCommand.SOURCES_REFRESH -> {
+                if (Prefs.masterEnabled) {
+                    IslandService.intentionalStop = false
+                    IslandService.start(app)
+                    OverlayController.attach(app)
+                    startSources(app, reason ?: "ui-refresh")
+                    HeadsUpBlock.reapply(app, reason ?: "ui-refresh")
+                }
+            }
+            CoreCommand.STATUS_REQUEST -> Unit // snapshot below
+            else -> return
+        }
+        CoreStatus.write(app)
+    }
+
+    private fun startSources(app: Context, from: String) {
+        LaunchGuard.run("core-sources-flashlight") {
+            FlashlightSource.start(app, from = from)
+        }
+        LaunchGuard.run("core-sources-battery") { BatterySource.start(app) }
+        LaunchGuard.run("core-sources-capsule") { CapsuleHub.start(app) }
+        LaunchGuard.run("core-sources-media") { MediaSource.start(app) }
+        LaunchGuard.run("core-sources-rescan") {
+            GravlNotificationListenerService.instance?.rescanActive()
+        }
+    }
+}
+
+/**
+ * Core status snapshot: the only core state the UI process reads.
+ * Written by core on change and by the overlay poller; read by UI
+ * with a freshness check so a dead core never looks "bound".
+ * Contains no personal data: booleans, status strings, class names.
+ */
+data class CoreStatusSnapshot(
+    val timestampMs: Long = 0L,
+    val masterEnabled: Boolean = true,
+    val accessibilityBound: Boolean = false,
+    val listenerBound: Boolean = false,
+    val grantedNotBound: Boolean = false,
+    val overlayDiagnostic: String = "",
+    val headsUpStatus: String = "",
+    val headsUpMechanismAvailable: Boolean = false,
+    val companionState: String = "",
+    val companionEnabled: Boolean = true,
+    val shizukuRunning: Boolean = false,
+    val shizukuReady: Boolean = false,
+    val lastForegroundError: String? = null,
+    val exactAlarmAllowed: Boolean = false,
+    val batteryExempt: Boolean = false,
+    val capsuleShowing: Boolean = false,
+    val hasCards: Boolean = false
+) {
+    fun isFresh(nowMs: Long, maxAgeMs: Long = CoreStatus.FRESH_MS): Boolean =
+        timestampMs > 0L && nowMs - timestampMs in 0..maxAgeMs
+
+    fun encode(): String {
+        fun enc(v: String) = URLEncoder.encode(v, "UTF-8")
+        return listOf(
+            "timestampMs=$timestampMs",
+            "masterEnabled=$masterEnabled",
+            "accessibilityBound=$accessibilityBound",
+            "listenerBound=$listenerBound",
+            "grantedNotBound=$grantedNotBound",
+            "overlayDiagnostic=${enc(overlayDiagnostic)}",
+            "headsUpStatus=${enc(headsUpStatus)}",
+            "headsUpMechanismAvailable=$headsUpMechanismAvailable",
+            "companionState=${enc(companionState)}",
+            "companionEnabled=$companionEnabled",
+            "shizukuRunning=$shizukuRunning",
+            "shizukuReady=$shizukuReady",
+            "lastForegroundError=${enc(lastForegroundError ?: "")}",
+            "exactAlarmAllowed=$exactAlarmAllowed",
+            "batteryExempt=$batteryExempt",
+            "capsuleShowing=$capsuleShowing",
+            "hasCards=$hasCards"
+        ).joinToString("\n")
+    }
+
+    companion object {
+        fun decode(text: String): CoreStatusSnapshot? {
+            val map = mutableMapOf<String, String>()
+            for (line in text.lineSequence()) {
+                val eq = line.indexOf('=')
+                if (eq <= 0) continue
+                map[line.substring(0, eq)] = line.substring(eq + 1)
+            }
+            val ts = map["timestampMs"]?.toLongOrNull() ?: return null
+            fun bool(k: String) = map[k] == "true"
+            fun str(k: String) = try {
+                URLDecoder.decode(map[k] ?: "", "UTF-8")
+            } catch (e: Exception) { map[k] ?: "" }
+            return CoreStatusSnapshot(
+                timestampMs = ts,
+                masterEnabled = map["masterEnabled"] != "false",
+                accessibilityBound = bool("accessibilityBound"),
+                listenerBound = bool("listenerBound"),
+                grantedNotBound = bool("grantedNotBound"),
+                overlayDiagnostic = str("overlayDiagnostic"),
+                headsUpStatus = str("headsUpStatus"),
+                headsUpMechanismAvailable = bool("headsUpMechanismAvailable"),
+                companionState = str("companionState"),
+                companionEnabled = map["companionEnabled"] != "false",
+                shizukuRunning = bool("shizukuRunning"),
+                shizukuReady = bool("shizukuReady"),
+                lastForegroundError = str("lastForegroundError")
+                    .takeIf { it.isNotBlank() },
+                exactAlarmAllowed = bool("exactAlarmAllowed"),
+                batteryExempt = bool("batteryExempt"),
+                capsuleShowing = bool("capsuleShowing"),
+                hasCards = bool("hasCards")
+            )
+        }
+    }
+}
+
+object CoreStatus {
+    const val FRESH_MS = 15_000L
+    private const val FILE_NAME = "core-status.txt"
+    private val lock = Any()
+    @Volatile private var lastWritten: CoreStatusSnapshot? = null
+    @Volatile private var lastWriteMs: Long = 0L
+
+    private fun file(context: Context): File =
+        File(context.applicationContext.filesDir, FILE_NAME)
+
+    /** Core only. Throttled: at most one write per second unless
+     *  a field actually changed. */
+    fun write(context: Context, force: Boolean = false) {
+        if (!ProcessGuard.isCoreProcess()) return
+        val app = context.applicationContext
+        try {
+            Prefs.init(app)
+            val snapshot = CoreStatusSnapshot(
+                timestampMs = System.currentTimeMillis(),
+                masterEnabled = Prefs.masterEnabled,
+                accessibilityBound =
+                    ExpressiveIslandAccessibilityService.isBound(),
+                listenerBound =
+                    GravlNotificationListenerService.isBound(),
+                grantedNotBound = OverlayController.grantedNotBound(app),
+                overlayDiagnostic = OverlayController.diagnostic(app),
+                headsUpStatus = HeadsUpBlock.status(app),
+                headsUpMechanismAvailable =
+                    HeadsUpBlock.mechanismAvailable(app),
+                companionState = CallControlHub.setupState(app),
+                companionEnabled = CallControlHub.companionEnabled(app),
+                shizukuRunning = ShizukuHelper.isRunning(),
+                shizukuReady = ShizukuHelper.isReady(),
+                lastForegroundError = IslandService.lastForegroundError,
+                exactAlarmAllowed = IslandService.exactAlarmsAllowed(app),
+                batteryExempt = app.getSystemService(PowerManager::class.java)
+                    ?.isIgnoringBatteryOptimizations(app.packageName) == true,
+                capsuleShowing =
+                    IslandState.state.value.capsule != null,
+                hasCards = IslandState.state.value.cards.isNotEmpty()
+            )
+            synchronized(lock) {
+                val prev = lastWritten
+                val changed = prev == null ||
+                    prev.copy(timestampMs = snapshot.timestampMs) != snapshot
+                if (!force && !changed &&
+                    snapshot.timestampMs - lastWriteMs < 5_000L
+                ) return
+                val target = file(app)
+                val tmp = File(target.parentFile, "$FILE_NAME.tmp")
+                tmp.writeText(snapshot.encode())
+                if (!tmp.renameTo(target)) {
+                    target.writeText(snapshot.encode())
+                    tmp.delete()
+                }
+                lastWritten = snapshot
+                lastWriteMs = snapshot.timestampMs
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w(
+                "MohnishIsland",
+                "core status write failed ${t.javaClass.simpleName}"
+            )
+        }
+    }
+
+    /** Any process may read. Null when core never wrote one. */
+    fun read(context: Context): CoreStatusSnapshot? = try {
+        val f = file(context)
+        if (!f.exists()) null else CoreStatusSnapshot.decode(f.readText())
+    } catch (t: Throwable) {
+        null
+    }
+
+    fun readFresh(
+        context: Context,
+        maxAgeMs: Long = FRESH_MS
+    ): CoreStatusSnapshot? =
+        read(context)?.takeIf {
+            it.isFresh(System.currentTimeMillis(), maxAgeMs)
+        }
+}

@@ -409,6 +409,9 @@ class GravlNotificationListenerService : NotificationListenerService() {
         LaunchGuard.run("listener-log") {
             DiagLog.log(DiagLog.NOTIF, "listener connected")
         }
+        LaunchGuard.run("listener-status") {
+            CoreStatus.write(this, force = true)
+        }
         // Migration-bucket snapshot: which defaults/choices this phone
         // is actually in (never-set vs explicit), greppable in one line.
         LaunchGuard.run("listener-configLog") { DiagLog.log(
@@ -507,8 +510,27 @@ class GravlNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         instance = null
+        // Ask the system to rebind only while the owner still has
+        // notification access granted; if they revoked it, a rebind
+        // request is pointless and the setup screen says so honestly.
         safeCallback("listenerDisconnected") {
-            requestRebind(ComponentName(this, GravlNotificationListenerService::class.java))
+            if (isEnabled(this)) {
+                DiagLog.log(
+                    DiagLog.NOTIF,
+                    "listener disconnected, requesting rebind"
+                )
+                requestRebind(
+                    ComponentName(
+                        this, GravlNotificationListenerService::class.java
+                    )
+                )
+            } else {
+                DiagLog.log(
+                    DiagLog.NOTIF,
+                    "listener disconnected, access not granted"
+                )
+            }
+            CoreStatus.write(this, force = true)
         }
     }
 

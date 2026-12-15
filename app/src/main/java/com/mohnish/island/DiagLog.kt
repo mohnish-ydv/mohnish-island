@@ -82,6 +82,10 @@ object DiagLog {
             message.take(4_000) + "[truncated]"
         } else message
         Log.i(tag, capped)
+        // File writes are core-only (v4.2.13): two processes
+        // appending/trimming one file would corrupt each other's
+        // lines. The :ui process reads via tail()/share() only.
+        if (!ProcessGuard.isCoreProcess()) return
         val f = file ?: return
         val line = "${timeFormat.get()!!.format(Date())} $tag $capped\n"
         try {
@@ -121,12 +125,16 @@ object DiagLog {
         }
     }
 
-    /** Share sheet with the log tail as text (no message content in it). */
-    fun share(context: Context) {
+    /** Share sheet with the log tail as text (no message content in it).
+     *  [diagnostic] lets the :ui process pass the core snapshot's
+     *  overlay diagnostic instead of reading core singletons. */
+    fun share(context: Context, diagnostic: String? = null) {
         init(context)
         val body = buildString {
             append("Mohnish Island diagnostics\n")
-            append(OverlayController.diagnostic(context)).append("\n\n")
+            append(
+                diagnostic ?: OverlayController.diagnostic(context)
+            ).append("\n\n")
             append(tail(300))
         }
         val intent = Intent(Intent.ACTION_SEND).apply {

@@ -1,21 +1,36 @@
 package com.mohnish.island
 
 import android.app.Application
-import android.os.Build
 
 class IslandApplication : Application() {
     companion object {
         /** Freshness process watermark (FIX426-A §5.4): set once at
-         *  first main-process start, never persisted, never reset
+         *  first core-process start, never persisted, never reset
          *  on listener rebind. */
         @Volatile var processWatermarkMs: Long = 0L
     }
 
     override fun onCreate() {
         super.onCreate()
-        // Main process only: Shizuku user-service / bound-service processes
-        // must not spawn spurious FGS starts and restart alarms.
-        if (Build.VERSION.SDK_INT >= 28 && getProcessName() != packageName) return
+        ProcessGuard.init(this)
+        when (ProcessGuard.kind()) {
+            ProcessGuard.Kind.UI -> {
+                // Settings process (:ui, v4.2.13): preferences and
+                // diagnostic-log reading only. No sources, no
+                // service starts, no overlay — swiping this process
+                // out of Recents must not touch the island. Core is
+                // woken through CoreCommand when needed.
+                LaunchGuard.run("ui-prefs") { Prefs.init(this) }
+                LaunchGuard.run("ui-diagLog") { DiagLog.init(this) }
+                return
+            }
+            ProcessGuard.Kind.OTHER -> {
+                // Shizuku user-service processes (:shell/:torch) and
+                // any other bound-service process: nothing to start.
+                return
+            }
+            ProcessGuard.Kind.CORE -> Unit
+        }
         if (processWatermarkMs == 0L) {
             processWatermarkMs = System.currentTimeMillis()
         }
@@ -24,6 +39,17 @@ class IslandApplication : Application() {
         // skipped (safe mode); Application.onCreate always
         // completes so the app opens instead of crash-looping.
         LaunchGuard.run("app-prefs") { Prefs.init(this) }
+        LaunchGuard.run("app-prefsReload") { Prefs.reloadFromDisk() }
+        LaunchGuard.run("app-prefsObserver") {
+            Prefs.onReloaded = {
+                IslandState.refreshMaster()
+                if (Prefs.masterEnabled) {
+                    OverlayController.refreshVisibility()
+                }
+                CoreStatus.write(this)
+            }
+            Prefs.startFileObserver()
+        }
         LaunchGuard.run("app-seenStore") { SeenStore.init(this) }
         LaunchGuard.run("app-diagLog") { DiagLog.init(this) }
         LaunchGuard.run("app-suppressionStore") {
@@ -61,5 +87,6 @@ class IslandApplication : Application() {
                 IslandService.start(this)
             }
         }
+        LaunchGuard.run("app-coreStatus") { CoreStatus.write(this) }
     }
 }

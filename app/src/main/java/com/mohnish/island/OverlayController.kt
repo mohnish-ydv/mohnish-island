@@ -322,6 +322,9 @@ object OverlayController {
 
     @Synchronized
     fun attach(context: Context, forceRecreate: Boolean = false) {
+        // Core only (v4.2.13): the :ui process must never create
+        // overlay windows; it asks core via CoreCommand instead.
+        if (!ProcessGuard.isCoreProcess()) return
         val app = context.applicationContext
         appContext = app
         Prefs.init(app)
@@ -502,7 +505,10 @@ object OverlayController {
         windowTypeUsed = null
     }
 
-    fun detach() = detachInternal()
+    fun detach() {
+        if (!ProcessGuard.isCoreProcess()) return
+        detachInternal()
+    }
 
     /** React the moment the owner toggles Accessibility in Settings. */
     private fun registerAccessibilityObserver(context: Context) {
@@ -595,6 +601,11 @@ object OverlayController {
                     // (refreshed here, so it only fires if we actually die).
                     if (pollerTicks % 60 == 0) {
                         IslandService.armCrashNet(context)
+                    }
+                    // Core status snapshot for the :ui process
+                    // (throttled inside write()).
+                    if (pollerTicks % 5 == 0) {
+                        CoreStatus.write(context)
                     }
                     // Visibility mismatch heal.
                     val stNow = IslandState.state.value

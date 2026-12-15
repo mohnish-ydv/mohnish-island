@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 // Settings tokens read the live palette (v4.2.11): every screen
@@ -137,6 +138,32 @@ enum class Page {
     PROGRESS_APPS, ACCESSIBILITY_WHY
 }
 
+/**
+ * Core status snapshot for the :ui process (v4.2.13). Bound states,
+ * heads-up/companion status and overlay diagnostics live in core;
+ * the UI reads the snapshot file (freshness-checked by callers via
+ * [CoreStatusSnapshot.isFresh]) and polls it while a page is shown.
+ * Entering a page also asks core for a fresh snapshot.
+ */
+@Composable
+fun rememberCoreStatus(refresh: Int): CoreStatusSnapshot? {
+    val context = LocalContext.current
+    var snapshot by remember(refresh) {
+        mutableStateOf(CoreStatus.read(context))
+    }
+    LaunchedEffect(refresh) {
+        CoreCommand.send(context, CoreCommand.STATUS_REQUEST)
+        while (true) {
+            snapshot = CoreStatus.read(context)
+            delay(1_000)
+        }
+    }
+    return snapshot
+}
+
+fun CoreStatusSnapshot?.fresh(): CoreStatusSnapshot? =
+    this?.takeIf { it.isFresh(System.currentTimeMillis()) }
+
 @Composable
 fun SettingsRoot() {
     val context = LocalContext.current
@@ -150,10 +177,14 @@ fun SettingsRoot() {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 refresh++
+                Prefs.reloadFromDisk()
                 if (Prefs.masterEnabled) {
-                    IslandService.start(context)
-                    OverlayController.attach(context)
+                    CoreCommand.send(
+                        context, CoreCommand.SOURCES_REFRESH,
+                        reason = "settings-resume"
+                    )
                 }
+                CoreCommand.send(context, CoreCommand.STATUS_REQUEST)
                 // Warn if permissions revoked
                 if (Prefs.setupComplete &&
                     !ExpressiveIslandAccessibilityService.isEnabled(context) &&
@@ -193,7 +224,10 @@ fun SettingsRoot() {
                 refresh,
                 onDone = {
                     Prefs.setupComplete = true
-                    HeadsUpBlock.reconcile(context, "setup-continue")
+                    CoreCommand.send(
+                        context, CoreCommand.HEADSUP_RECONCILE,
+                        reason = "setup-continue"
+                    )
                     page = Page.HOME
                 },
                 onBack = if (Prefs.setupComplete) ({ page = Page.HOME }) else null,
@@ -493,19 +527,23 @@ fun SetupPage(
     val listenerGranted = remember(refresh) {
         GravlNotificationListenerService.isEnabled(context)
     }
-    val listenerBound = remember(refresh) {
-        GravlNotificationListenerService.isBound()
-    }
+    val coreStatus = rememberCoreStatus(refresh).fresh()
+    val listenerBound = coreStatus?.listenerBound ?: false
     val accessibilityGranted = remember(refresh) {
         ExpressiveIslandAccessibilityService.isEnabled(context)
     }
-    val accessibilityBound = remember(refresh) {
-        ExpressiveIslandAccessibilityService.isBound()
-    }
+    val accessibilityBound = coreStatus?.accessibilityBound ?: false
     val overlayGranted = remember(refresh) { Settings.canDrawOverlays(context) }
     val writeGranted = remember(refresh) { Settings.System.canWrite(context) }
-    val shizukuReady = remember(refresh) { ShizukuHelper.isReady() }
-    val shizukuRunning = remember(refresh) { ShizukuHelper.isRunning() }
+    // Shizuku provider is multiprocess; if this process still
+    // cannot see it, fall back to the core snapshot (honest either
+    // way: one of the two processes really observed it).
+    val shizukuReady = remember(refresh, coreStatus) {
+        ShizukuHelper.isReady() || coreStatus?.shizukuReady == true
+    }
+    val shizukuRunning = remember(refresh, coreStatus) {
+        ShizukuHelper.isRunning() || coreStatus?.shizukuRunning == true
+    }
     val firstRun = !Prefs.setupComplete
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
@@ -607,19 +645,27 @@ fun SetupPage(
             ) { KeepAliveGuide.openNotifications(context) }
             var callTick by remember { mutableIntStateOf(0) }
             @Suppress("UNUSED_EXPRESSION") callTick
-            val companionOn = CallControlHub.companionEnabled(context)
+            val companionOn = coreStatus?.companionEnabled
+                ?: Prefs.callCompanionEnabled
             SettingsRow(
                 "Call controls",
-                CallControlHub.setupState(context),
+                coreStatus?.companionState?.takeIf { it.isNotBlank() }
+                    ?: if (companionOn) "Checking…" else "Off",
                 trailing = {
                     BlueSwitch(companionOn) {
-                        CallControlHub.setCompanionEnabled(context, it)
+                        CoreCommand.send(
+                            context, CoreCommand.COMPANION_SET,
+                            enabled = it
+                        )
                         callTick++
                     }
                 }
             ) {
                 if (!companionOn) {
-                    CallControlHub.setCompanionEnabled(context, true)
+                    CoreCommand.send(
+                        context, CoreCommand.COMPANION_SET,
+                        enabled = true
+                    )
                     callTick++
                 }
             }
@@ -643,9 +689,11 @@ fun SetupPage(
         }
         SectionHeader("Keep island running")
         SettingsCard {
-            val batteryUnrestricted = remember(refresh) {
+            // Real check (Android API), snapshot as cross-check.
+            val batteryUnrestricted = remember(refresh, coreStatus) {
                 val pm = context.getSystemService(android.os.PowerManager::class.java)
-                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                pm?.isIgnoringBatteryOptimizations(context.packageName) == true ||
+                    coreStatus?.batteryExempt == true
             }
             SettingsRow(
                 "Battery",
@@ -675,7 +723,11 @@ fun SetupPage(
                     Toast.LENGTH_LONG
                 ).show()
             }
-            val exactAllowed = remember(refresh) { IslandService.exactAlarmsAllowed(context) }
+            // Real check (Android API), snapshot as cross-check.
+            val exactAllowed = remember(refresh, coreStatus) {
+                IslandService.exactAlarmsAllowed(context) ||
+                    coreStatus?.exactAlarmAllowed == true
+            }
             SettingsRow(
                 "Restart after swipe",
                 null,
@@ -683,17 +735,25 @@ fun SetupPage(
             ) { KeepAliveGuide.openExactAlarm(context) }
             var tick by remember { mutableIntStateOf(0) }
             @Suppress("UNUSED_EXPRESSION") tick
+            // No Android API can verify these ColorOS toggles, so
+            // they stay honest user-confirmed switches — never a
+            // fake measured "On". Battery + exact alarm above are
+            // the two rows Android really verifies.
             listOf(
                 "auto_launch" to "Auto-launch",
                 "background_activity" to "Background activity",
+                "quick_freeze" to "Quick freeze",
                 "recents_lock" to "Lock in Recents",
                 "pause_unused" to "Pause if unused"
             ).forEach { (key, title) ->
                 val confirmed = Prefs.keepAliveConfirmed(key)
                 SettingsRow(
                     title,
-                    if (key == "pause_unused") "Turn this off"
-                    else null,
+                    when (key) {
+                        "pause_unused", "quick_freeze" ->
+                            "Turn this off · confirm here"
+                        else -> "Confirm here after setting"
+                    },
                     trailing = {
                         BlueSwitch(confirmed) {
                             Prefs.setKeepAliveConfirmed(key, it)
@@ -702,13 +762,31 @@ fun SetupPage(
                     }
                 ) {
                     when (key) {
-                        "auto_launch", "background_activity" ->
+                        "auto_launch" ->
                             KeepAliveGuide.openAutoLaunch(context)
+                        "background_activity" ->
+                            KeepAliveGuide.openBackgroundActivity(context)
+                        "quick_freeze" -> {
+                            KeepAliveGuide.openQuickFreeze(context)
+                            Toast.makeText(
+                                context,
+                                "Turn off Quick freeze / deep sleep for Mohnish Island",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                         "recents_lock" -> Toast.makeText(
                             context,
-                            "Recents → long-press → Lock",
+                            "Recents → long-press Mohnish Island → Lock",
                             Toast.LENGTH_LONG
                         ).show()
+                        "pause_unused" -> {
+                            KeepAliveGuide.openPauseUnused(context)
+                            Toast.makeText(
+                                context,
+                                "Turn off Pause app activity if unused",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                         else -> KeepAliveGuide.openAppDetails(context)
                     }
                 }
@@ -857,13 +935,17 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
         label = "masterPress"
     )
     // Essential permissions at a glance: listener bound,
-    // accessibility bound (not just granted), overlay.
-    val missing = remember(refresh) {
+    // accessibility bound (not just granted, from core snapshot),
+    // overlay, exact alarm (restart net).
+    val coreStatus = rememberCoreStatus(refresh).fresh()
+    val missing = remember(refresh, coreStatus) {
         listOf(
             GravlNotificationListenerService.isEnabled(context) &&
-                GravlNotificationListenerService.isBound(),
-            ExpressiveIslandAccessibilityService.isBound(),
-            Settings.canDrawOverlays(context)
+                coreStatus?.listenerBound == true,
+            coreStatus?.accessibilityBound == true,
+            Settings.canDrawOverlays(context),
+            IslandService.exactAlarmsAllowed(context) ||
+                coreStatus?.exactAlarmAllowed == true
         ).count { !it }
     }
     Column(
@@ -1021,23 +1103,13 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
                         ) {
                             master = !master
                             Prefs.masterEnabled = master
-                            IslandState.refreshMaster()
-                            if (master) {
-                                IslandService.intentionalStop = false
-                                IslandService.armHeartbeat(context)
-                                IslandService.start(context)
-                                OverlayController.attach(context)
-                                OverlayController.refreshVisibility()
-                                HeadsUpBlock.reconcile(
-                                    context, "master-on"
-                                )
-                            } else {
-                                // Restore phone banners first.
-                                HeadsUpBlock.reconcile(
-                                    context, "master-off"
-                                )
-                                IslandService.stop(context)
-                            }
+                            // Core owns intentionalStop, nets,
+                            // overlay detach and banner reconcile.
+                            CoreCommand.send(
+                                context,
+                                if (master) CoreCommand.MASTER_ON
+                                else CoreCommand.MASTER_OFF
+                            )
                             Actions.haptic(context)
                         },
                     contentAlignment = Alignment.Center
@@ -1206,8 +1278,13 @@ fun AdvancedPage(refresh: Int, onBack: () -> Unit, onHelp: () -> Unit) {
                 }
             }
             }
+            val coreStatus = rememberCoreStatus(refresh).fresh()
             SettingsRow("Test island") {
-                if (OverlayController.grantedNotBound(context)) {
+                val grantedNotBound = coreStatus?.grantedNotBound
+                    ?: (ExpressiveIslandAccessibilityService
+                        .isEnabled(context) &&
+                        coreStatus?.accessibilityBound != true)
+                if (grantedNotBound) {
                     Toast.makeText(
                         context, "Turn Accessibility off, then on",
                         Toast.LENGTH_LONG
@@ -1219,12 +1296,18 @@ fun AdvancedPage(refresh: Int, onBack: () -> Unit, onHelp: () -> Unit) {
                         )
                     } catch (e: Exception) { /* ignore */ }
                 } else {
-                    IslandService.start(context)
-                    OverlayController.attach(context)
-                    Previews.show(context, "media")
+                    CoreCommand.send(
+                        context, CoreCommand.PREVIEW, key = "media"
+                    )
                 }
             }
-            SettingsRow("Share diagnostics") { DiagLog.share(context) }
+            SettingsRow("Share diagnostics") {
+                DiagLog.share(
+                    context,
+                    diagnostic = coreStatus?.overlayDiagnostic
+                        ?.takeIf { it.isNotBlank() }
+                )
+            }
             SettingsRow("Help") { onHelp() }
         }
     }
@@ -1285,13 +1368,11 @@ fun SupportedAppsPage(refresh: Int, onBack: () -> Unit, onProgressApps: () -> Un
                             Prefs.setIntegrationEnabled(it.first, enabled)
                         }
                         if (enabled) {
-                            // Re-query live sources now instead of
-                            // waiting for their next event.
-                            GravlNotificationListenerService
-                                .instance?.rescanActive()
-                            BatterySource.start(context)
-                            FlashlightSource.start(
-                                context, from = "integration-enable-all"
+                            // Re-query live sources in core now
+                            // instead of waiting for their next event.
+                            CoreCommand.send(
+                                context, CoreCommand.SOURCES_REFRESH,
+                                reason = "integration-enable-all"
                             )
                         }
                         tick++
@@ -1366,8 +1447,9 @@ fun SupportedAppsPage(refresh: Int, onBack: () -> Unit, onProgressApps: () -> Un
                                 Toast.LENGTH_SHORT
                             ).show()
                         } else {
-                            IslandService.start(context)
-                            Previews.show(context, key)
+                            CoreCommand.send(
+                                context, CoreCommand.PREVIEW, key = key
+                            )
                         }
                     }
                     Spacer(Modifier.width(8.dp))
@@ -1378,20 +1460,13 @@ fun SupportedAppsPage(refresh: Int, onBack: () -> Unit, onProgressApps: () -> Un
                     ) { enabled ->
                         Prefs.setIntegrationEnabled(key, enabled)
                         if (enabled) {
-                            // Re-query on re-enable: charging/torch
-                            // already active must show now, not at
-                            // their next broadcast/toggle. Media
-                            // self-heals via its 1s poll.
-                            when (key) {
-                                "charging" -> BatterySource.start(context)
-                                "flashlight" -> FlashlightSource.start(
-                                    context, from = "integration-enable"
-                                )
-                                "screen_recording", "clock",
-                                "navigation" ->
-                                    GravlNotificationListenerService
-                                        .instance?.rescanActive()
-                            }
+                            // Re-query in core on re-enable:
+                            // charging/torch already active must
+                            // show now, not at their next event.
+                            CoreCommand.send(
+                                context, CoreCommand.SOURCES_REFRESH,
+                                reason = "integration-enable-$key"
+                            )
                         }
                         tick++
                     }
@@ -1441,7 +1516,8 @@ fun ShortcutsPage(refresh: Int, onBack: () -> Unit, navigate: (Page) -> Unit) {
     var longEnabled by remember(refresh) { mutableStateOf(Prefs.longPressEnabled) }
     var haptics by remember(refresh) { mutableStateOf(Prefs.hapticEnabled) }
     var pattern by remember(refresh) { mutableStateOf(Prefs.hapticPattern) }
-    val capsuleShowing = IslandState.state.value.capsule != null
+    val capsuleShowing =
+        rememberCoreStatus(refresh).fresh()?.capsuleShowing == true
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 30.dp)) {
         PageHeader("Tap & press", onBack = onBack)
@@ -1553,16 +1629,20 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
     val listenerGranted = remember(refresh) {
         GravlNotificationListenerService.isEnabled(context)
     }
-    val listenerBound = remember(refresh) {
-        GravlNotificationListenerService.isBound()
-    }
-    val bannerStatus = remember(refresh, bannerTick, hideBanners, enabled) {
-        HeadsUpBlock.status(context)
+    val coreStatus = rememberCoreStatus(refresh).fresh()
+    val listenerBound = coreStatus?.listenerBound ?: false
+    val bannerStatus = remember(
+        refresh, bannerTick, hideBanners, enabled, coreStatus
+    ) {
+        coreStatus?.headsUpStatus?.takeIf { it.isNotBlank() }
+            ?: HeadsUpBlock.status(context)
     }
     val bannerBlocked = bannerStatus.startsWith("Blocked") ||
         bannerStatus.startsWith("Already blocked")
+    val mechanismAvailable = coreStatus?.headsUpMechanismAvailable
+        ?: HeadsUpBlock.mechanismAvailable(context)
     val needsGuidance = hideBanners && enabled && !bannerBlocked &&
-        !HeadsUpBlock.mechanismAvailable(context)
+        !mechanismAvailable
     // Repair text stays collapsed while healthy; it opens on its
     // own when banner blocking is broken, or when the status
     // line is tapped.
@@ -1597,10 +1677,12 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                     BlueSwitch(enabled) {
                         enabled = it
                         Prefs.notificationsEnabled = it
-                        HeadsUpBlock.reconcile(
-                            context, "notifications-toggle",
+                        CoreCommand.send(
+                            context, CoreCommand.HEADSUP_RECONCILE,
+                            reason = "notifications-toggle",
                             userInitiated = hideBanners
-                        ) { bannerTick++ }
+                        )
+                        bannerTick++
                     }
                 }
             )
@@ -1611,17 +1693,23 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                     BlueSwitch(hideBanners) {
                         hideBanners = it
                         Prefs.blockAndroidBanner = it
-                        HeadsUpBlock.reconcile(
-                            context, "banner-toggle", userInitiated = true
-                        ) { bannerTick++ }
+                        CoreCommand.send(
+                            context, CoreCommand.HEADSUP_RECONCILE,
+                            reason = "banner-toggle",
+                            userInitiated = true
+                        )
+                        bannerTick++
                     }
                 }
             ) {
                 // Tap the row to apply/repair now (status says so).
                 if (hideBanners && enabled && !bannerBlocked) {
-                    HeadsUpBlock.reconcile(
-                        context, "banner-row-tap", userInitiated = true
-                    ) { bannerTick++ }
+                    CoreCommand.send(
+                        context, CoreCommand.HEADSUP_RECONCILE,
+                        reason = "banner-row-tap",
+                        userInitiated = true
+                    )
+                    bannerTick++
                 }
             }
             Row(
@@ -1806,8 +1894,10 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                 }
             ) { onSelectApps() }
             SettingsRow("Send test") {
-                IslandService.start(context)
-                Previews.show(context, "message_alerts")
+                CoreCommand.send(
+                    context, CoreCommand.PREVIEW,
+                    key = "message_alerts"
+                )
             }
         }
     }
@@ -1920,18 +2010,19 @@ fun CapsulePage(refresh: Int, onBack: () -> Unit, onBluetooth: () -> Unit) {
                         Spacer(Modifier.width(6.dp))
                     }
                     PreviewButton {
-                        IslandService.start(context)
                         val event = CapsuleEvent.entries.firstOrNull {
                             it.key == row.previewKey
                         }
                         if (event != null) {
-                            CapsuleHub.fire(
-                                event, event.label,
+                            CoreCommand.send(
+                                context,
+                                CoreCommand.CAPSULE_PREVIEW,
+                                event = event.name,
                                 btKind = when (row.previewKey) {
                                     "event_headphones_connected" ->
-                                        BtKind.BUDS
+                                        BtKind.BUDS.name
                                     "event_bluetooth_connected" ->
-                                        BtKind.GENERIC
+                                        BtKind.GENERIC.name
                                     else -> null
                                 }
                             )
@@ -1998,13 +2089,11 @@ fun ProfileCalibrationPage(profile: String, label: String, onBack: () -> Unit) {
     var calib by remember { mutableStateOf(Prefs.calibration(profile)) }
     fun preview() {
         Prefs.saveCalibration(profile, calib)
-        IslandState.bumpCalibration()
-        IslandService.start(context)
-        // Show a pill so calibration is visible live
-        if (IslandState.state.value.cards.isEmpty()) {
-            Previews.show(context, "charging")
-            IslandState.setExpanded(false)
-        }
+        // Core bumps calibration and shows a pill if needed so
+        // calibration is visible live.
+        CoreCommand.send(
+            context, CoreCommand.CALIBRATION_CHANGED, preview = true
+        )
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 30.dp)) {
         PageHeader(label, onBack = onBack)
@@ -2106,7 +2195,9 @@ fun ProfileCalibrationPage(profile: String, label: String, onBack: () -> Unit) {
                         indication = null
                     ) {
                         Prefs.saveCalibration(profile, calib)
-                        IslandState.bumpCalibration()
+                        CoreCommand.send(
+                            context, CoreCommand.CALIBRATION_CHANGED
+                        )
                         onBack()
                     },
                 contentAlignment = Alignment.Center

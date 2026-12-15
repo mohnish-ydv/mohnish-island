@@ -2,6 +2,10 @@ package com.mohnish.island
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.FileObserver
+import android.os.Handler
+import android.os.Looper
+import java.io.File
 
 /** All preferences, keys/defaults transcribed from the feature spec. */
 object Prefs {
@@ -14,14 +18,209 @@ object Prefs {
     private val fallback = InMemorySharedPreferences()
     private val sp: SharedPreferences get() = spRef ?: fallback
 
+    // ---- v4.2.13 cross-process sync ----
+    // Settings UI runs in :ui; core getters must see UI writes.
+    // Setters commit() (small file) and notify core, which reloads
+    // the shared_prefs XML into this override map. When an override
+    // snapshot is present it is the full truth: a key absent from
+    // disk reads as its default even if this process's
+    // SharedPreferences cache still holds a stale value. Local
+    // writes write through into the override so they are never
+    // shadowed by an older snapshot. All existing call sites are
+    // unchanged; only the helpers below know about processes.
+    private const val PREFS_NAME = "expressive_island_preferences"
+    @Volatile private var appContext: Context? = null
+    @Volatile private var overrides: Map<String, Any?>? = null
+    private val overrideLock = Any()
+    // Lazy + guarded: Prefs must stay readable before init and on
+    // the JVM unit-test runtime where Looper is a stub.
+    private val syncHandler: Handler? by lazy {
+        try { Handler(Looper.getMainLooper()) } catch (t: Throwable) { null }
+    }
+    private var notifyPending = false
+    private var prefsObserver: FileObserver? = null
+    private var observerDebounce: Runnable? = null
+
+    /** Core hook run after a FileObserver reload that changed values. */
+    @Volatile var onReloaded: (() -> Unit)? = null
+
+    private fun bool(key: String, def: Boolean): Boolean {
+        val o = overrides
+        return if (o != null) o[key] as? Boolean ?: def
+        else sp.getBoolean(key, def)
+    }
+    private fun int(key: String, def: Int): Int {
+        val o = overrides
+        return if (o != null) (o[key] as? Number)?.toInt() ?: def
+        else sp.getInt(key, def)
+    }
+    private fun long(key: String, def: Long): Long {
+        val o = overrides
+        return if (o != null) (o[key] as? Number)?.toLong() ?: def
+        else sp.getLong(key, def)
+    }
+    private fun float(key: String, def: Float): Float {
+        val o = overrides
+        return if (o != null) (o[key] as? Number)?.toFloat() ?: def
+        else sp.getFloat(key, def)
+    }
+    private fun string(key: String, def: String?): String? {
+        val o = overrides
+        return if (o != null) o[key] as? String ?: def
+        else sp.getString(key, def)
+    }
+    @Suppress("UNCHECKED_CAST")
+    private fun stringSet(key: String, def: Set<String>?): Set<String>? {
+        val o = overrides
+        return if (o != null) {
+            (o[key] as? Set<String>)?.toSet() ?: def
+        } else sp.getStringSet(key, def)
+    }
+    private fun containsKey(key: String): Boolean {
+        val o = overrides
+        return if (o != null) o.containsKey(key) else sp.contains(key)
+    }
+
+    private fun noteWrites(writes: Map<String, Any?>, removals: Set<String> = emptySet()) {
+        synchronized(overrideLock) {
+            val o = overrides
+            if (o != null) {
+                var next = o + writes
+                if (removals.isNotEmpty()) next = next - removals
+                overrides = next
+            }
+        }
+        scheduleCoreNotify()
+    }
+
+    /** UI writes tell core to reload (debounced; sliders coalesce).
+     *  Core writes need no notify: core is the reader that matters,
+     *  and UI reloads on resume / reads the status snapshot. */
+    private fun scheduleCoreNotify() {
+        if (ProcessGuard.isCoreProcess()) return
+        val ctx = appContext ?: return
+        synchronized(overrideLock) {
+            if (notifyPending) return
+            notifyPending = true
+        }
+        val handler = syncHandler
+        if (handler == null) {
+            synchronized(overrideLock) { notifyPending = false }
+            CoreCommand.send(ctx, CoreCommand.PREFS_CHANGED)
+        } else {
+            handler.postDelayed({
+                synchronized(overrideLock) { notifyPending = false }
+                CoreCommand.send(ctx, CoreCommand.PREFS_CHANGED)
+            }, 300)
+        }
+    }
+
+    private fun putBool(key: String, v: Boolean) {
+        sp.edit().putBoolean(key, v).commit()
+        noteWrites(mapOf(key to v))
+    }
+    private fun putInt(key: String, v: Int) {
+        sp.edit().putInt(key, v).commit()
+        noteWrites(mapOf(key to v))
+    }
+    private fun putLong(key: String, v: Long) {
+        sp.edit().putLong(key, v).commit()
+        noteWrites(mapOf(key to v))
+    }
+    private fun putFloat(key: String, v: Float) {
+        sp.edit().putFloat(key, v).commit()
+        noteWrites(mapOf(key to v))
+    }
+    private fun putString(key: String, v: String) {
+        sp.edit().putString(key, v).commit()
+        noteWrites(mapOf(key to v))
+    }
+    private fun putStringSet(key: String, v: Set<String>) {
+        sp.edit().putStringSet(key, v).commit()
+        noteWrites(mapOf(key to v.toSet()))
+    }
+
+    private fun prefsFile(): File? = appContext?.let {
+        File(it.dataDir, "shared_prefs/$PREFS_NAME.xml")
+    }
+
+    /**
+     * Reload the on-disk XML into the override map. Returns true
+     * when the snapshot changed. Safe on a missing file (nothing
+     * written yet = empty truth) and on a torn read (keeps the
+     * previous snapshot; the next command/observer retries).
+     */
+    fun reloadFromDisk(): Boolean {
+        if (spRef == null) return false
+        val file = prefsFile() ?: return false
+        val parsed: Map<String, Any?> = try {
+            if (!file.exists()) emptyMap()
+            else PrefsXmlParser.parse(file.readText())
+        } catch (t: Throwable) {
+            return false
+        }
+        synchronized(overrideLock) {
+            if (overrides == parsed) return false
+            overrides = parsed
+        }
+        return true
+    }
+
+    /** Test/maintenance hook: drop the override snapshot. */
+    internal fun clearOverridesForTest() {
+        synchronized(overrideLock) { overrides = null }
+    }
+
+    internal fun setOverridesForTest(map: Map<String, Any?>?) {
+        synchronized(overrideLock) { overrides = map }
+    }
+
+    /**
+     * Core-only backstop: if a UI write ever misses its command
+     * (process death between commit and broadcast), the file change
+     * itself reloads core within ~300ms.
+     */
+    fun startFileObserver() {
+        if (!ProcessGuard.isCoreProcess()) return
+        if (prefsObserver != null) return
+        val dir = prefsFile()?.parentFile ?: return
+        try {
+            dir.mkdirs()
+            @Suppress("DEPRECATION")
+            val observer = object : FileObserver(
+                dir.absolutePath,
+                MODIFY or MOVED_TO or CREATE or CLOSE_WRITE
+            ) {
+                override fun onEvent(event: Int, path: String?) {
+                    if (path != null && path != "$PREFS_NAME.xml") return
+                    val handler = syncHandler ?: return
+                    observerDebounce?.let { handler.removeCallbacks(it) }
+                    val runnable = Runnable {
+                        if (reloadFromDisk()) {
+                            try { onReloaded?.invoke() }
+                            catch (t: Throwable) { /* hook armour */ }
+                        }
+                    }
+                    observerDebounce = runnable
+                    handler.postDelayed(runnable, 300)
+                }
+            }
+            observer.startWatching()
+            prefsObserver = observer
+        } catch (t: Throwable) {
+            // Command channel remains primary; observer is a backstop.
+        }
+    }
+
     fun init(context: Context) {
+        appContext = context.applicationContext
         if (spRef != null) return
         synchronized(this) {
             if (spRef != null) return
             try {
                 val real = context.applicationContext
                     .getSharedPreferences(
-                        "expressive_island_preferences",
+                        PREFS_NAME,
                         Context.MODE_PRIVATE
                     )
                 // Writes made against the in-memory fallback
@@ -41,7 +240,7 @@ object Prefs {
                             k, v.filterIsInstance<String>().toSet()
                         )
                     }
-                    editor.apply()
+                    editor.commit()
                 }
                 spRef = real
                 migrateCalibration()
@@ -66,7 +265,7 @@ object Prefs {
      * and pushed cards over the status bar) are reset once.
      */
     private fun migrateCalibration() {
-        if (sp.getInt("calibration_version", 1) >= 2) return
+        if (int("calibration_version", 1) >= 2) return
         val e = sp.edit()
         for (profile in listOf("portrait", "landscape", "unfolded_portrait", "unfolded_landscape")) {
             e.remove("calibration_${profile}_enabled")
@@ -77,7 +276,8 @@ object Prefs {
                 .remove("calibration_${profile}_height")
                 .remove("calibration_${profile}_expanded_below_status")
         }
-        e.putInt("calibration_version", 2).apply()
+        e.putInt("calibration_version", 2).commit()
+        noteWrites(mapOf("calibration_version" to 2))
     }
 
     /**
@@ -87,144 +287,150 @@ object Prefs {
      * settings screen; choices made after this are kept.
      */
     private fun migrateThemeMode() {
-        val version = sp.getInt("theme_mode_migration_v4211", 0)
+        val version = int("theme_mode_migration_v4211", 0)
         if (version >= 1) return
         sp.edit()
             .putString(
                 "theme_mode",
                 SettingsThemeLogic.migratedMode(
-                    sp.getString("theme_mode", "System") ?: "System",
+                    string("theme_mode", "System") ?: "System",
                     version
                 )
             )
             .putInt("theme_mode_migration_v4211", 1)
-            .apply()
+            .commit()
     }
 
     // ---- ColorOS keep-alive checklist (user-confirmed where no API) ----
     fun keepAliveConfirmed(key: String): Boolean =
-        sp.getBoolean("keepalive_$key", false)
+        bool("keepalive_$key", false)
     fun setKeepAliveConfirmed(key: String, v: Boolean) =
-        sp.edit().putBoolean("keepalive_$key", v).apply()
+        putBool("keepalive_$key", v)
 
+    /** Direct store access. Bypasses the cross-process override:
+     *  prefer typed properties; kept for compatibility only. */
     val raw: SharedPreferences get() = sp
 
+    var callCompanionEnabled: Boolean
+        get() = bool("call_companion_enabled", true)
+        set(v) = putBool("call_companion_enabled", v)
+
     var setupComplete: Boolean
-        get() = sp.getBoolean("setup_complete", false)
-        set(v) = sp.edit().putBoolean("setup_complete", v).apply()
+        get() = bool("setup_complete", false)
+        set(v) = putBool("setup_complete", v)
 
     var masterEnabled: Boolean
-        get() = sp.getBoolean("master_enabled", true)
-        set(v) = sp.edit().putBoolean("master_enabled", v).apply()
+        get() = bool("master_enabled", true)
+        set(v) = putBool("master_enabled", v)
 
-    fun integrationEnabled(key: String): Boolean = sp.getBoolean("${key}_enabled", true)
+    fun integrationEnabled(key: String): Boolean = bool("${key}_enabled", true)
 
     /** Message alerts used to share the "gravl" key (that key is
      *  now the Gravl rest timer). Until the owner touches the new
      *  Message alerts switch, respect their old Gravl toggle so an
      *  upgrade never silently re-enables message cards. */
     fun messageAlertsEnabled(): Boolean =
-        if (sp.contains("message_alerts_enabled")) {
-            sp.getBoolean("message_alerts_enabled", true)
+        if (containsKey("message_alerts_enabled")) {
+            bool("message_alerts_enabled", true)
         } else {
-            sp.getBoolean("gravl_enabled", true)
+            bool("gravl_enabled", true)
         }
 
     /** A nav candidate was seen while Directions was off (v4.2.5):
      *  surfaced in Live activities so the off switch is never a
      *  silent cliff. */
     var navSeenWhileOff: Boolean
-        get() = sp.getBoolean("nav_seen_while_off", false)
-        set(v) = sp.edit().putBoolean("nav_seen_while_off", v).apply()
+        get() = bool("nav_seen_while_off", false)
+        set(v) = putBool("nav_seen_while_off", v)
     fun setIntegrationEnabled(key: String, v: Boolean) =
-        sp.edit().putBoolean("${key}_enabled", v).apply()
+        putBool("${key}_enabled", v)
 
     /** Priority order of integration keys. */
     var cardOrder: List<String>
         get() {
-            val stored = sp.getString("card_order", null)
+            val stored = string("card_order", null)
             val parsed = stored?.split(",")?.filter { it.isNotBlank() } ?: emptyList()
             val defaults = DEFAULT_ORDER
             val merged = (parsed.filter { it in defaults } + defaults.filter { it !in parsed })
             return merged
         }
-        set(v) = sp.edit().putString("card_order", v.joinToString(",")).apply()
+        set(v) = putString("card_order", v.joinToString(","))
 
     var themeMode: String
-        get() = sp.getString("theme_mode", "System") ?: "System"
-        set(v) = sp.edit().putString("theme_mode", v).apply()
+        get() = string("theme_mode", "System") ?: "System"
+        set(v) = putString("theme_mode", v)
 
     var pureBlack: Boolean
-        get() = sp.getBoolean("pure_black", false)
-        set(v) = sp.edit().putBoolean("pure_black", v).apply()
+        get() = bool("pure_black", false)
+        set(v) = putBool("pure_black", v)
 
     var showOnLockScreen: Boolean
-        get() = sp.getBoolean("show_on_lock_screen", false)
-        set(v) = sp.edit().putBoolean("show_on_lock_screen", v).apply()
+        get() = bool("show_on_lock_screen", false)
+        set(v) = putBool("show_on_lock_screen", v)
 
     /** Inactive media pill seconds: -1 never, 0 instantly, else seconds. */
     var collapseDelaySeconds: Int
-        get() = sp.getInt("media_inactive_pill_duration_seconds", 30)
-        set(v) = sp.edit().putInt("media_inactive_pill_duration_seconds", v).apply()
+        get() = int("media_inactive_pill_duration_seconds", 30)
+        set(v) = putInt("media_inactive_pill_duration_seconds", v)
 
     /** Capsule display time chips: 2/5/10/20/30. */
     var capsuleDurationSeconds: Int
-        get() = sp.getInt("capsule_event_duration", 2)
-        set(v) = sp.edit().putInt("capsule_event_duration", v).apply()
+        get() = int("capsule_event_duration", 2)
+        set(v) = putInt("capsule_event_duration", v)
 
     var burnInEnabled: Boolean
-        get() = sp.getBoolean("adaptive_burn_in_enabled", true)
-        set(v) = sp.edit().putBoolean("adaptive_burn_in_enabled", v).apply()
+        get() = bool("adaptive_burn_in_enabled", true)
+        set(v) = putBool("adaptive_burn_in_enabled", v)
 
     var burnInLevel: String
-        get() = sp.getString("adaptive_burn_in_level", "Balanced") ?: "Balanced"
-        set(v) = sp.edit().putString("adaptive_burn_in_level", v).apply()
+        get() = string("adaptive_burn_in_level", "Balanced") ?: "Balanced"
+        set(v) = putString("adaptive_burn_in_level", v)
 
     // v4.2.1 owner order: ON unless explicitly turned off. contains()
     // distinguishes never-chosen (absent -> ON/all apps) from an
     // explicit stored choice, which is respected exactly on upgrade.
     var notificationsEnabled: Boolean
-        get() = sp.getBoolean("notifications_enabled", true)
-        set(v) = sp.edit().putBoolean("notifications_enabled", v).apply()
+        get() = bool("notifications_enabled", true)
+        set(v) = putBool("notifications_enabled", v)
 
-    val notificationsEnabledSet: Boolean get() = sp.contains("notifications_enabled")
+    val notificationsEnabledSet: Boolean get() = containsKey("notifications_enabled")
 
     /** Hide phone banners: desired ON when never set; explicit OFF respected. */
     var blockAndroidBanner: Boolean
-        get() = sp.getBoolean("block_android_banner", true)
-        set(v) = sp.edit().putBoolean("block_android_banner", v).apply()
+        get() = bool("block_android_banner", true)
+        set(v) = putBool("block_android_banner", v)
 
-    val blockAndroidBannerSet: Boolean get() = sp.contains("block_android_banner")
+    val blockAndroidBannerSet: Boolean get() = containsKey("block_android_banner")
 
     var headsUpAppliedByUs: Boolean
-        get() = sp.getBoolean("heads_up_applied_by_us", false)
-        set(v) = sp.edit().putBoolean("heads_up_applied_by_us", v).apply()
+        get() = bool("heads_up_applied_by_us", false)
+        set(v) = putBool("heads_up_applied_by_us", v)
 
     var headsUpOriginalPresent: Boolean
-        get() = sp.getBoolean("heads_up_original_present", false)
-        set(v) = sp.edit().putBoolean("heads_up_original_present", v).apply()
+        get() = bool("heads_up_original_present", false)
+        set(v) = putBool("heads_up_original_present", v)
 
     var headsUpOriginalValue: Int
-        get() = sp.getInt("heads_up_original_value", 1)
-        set(v) = sp.edit().putInt("heads_up_original_value", v).apply()
+        get() = int("heads_up_original_value", 1)
+        set(v) = putInt("heads_up_original_value", v)
 
     var notificationMode: String
-        get() = sp.getString("notification_mode", "minimized") ?: "minimized"
-        set(v) = sp.edit().putString("notification_mode", v).apply()
+        get() = string("notification_mode", "minimized") ?: "minimized"
+        set(v) = putString("notification_mode", v)
 
     var notificationAutoHideSeconds: Int
-        get() = sp.getInt("notification_auto_hide_duration", 5)
-        set(v) = sp.edit().putInt("notification_auto_hide_duration", v).apply()
+        get() = int("notification_auto_hide_duration", 5)
+        set(v) = putInt("notification_auto_hide_duration", v)
 
     var notificationApps: Set<String>
-        get() = sp.getStringSet("notification_enabled_apps", emptySet()) ?: emptySet()
-        set(v) = sp.edit().putStringSet("notification_enabled_apps", v).apply()
+        get() = stringSet("notification_enabled_apps", emptySet()) ?: emptySet()
+        set(v) = putStringSet("notification_enabled_apps", v)
 
     /** Unconfigured (key absent) = ALL apps allowed; configured (even
      *  empty) = exactly that set. Never seed an enumerated list: apps
      *  installed later must be allowed in the unconfigured state. */
     val notificationAppsConfigured: Boolean
-        get() = sp.contains("notification_enabled_apps")
+        get() = containsKey("notification_enabled_apps")
 
     fun notificationAppAllowed(pkg: String): Boolean =
         NotificationGate.appAllowed(
@@ -232,102 +438,102 @@ object Prefs {
         )
 
     var progressSelectedOnly: Boolean
-        get() = sp.getBoolean("progress_selected_only", false)
-        set(v) = sp.edit().putBoolean("progress_selected_only", v).apply()
+        get() = bool("progress_selected_only", false)
+        set(v) = putBool("progress_selected_only", v)
 
     var progressFilterPackages: Set<String>
-        get() = sp.getStringSet("progress_filter_packages", emptySet()) ?: emptySet()
-        set(v) = sp.edit().putStringSet("progress_filter_packages", v).apply()
+        get() = stringSet("progress_filter_packages", emptySet()) ?: emptySet()
+        set(v) = putStringSet("progress_filter_packages", v)
 
     var singleTapEnabled: Boolean
-        get() = sp.getBoolean("single_tap_enabled", false)
-        set(v) = sp.edit().putBoolean("single_tap_enabled", v).apply()
+        get() = bool("single_tap_enabled", false)
+        set(v) = putBool("single_tap_enabled", v)
 
     var singleTapAction: String
-        get() = sp.getString("single_tap_action", "screenshot") ?: "screenshot"
-        set(v) = sp.edit().putString("single_tap_action", v).apply()
+        get() = string("single_tap_action", "screenshot") ?: "screenshot"
+        set(v) = putString("single_tap_action", v)
 
     var longPressEnabled: Boolean
-        get() = sp.getBoolean("long_press_enabled", false)
-        set(v) = sp.edit().putBoolean("long_press_enabled", v).apply()
+        get() = bool("long_press_enabled", false)
+        set(v) = putBool("long_press_enabled", v)
 
     var longPressAction: String
-        get() = sp.getString("long_press_action", "screenshot") ?: "screenshot"
-        set(v) = sp.edit().putString("long_press_action", v).apply()
+        get() = string("long_press_action", "screenshot") ?: "screenshot"
+        set(v) = putString("long_press_action", v)
 
     var launchAppPackage: String
-        get() = sp.getString("launch_app_package", "") ?: ""
-        set(v) = sp.edit().putString("launch_app_package", v).apply()
+        get() = string("launch_app_package", "") ?: ""
+        set(v) = putString("launch_app_package", v)
 
     var hapticEnabled: Boolean
-        get() = sp.getBoolean("shortcut_haptic_enabled", true)
-        set(v) = sp.edit().putBoolean("shortcut_haptic_enabled", v).apply()
+        get() = bool("shortcut_haptic_enabled", true)
+        set(v) = putBool("shortcut_haptic_enabled", v)
 
     var hapticPattern: String
-        get() = sp.getString("shortcut_haptic_pattern", "one") ?: "one"
-        set(v) = sp.edit().putString("shortcut_haptic_pattern", v).apply()
+        get() = string("shortcut_haptic_pattern", "one") ?: "one"
+        set(v) = putString("shortcut_haptic_pattern", v)
 
     var swipeToStop: Boolean
-        get() = sp.getBoolean("swipe_to_stop_activity", false)
-        set(v) = sp.edit().putBoolean("swipe_to_stop_activity", v).apply()
+        get() = bool("swipe_to_stop_activity", false)
+        set(v) = putBool("swipe_to_stop_activity", v)
 
     var selectedWidgetId: Int
-        get() = sp.getInt("selected_widget_id", 0)
-        set(v) = sp.edit().putInt("selected_widget_id", v).apply()
+        get() = int("selected_widget_id", 0)
+        set(v) = putInt("selected_widget_id", v)
 
     var flashlightBrightness: Float
-        get() = sp.getFloat("flashlight_brightness", 1f)
-        set(v) = sp.edit().putFloat("flashlight_brightness", v).apply()
+        get() = float("flashlight_brightness", 1f)
+        set(v) = putFloat("flashlight_brightness", v)
 
     /** Stored torch strength level (v4.2.1); 0 = unset, migrate from
      *  the legacy brightness fraction once the camera max is known. */
     var flashlightLevel: Int
-        get() = sp.getInt("flashlight_level", 0)
-        set(v) = sp.edit().putInt("flashlight_level", v).apply()
+        get() = int("flashlight_level", 0)
+        set(v) = putInt("flashlight_level", v)
 
     // ---- Torch route ladder cache (v4.2.2) ----
     var torchRoute: String
-        get() = sp.getString("torch_route", "UNPROBED") ?: "UNPROBED"
-        set(v) = sp.edit().putString("torch_route", v).apply()
+        get() = string("torch_route", "UNPROBED") ?: "UNPROBED"
+        set(v) = putString("torch_route", v)
     var torchVerifiedN: Int
-        get() = sp.getInt("torch_verified_n", 0)
-        set(v) = sp.edit().putInt("torch_verified_n", v).apply()
+        get() = int("torch_verified_n", 0)
+        set(v) = putInt("torch_verified_n", v)
     var torchRouteVersion: Int
-        get() = sp.getInt("torch_route_version", 0)
-        set(v) = sp.edit().putInt("torch_route_version", v).apply()
+        get() = int("torch_route_version", 0)
+        set(v) = putInt("torch_route_version", v)
     var flashlightLevelExplicit: Boolean
-        get() = sp.getBoolean("flashlight_level_explicit", false)
-        set(v) = sp.edit().putBoolean("flashlight_level_explicit", v).apply()
+        get() = bool("flashlight_level_explicit", false)
+        set(v) = putBool("flashlight_level_explicit", v)
 
     /** Most recent generic-notification sender packages (guided
      *  Banner-off fallback + lazy channel downgrade scope). */
     var recentNotifPkgs: List<String>
-        get() = (sp.getString("recent_notif_pkgs", "") ?: "")
+        get() = (string("recent_notif_pkgs", "") ?: "")
             .split(",").filter { it.isNotBlank() }
-        set(v) = sp.edit().putString(
+        set(v) = putString(
             "recent_notif_pkgs", v.distinct().take(12).joinToString(",")
-        ).apply()
+        )
     fun noteRecentNotifPkg(pkg: String) {
         if (pkg.isBlank()) return
         recentNotifPkgs = listOf(pkg) + recentNotifPkgs.filter { it != pkg }
     }
 
-    fun capsuleEventEnabled(key: String): Boolean = sp.getBoolean("${key}_enabled", true)
+    fun capsuleEventEnabled(key: String): Boolean = bool("${key}_enabled", true)
     fun setCapsuleEventEnabled(key: String, v: Boolean) =
-        sp.edit().putBoolean("${key}_enabled", v).apply()
+        putBool("${key}_enabled", v)
 
     var bluetoothExcludedAddresses: Set<String>
-        get() = sp.getStringSet("bluetooth_excluded_device_addresses", emptySet()) ?: emptySet()
-        set(v) = sp.edit().putStringSet("bluetooth_excluded_device_addresses", v).apply()
+        get() = stringSet("bluetooth_excluded_device_addresses", emptySet()) ?: emptySet()
+        set(v) = putStringSet("bluetooth_excluded_device_addresses", v)
 
     var bluetoothExcludedNames: Set<String>
-        get() = sp.getStringSet("bluetooth_excluded_device_names", emptySet()) ?: emptySet()
-        set(v) = sp.edit().putStringSet("bluetooth_excluded_device_names", v).apply()
+        get() = stringSet("bluetooth_excluded_device_names", emptySet()) ?: emptySet()
+        set(v) = putStringSet("bluetooth_excluded_device_names", v)
 
     /** Per-device Bluetooth type override (address -> BtKind
      *  name). Internal key only; never displayed or logged. */
     fun btTypeOverride(address: String): BtKind? {
-        val stored = sp.getString("bt_type_overrides", "") ?: ""
+        val stored = string("bt_type_overrides", "") ?: ""
         return stored.split(";").firstNotNullOfOrNull { entry ->
             val parts = entry.split("=", limit = 2)
             if (parts.size == 2 && parts[0] == address) {
@@ -337,19 +543,17 @@ object Prefs {
     }
 
     fun setBtTypeOverride(address: String, kind: BtKind?) {
-        val kept = (sp.getString("bt_type_overrides", "") ?: "")
+        val kept = (string("bt_type_overrides", "") ?: "")
             .split(";").filter {
                 it.isNotBlank() && !it.startsWith("$address=")
             }.toMutableList()
         if (kind != null) kept.add("$address=${kind.name}")
-        sp.edit().putString(
-            "bt_type_overrides", kept.joinToString(";")
-        ).apply()
+        putString("bt_type_overrides", kept.joinToString(";"))
     }
 
     var hideBtNames: Boolean
-        get() = sp.getBoolean("hide_bt_names", false)
-        set(v) = sp.edit().putBoolean("hide_bt_names", v).apply()
+        get() = bool("hide_bt_names", false)
+        set(v) = putBool("hide_bt_names", v)
 
     // ---- Calibration profiles ----
     /** Pure deltas from the baked-in base geometry (v4.1 model). */
@@ -364,13 +568,13 @@ object Prefs {
     )
 
     fun calibration(profile: String): Calibration = Calibration(
-        enabled = sp.getBoolean("calibration_${profile}_enabled", true),
-        alignment = sp.getString("calibration_${profile}_alignment", "centre") ?: "centre",
-        horizontal = sp.getFloat("calibration_${profile}_horizontal", 0f),
-        vertical = sp.getFloat("calibration_${profile}_vertical", 0f),
-        width = sp.getFloat("calibration_${profile}_width", 0f),
-        height = sp.getFloat("calibration_${profile}_height", 0f),
-        expandedBelowStatus = sp.getBoolean("calibration_${profile}_expanded_below_status", true)
+        enabled = bool("calibration_${profile}_enabled", true),
+        alignment = string("calibration_${profile}_alignment", "centre") ?: "centre",
+        horizontal = float("calibration_${profile}_horizontal", 0f),
+        vertical = float("calibration_${profile}_vertical", 0f),
+        width = float("calibration_${profile}_width", 0f),
+        height = float("calibration_${profile}_height", 0f),
+        expandedBelowStatus = bool("calibration_${profile}_expanded_below_status", true)
     )
 
     fun saveCalibration(profile: String, c: Calibration) {
@@ -382,7 +586,19 @@ object Prefs {
             .putFloat("calibration_${profile}_width", c.width)
             .putFloat("calibration_${profile}_height", c.height)
             .putBoolean("calibration_${profile}_expanded_below_status", c.expandedBelowStatus)
-            .apply()
+            .commit()
+        noteWrites(
+            mapOf(
+                "calibration_${profile}_enabled" to c.enabled,
+                "calibration_${profile}_alignment" to c.alignment,
+                "calibration_${profile}_horizontal" to c.horizontal,
+                "calibration_${profile}_vertical" to c.vertical,
+                "calibration_${profile}_width" to c.width,
+                "calibration_${profile}_height" to c.height,
+                "calibration_${profile}_expanded_below_status" to
+                    c.expandedBelowStatus
+            )
+        )
     }
 
     val DEFAULT_ORDER = listOf(
@@ -407,6 +623,77 @@ object Prefs {
         "volume" to "Volume",
         "widget" to "Widget"
     )
+}
+
+
+/**
+ * Parser for the SharedPreferences XML format, used by the core
+ * reload override. Hand-rolled (no android.util.Xml) so it is
+ * unit-testable on the JVM and tolerant of a torn/partial read:
+ * malformed entries are skipped, never thrown. Values are the
+ * app's own preferences only; nothing here is logged.
+ */
+object PrefsXmlParser {
+    private val entryRegex = Regex(
+        """<(boolean|int|long|float|string|set)\s+name="([^"]*)"""" +
+            """(?:\s+value="([^"]*)")?\s*(/>|>(.*?)</\1>)""",
+        RegexOption.DOT_MATCHES_ALL
+    )
+    private val setItemRegex = Regex(
+        "<string>(.*?)</string>", RegexOption.DOT_MATCHES_ALL
+    )
+
+    fun parse(text: String): Map<String, Any?> {
+        val out = mutableMapOf<String, Any?>()
+        for (m in entryRegex.findAll(text)) {
+            val type = m.groupValues[1]
+            val name = decodeEntities(m.groupValues[2])
+            if (name.isEmpty()) continue
+            val value = m.groupValues[3]
+            val body = m.groupValues[5]
+            try {
+                when (type) {
+                    "boolean" -> out[name] = value.toBooleanStrictOrNull()
+                        ?: continue
+                    "int" -> out[name] = value.toIntOrNull() ?: continue
+                    "long" -> out[name] = value.toLongOrNull() ?: continue
+                    "float" -> out[name] = value.toFloatOrNull() ?: continue
+                    "string" -> out[name] = decodeEntities(unwrapCdata(body))
+                    "set" -> out[name] = setItemRegex.findAll(body)
+                        .map { decodeEntities(unwrapCdata(it.groupValues[1])) }
+                        .toSet()
+                }
+            } catch (t: Throwable) {
+                // Skip the malformed entry; keep the rest.
+            }
+        }
+        return out
+    }
+
+    private fun unwrapCdata(s: String): String {
+        val trimmed = s.trim()
+        return if (trimmed.startsWith("<![CDATA[") &&
+            trimmed.endsWith("]]>")
+        ) {
+            trimmed.removePrefix("<![CDATA[").removeSuffix("]]>")
+        } else s
+    }
+
+    internal fun decodeEntities(s: String): String {
+        if ('&' !in s) return s
+        var out = Regex("&#x([0-9a-fA-F]+);").replace(s) {
+            it.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: ""
+        }
+        out = Regex("&#(\\d+);").replace(out) {
+            it.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: ""
+        }
+        return out
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+    }
 }
 
 /** Map-backed SharedPreferences used only until real init lands. */

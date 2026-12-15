@@ -58,6 +58,7 @@ object CapsuleHub {
     private var audioCallbackRegistered = false
 
     fun start(context: Context) {
+        if (!ProcessGuard.isCoreProcess()) return
         if (receiverRegistered && networkRegistered &&
             adaptiveObserverRegistered && rotateObserverRegistered
         ) return
@@ -606,6 +607,8 @@ object CapsuleHub {
         batteryPercent: Int? = null,
         btKind: BtKind? = null
     ) {
+        // Core only: UI previews go through CAPSULE_PREVIEW.
+        if (!ProcessGuard.isCoreProcess()) return
         IslandState.showCapsule(
             CapsuleData(
                 event, text,

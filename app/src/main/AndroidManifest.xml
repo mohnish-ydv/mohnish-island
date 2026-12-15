@@ -59,8 +59,11 @@
         android:theme="@style/Theme.MohnishIsland"
         tools:targetApi="35">
 
+        <!-- Settings UI runs in :ui (v4.2.13): a Recents swipe kills
+             only this process; the island core stays alive. -->
         <activity
             android:name=".MainActivity"
+            android:process=":ui"
             android:exported="true"
             android:launchMode="singleTop"
             android:configChanges="uiMode"
@@ -73,6 +76,7 @@
 
         <activity
             android:name=".WidgetConfigActivity"
+            android:process=":ui"
             android:exported="false"
             android:label="Choose widget"
             android:configChanges="uiMode"
@@ -117,7 +121,7 @@
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
@@ -133,6 +137,22 @@
             android:name=".RestartReceiver"
             android:enabled="true"
             android:exported="false" />
+
+        <!-- UI -> core commands: explicit intents only, never exported. -->
+        <receiver
+            android:name=".CoreCommandReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!-- Exact-alarm permission changed: re-arm nets at once. -->
+        <receiver
+            android:name=".ExactAlarmReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Non-UI companion InCallService (FIX426-B): bound beside
              the dialer via Shizuku companion override; no UI/ringing
@@ -159,7 +179,7 @@
             android:authorities="${applicationId}.shizuku"
             android:enabled="true"
             android:exported="true"
-            android:multiprocess="false"
+            android:multiprocess="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 </manifest>

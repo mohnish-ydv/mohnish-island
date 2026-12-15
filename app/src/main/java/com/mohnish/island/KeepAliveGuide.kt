@@ -12,6 +12,8 @@ import android.provider.Settings
  * names vary by ColorOS build, so every attempt is resolve-guarded with
  * an app-details fallback, and rows without a detection API are labelled
  * user-confirmed in the UI — never shown as measured "Granted".
+ * Battery-unrestricted and exact-alarm are the two rows Android can
+ * actually verify; everything else is honest user confirmation.
  */
 object KeepAliveGuide {
     private val OPPO_AUTOSTART = listOf(
@@ -21,8 +23,24 @@ object KeepAliveGuide {
             "com.coloros.safecenter.startupapp.StartupAppListActivity",
         "com.oppo.safe" to
             "com.oppo.safe.permission.startup.StartupAppListActivity",
+        "com.oplus.safecenter" to
+            "com.oplus.safecenter.permission.startup.StartupAppListActivity",
         "com.coloros.oppoguardelf" to
             "com.coloros.powermanager.fuelgaue.PowerConsumptionActivity"
+    )
+
+    // Power-manager screens where ColorOS hides background-activity,
+    // quick-freeze / deep-sleep style controls. Resolve-guarded:
+    // a component that does not exist on this build is skipped.
+    private val OPPO_POWER = listOf(
+        "com.coloros.oppoguardelf" to
+            "com.coloros.powermanager.fuelgaue.PowerConsumptionActivity",
+        "com.oplus.battery" to
+            "com.oplus.powermanager.fuelgaue.PowerConsumptionActivity",
+        "com.coloros.oppoguardelf" to
+            "com.coloros.oppoguardelf.PowerConsumptionActivity",
+        "com.oplus.powermanager" to
+            "com.oplus.powermanager.fuelgaue.PowerConsumptionActivity"
     )
 
     private fun tryStart(context: Context, intent: Intent): Boolean = try {
@@ -30,6 +48,21 @@ object KeepAliveGuide {
         true
     } catch (e: Exception) {
         false
+    }
+
+    private fun tryComponents(
+        context: Context,
+        components: List<Pair<String, String>>
+    ): Boolean {
+        for ((pkg, cls) in components) {
+            val intent = Intent().setComponent(ComponentName(pkg, cls))
+            if (context.packageManager.resolveActivity(intent, 0) != null &&
+                tryStart(context, intent)
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     fun openAppDetails(context: Context): Boolean = tryStart(
@@ -40,18 +73,26 @@ object KeepAliveGuide {
         )
     )
 
-    /** Auto-launch + background-activity toggles (same screen on ColorOS 15/16). */
-    fun openAutoLaunch(context: Context): Boolean {
-        for ((pkg, cls) in OPPO_AUTOSTART) {
-            val intent = Intent().setComponent(ComponentName(pkg, cls))
-            if (context.packageManager.resolveActivity(intent, 0) != null &&
-                tryStart(context, intent)
-            ) {
-                return true
-            }
-        }
-        return openAppDetails(context)
-    }
+    /** Auto-launch toggle (ColorOS startup manager). */
+    fun openAutoLaunch(context: Context): Boolean =
+        tryComponents(context, OPPO_AUTOSTART) || openAppDetails(context)
+
+    /** Background-activity toggle: same startup screen on some
+     *  builds, power manager / app details on others. */
+    fun openBackgroundActivity(context: Context): Boolean =
+        tryComponents(context, OPPO_AUTOSTART) ||
+            tryComponents(context, OPPO_POWER) ||
+            openAppDetails(context)
+
+    /** Quick-freeze / deep-sleep controls live in the power manager
+     *  when present; app details (Battery) is the fallback. There is
+     *  no API to verify the result — the row stays user-confirmed. */
+    fun openQuickFreeze(context: Context): Boolean =
+        tryComponents(context, OPPO_POWER) || openAppDetails(context)
+
+    /** "Pause app activity if unused" lives on the app-info page. */
+    fun openPauseUnused(context: Context): Boolean =
+        openAppDetails(context)
 
     fun openExactAlarm(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= 31) {
