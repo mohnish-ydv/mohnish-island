@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Mohnish Island</string>
+    <string name="accessibility_service_description">Shows Mohnish Island and keeps the Clock timer card in sync. Nothing leaves your phone.</string>
+</resources>
