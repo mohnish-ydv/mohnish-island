@@ -14,7 +14,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-enum class Glyph { PLAY, PLAY_SMALL, PAUSE, PREV, NEXT, BOLT, POWER, TORCH, CLOSE, CHECK, CHEVRON_RIGHT, CHEVRON_DOWN, FLAG, STOP, VOLUME, VIBRATE, SILENT, BRIGHTNESS, BRIGHTNESS_AUTO, MOON, WIFI, WIFI_OFF, BLUETOOTH, HEADPHONES, LOCK, ROTATE, USB, HOTSPOT, VPN, DND, TROPHY, PIN, DOWNLOAD, UPLOAD, CLOCK, TIMER, HOURGLASS, SEND, WAVE, QUEUE, WATTS, REROUTE, THERMOMETER, BATTERY_LOW, AIRPLANE, UPDATE, MIC, REPLY, MUTE, READ, DRAG, ARROW_BACK, NORTH_EAST, SETTINGS, APPS, TUNE, WIDGETS, MUSIC, NAV_ARROW, CRICKET, CALL, NOTIFICATIONS, NOTIFICATIONS_ACTIVE, ARROW_UP, ARROW_DOWN }
+enum class Glyph { PLAY, PLAY_SMALL, PAUSE, PREV, NEXT, BOLT, POWER, TORCH, CLOSE, CHECK, CHEVRON_RIGHT, CHEVRON_DOWN, FLAG, STOP, VOLUME, VIBRATE, SILENT, BRIGHTNESS, BRIGHTNESS_AUTO, MOON, WIFI, WIFI_OFF, BLUETOOTH, HEADPHONES, LOCK, ROTATE, USB, HOTSPOT, VPN, DND, TROPHY, PIN, DOWNLOAD, UPLOAD, CLOCK, TIMER, HOURGLASS, SEND, WAVE, QUEUE, WATTS, REROUTE, THERMOMETER, BATTERY_LOW, AIRPLANE, UPDATE, MIC, REPLY, MUTE, READ, DRAG, ARROW_BACK, NORTH_EAST, SETTINGS, APPS, TUNE, WIDGETS, MUSIC, NAV_ARROW, CRICKET, CALL, NOTIFICATIONS, NOTIFICATIONS_ACTIVE, ARROW_UP, ARROW_DOWN, LOCK_OPEN, SUN, RECORD }
 
 /**
  * Material Symbols Rounded, filled (FILL=1, opsz 24), vendored from
@@ -88,7 +88,7 @@ private fun glyphPathData(glyph: Glyph): String? = when (glyph) {
         Glyph.NOTIFICATIONS_ACTIVE -> "M200-200q-17 0-28.5-11.5T160-240q0-17 11.5-28.5T200-280h40v-280q0-83 50-147.5T420-792v-28q0-25 17.5-42.5T480-880q25 0 42.5 17.5T540-820v28q80 20 130 84.5T720-560v280h40q17 0 28.5 11.5T800-240q0 17-11.5 28.5T760-200H200ZM480-80q-33 0-56.5-23.5T400-160h160q0 33-23.5 56.5T480-80ZM120-560q-17 0-28.5-13T82-603q8-75 42-139.5T211-855q13-11 29.5-10t26.5 15q10 14 8 30t-15 28q-39 37-64 86t-33 106q-2 17-14 28.5T120-560Zm720 0q-17 0-29-11.5T797-600q-8-57-33-106t-64-86q-13-12-15-28t8-30q10-14 26.5-15t29.5 10q53 48 87 112.5T878-603q2 17-9.5 30T840-560Z"
         Glyph.ARROW_UP -> "M440-647 244-451q-12 12-28 11.5T188-452q-11-12-11.5-28t11.5-28l264-264q6-6 13-8.5t15-2.5q8 0 15 2.5t13 8.5l264 264q11 11 11 27.5T772-452q-12 12-28.5 12T715-452L520-647v447q0 17-11.5 28.5T480-160q-17 0-28.5-11.5T440-200v-447Z"
         Glyph.ARROW_DOWN -> "M440-313v-447q0-17 11.5-28.5T480-800q17 0 28.5 11.5T520-760v447l196-196q12-12 28-11.5t28 12.5q11 12 11.5 28T772-452L508-188q-6 6-13 8.5t-15 2.5q-8 0-15-2.5t-13-8.5L188-452q-11-11-11-27.5t11-28.5q12-12 28.5-12t28.5 12l195 195Z"
-        Glyph.STOP -> null
+        Glyph.STOP, Glyph.LOCK_OPEN, Glyph.SUN, Glyph.RECORD -> null
     }
 
 @Composable
@@ -97,6 +97,14 @@ fun GlyphIcon(glyph: Glyph, tint: Color, size: Dp = 24.dp, modifier: Modifier = 
         glyphPathData(glyph)?.let { PathParser().parsePathString(it).toPath() }
     }
     Canvas(modifier.size(size)) {
+        if (glyph == Glyph.RECORD) {
+            // Filled record circle (FIX424-RECORDING-CARD §3.1).
+            drawCircle(
+                tint, radius = this.size.minDimension * 0.34f,
+                center = Offset(this.size.width / 2, this.size.height / 2)
+            )
+            return@Canvas
+        }
         if (glyph == Glyph.STOP) {
             val s = this.size.minDimension
             drawRoundRect(
@@ -107,10 +115,62 @@ fun GlyphIcon(glyph: Glyph, tint: Color, size: Dp = 24.dp, modifier: Modifier = 
             )
             return@Canvas
         }
+        if (glyph == Glyph.LOCK_OPEN) {
+            // Open shackle: arc stops short on the right with a gap
+            // above the body (study §12: unlocked must read open).
+            val w = this.size.width; val h = this.size.height
+            drawArc(
+                tint, startAngle = 180f, sweepAngle = 235f,
+                useCenter = false,
+                topLeft = Offset(w * 0.30f, h * 0.06f),
+                size = Size(w * 0.40f, h * 0.52f),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = w * 0.11f,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                )
+            )
+            drawRoundRect(
+                tint,
+                topLeft = Offset(w * 0.16f, h * 0.42f),
+                size = Size(w * 0.68f, h * 0.50f),
+                cornerRadius = CornerRadius(w * 0.09f)
+            )
+            drawCircle(
+                Color.Black, radius = w * 0.085f,
+                center = Offset(w * 0.50f, h * 0.62f)
+            )
+            drawRoundRect(
+                Color.Black,
+                topLeft = Offset(w * 0.465f, h * 0.62f),
+                size = Size(w * 0.07f, h * 0.16f),
+                cornerRadius = CornerRadius(w * 0.035f)
+            )
+            return@Canvas
+        }
+        if (glyph == Glyph.SUN) {
+            // Dark-theme-off reads as sun, not a dimmed moon (§12).
+            val w = this.size.width; val h = this.size.height
+            val c = Offset(w / 2f, h / 2f)
+            drawCircle(tint, radius = w * 0.20f, center = c)
+            for (i in 0 until 8) {
+                val a = i * Math.PI / 4.0
+                val r0 = w * 0.30f; val r1 = w * 0.44f
+                drawLine(
+                    tint,
+                    Offset(c.x + (r0 * kotlin.math.cos(a)).toFloat(),
+                        c.y + (r0 * kotlin.math.sin(a)).toFloat()),
+                    Offset(c.x + (r1 * kotlin.math.cos(a)).toFloat(),
+                        c.y + (r1 * kotlin.math.sin(a)).toFloat()),
+                    strokeWidth = w * 0.09f,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round
+                )
+            }
+            return@Canvas
+        }
         val p = path ?: return@Canvas
         // Symbols grid is viewBox "0 -960 960 960": map y[-960,0] -> [0,H].
         // v4.1.0 used DrawTransform.scale (pivot defaults to canvas centre)
-        // + translate, shifting every glyph south-east: Master Switch
+        // + translate, shifting every glyph south-east: the power
         // power icon sat bottom-right, gear clipped at the circle edge.
         val w = this.size.width
         val h = this.size.height
@@ -126,10 +186,11 @@ fun GlyphIcon(glyph: Glyph, tint: Color, size: Dp = 24.dp, modifier: Modifier = 
 
 fun capsuleGlyph(event: CapsuleEvent): Glyph = when (event) {
     CapsuleEvent.LOW_BATTERY_20, CapsuleEvent.LOW_BATTERY_10, CapsuleEvent.LOW_BATTERY_5 -> Glyph.BATTERY_LOW
-    CapsuleEvent.DEVICE_UNLOCKED -> Glyph.LOCK
+    CapsuleEvent.DEVICE_UNLOCKED -> Glyph.LOCK_OPEN
     CapsuleEvent.APP_UPDATED -> Glyph.UPDATE
     CapsuleEvent.WIFI_CONNECTED -> Glyph.WIFI
-    CapsuleEvent.WIFI_DISCONNECTED -> Glyph.WIFI_OFF
+    // Plain wifi: the red off-slash is drawn over it.
+    CapsuleEvent.WIFI_DISCONNECTED -> Glyph.WIFI
     CapsuleEvent.HEADPHONES_CONNECTED, CapsuleEvent.HEADPHONES_DISCONNECTED -> Glyph.HEADPHONES
     CapsuleEvent.BLUETOOTH_CONNECTED, CapsuleEvent.BLUETOOTH_DISCONNECTED -> Glyph.BLUETOOTH
     CapsuleEvent.AIRPLANE_MODE_ON, CapsuleEvent.AIRPLANE_MODE_OFF -> Glyph.AIRPLANE
@@ -137,10 +198,14 @@ fun capsuleGlyph(event: CapsuleEvent): Glyph = when (event) {
     CapsuleEvent.VPN_ENABLED, CapsuleEvent.VPN_DISABLED -> Glyph.VPN
     CapsuleEvent.DND_ENABLED, CapsuleEvent.DND_DISABLED -> Glyph.DND
     CapsuleEvent.ADAPTIVE_BRIGHTNESS_ENABLED, CapsuleEvent.ADAPTIVE_BRIGHTNESS_DISABLED -> Glyph.BRIGHTNESS_AUTO
-    CapsuleEvent.DARK_THEME_ENABLED, CapsuleEvent.DARK_THEME_DISABLED -> Glyph.MOON
+    CapsuleEvent.DARK_THEME_ENABLED -> Glyph.MOON
+    // Dark-off reads moon+slash (measured), never a sun.
+    CapsuleEvent.DARK_THEME_DISABLED -> Glyph.MOON
     CapsuleEvent.AUTO_ROTATE_ENABLED, CapsuleEvent.AUTO_ROTATE_DISABLED -> Glyph.ROTATE
-    CapsuleEvent.SOUND_PROFILE_SILENT -> Glyph.SILENT
-    CapsuleEvent.SOUND_PROFILE_VIBRATE -> Glyph.VIBRATE
-    CapsuleEvent.SOUND_PROFILE_SOUND -> Glyph.VOLUME
+    // Sound family is the bell (measured): silent bell+slash
+    // (+ cross mark), vibrate bell with waves, sound plain bell.
+    CapsuleEvent.SOUND_PROFILE_SILENT -> Glyph.NOTIFICATIONS
+    CapsuleEvent.SOUND_PROFILE_VIBRATE -> Glyph.NOTIFICATIONS_ACTIVE
+    CapsuleEvent.SOUND_PROFILE_SOUND -> Glyph.NOTIFICATIONS
     CapsuleEvent.USB_MOUNTED, CapsuleEvent.USB_UNMOUNTED -> Glyph.USB
 }

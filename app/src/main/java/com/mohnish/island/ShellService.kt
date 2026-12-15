@@ -24,11 +24,49 @@ class ShellService : IShellService.Stub {
         return try {
             val process = ProcessBuilder("sh", "-c", command)
                 .redirectErrorStream(true).start()
-            val out = process.inputStream.bufferedReader().readText()
-            val exit = process.waitFor()
-            "exit=$exit\n$out"
+            // Drain on a side thread with a hard cap (keep draining
+            // past the cap so the child never blocks on a full pipe),
+            // and never wait forever on a hung command.
+            val buf = StringBuilder()
+            val reader = Thread {
+                try {
+                    val chunk = CharArray(4096)
+                    val input = process.inputStream.bufferedReader()
+                    while (true) {
+                        val n = input.read(chunk)
+                        if (n < 0) break
+                        synchronized(buf) {
+                            if (buf.length < ShellOutputLogic.MAX_CHARS) {
+                                buf.append(
+                                    chunk, 0,
+                                    minOf(
+                                        n,
+                                        ShellOutputLogic.MAX_CHARS -
+                                            buf.length
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } catch (e: Exception) { /* stream closed on kill */ }
+            }.apply { isDaemon = true; start() }
+            val finished = process.waitFor(
+                ShellOutputLogic.TIMEOUT_MS,
+                java.util.concurrent.TimeUnit.MILLISECONDS
+            )
+            if (!finished) {
+                process.destroyForcibly()
+                reader.join(500)
+                val out = synchronized(buf) { buf.toString() }
+                return "exit=124\nTIMEOUT after " +
+                    "${ShellOutputLogic.TIMEOUT_MS}ms\n" +
+                    ShellOutputLogic.cap(out)
+            }
+            reader.join(2_000)
+            val out = synchronized(buf) { buf.toString() }
+            "exit=${process.exitValue()}\n" + ShellOutputLogic.cap(out)
         } catch (e: Exception) {
-            "exit=-1\nERROR: ${e.javaClass.simpleName}: ${e.message}"
+            "exit=-1\nERROR: ${e.javaClass.simpleName}"
         }
     }
 
@@ -42,7 +80,7 @@ class ShellService : IShellService.Stub {
             val readback = try { cm.getTorchStrengthLevel(cameraId) } catch (e: Exception) { -1 }
             "ok readback=$readback"
         } catch (e: Exception) {
-            "error:${e.javaClass.simpleName}:${e.message}"
+            "error:${e.javaClass.simpleName}"
         }
     }
 
@@ -54,7 +92,29 @@ class ShellService : IShellService.Stub {
                 ?: return "error:NoCameraManager"
             "ok readback=${cm.getTorchStrengthLevel(cameraId)}"
         } catch (e: Exception) {
-            "error:${e.javaClass.simpleName}:${e.message}"
+            "error:${e.javaClass.simpleName}"
+        }
+    }
+
+    /**
+     * Privileged Telecom from shell identity (FIX426-B §2.6):
+     * satisfies the privileged-caller condition for self-managed
+     * calls. Attempt-and-confirm by the caller; never assumed.
+     */
+    @Suppress("DEPRECATION")
+    override fun callControl(action: String): String {
+        return try {
+            val ctx = appContext ?: return "error:NoContext"
+            val tm = ctx.getSystemService(
+                android.telecom.TelecomManager::class.java
+            ) ?: return "error:NoTelecomManager"
+            when (action) {
+                "answer" -> { tm.acceptRingingCall(); "ok answer" }
+                "end" -> "ok end=${tm.endCall()}"
+                else -> "error:UnknownAction"
+            }
+        } catch (e: Exception) {
+            "error:${e.javaClass.simpleName}"
         }
     }
 

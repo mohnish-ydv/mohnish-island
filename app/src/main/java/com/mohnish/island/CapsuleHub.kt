@@ -12,6 +12,8 @@ import android.content.IntentFilter
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.hardware.usb.UsbManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -40,7 +42,20 @@ object CapsuleHub {
     private var lastVpn: Boolean? = null
     private var lastRinger: Int = -1
     private var lastNight: Boolean? = null
-    private var btDebounce: Runnable? = null
+    // Per-device debounce (QA v4.2.11): one shared runnable let
+    // a second device (or the wired headset) cancel the first
+    // device's pending capsule inside the 350ms window.
+    private val btDebounceByKey = mutableMapOf<String, Runnable>()
+    private val btPendingKind = mutableMapOf<String, Pair<Boolean, BtKind>>()
+    private var wiredHeadsetState: Int? = null
+    // Real reported battery per device address (in memory only,
+    // never logged). Filled by the system battery broadcast when
+    // the device reports one; absent = unknown, show nothing.
+    // address -> (level, reportedAtMs); fresh-only display.
+    private val btBattery = mutableMapOf<String, Pair<Int, Long>>()
+    private val btConnected = mutableSetOf<String>()
+    private var btSuppressUntilMs = 0L
+    private var audioCallbackRegistered = false
 
     fun start(context: Context) {
         if (receiverRegistered && networkRegistered &&
@@ -52,7 +67,9 @@ object CapsuleHub {
         lastNight = isNight(app)
 
         val receiver = capsuleReceiver ?: object : BroadcastReceiver() {
-            override fun onReceive(c: Context, intent: Intent) {
+            override fun onReceive(c: Context, intent: Intent) =
+                safeCallback("capsuleReceiver") { onReceiveInner(c, intent) }
+            private fun onReceiveInner(c: Context, intent: Intent) {
                 when (intent.action) {
                     Intent.ACTION_USER_PRESENT ->
                         fire(CapsuleEvent.DEVICE_UNLOCKED, "Unlocked")
@@ -91,9 +108,22 @@ object CapsuleHub {
                         fire(CapsuleEvent.USB_UNMOUNTED, "USB Disconnected")
                     Intent.ACTION_HEADSET_PLUG -> {
                         val state = intent.getIntExtra("state", 0)
-                        debounceBt {
-                            if (state == 1) fire(CapsuleEvent.HEADPHONES_CONNECTED, "Headphones Connected")
-                            else if (state == 0) fire(CapsuleEvent.HEADPHONES_DISCONNECTED, "Headphones Disconnected")
+                        // Sticky broadcast: the first delivery is
+                        // the current state, not a plug event.
+                        val previous = wiredHeadsetState
+                        wiredHeadsetState = state
+                        if (previous != null && previous != state) {
+                            debounceBt("wired-headset") {
+                                if (state == 1) fire(
+                                    CapsuleEvent.HEADPHONES_CONNECTED,
+                                    "Headphones Connected",
+                                    btKind = BtKind.HEADPHONES
+                                ) else if (state == 0) fire(
+                                    CapsuleEvent.HEADPHONES_DISCONNECTED,
+                                    "Headphones Disconnected",
+                                    btKind = BtKind.HEADPHONES
+                                )
+                            }
                         }
                     }
                     BluetoothDevice.ACTION_ACL_CONNECTED -> {
@@ -103,6 +133,77 @@ object CapsuleHub {
                     BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                         val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
                         onBluetooth(app, device, connected = false)
+                    }
+                    // A2DP audio profile: the real "buds connected"
+                    // signal (ACL alone can be any Bluetooth link).
+                    "android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED" -> {
+                        val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                        when (intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)) {
+                            BluetoothProfile.STATE_CONNECTED ->
+                                onBluetooth(app, device, connected = true)
+                            BluetoothProfile.STATE_DISCONNECTED ->
+                                onBluetooth(app, device, connected = false)
+                        }
+                    }
+                    "android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED" -> {
+                        val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                        when (intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)) {
+                            BluetoothProfile.STATE_CONNECTED ->
+                                onBluetooth(app, device, true, BtProfile.HFP)
+                            BluetoothProfile.STATE_DISCONNECTED ->
+                                onBluetooth(app, device, false, BtProfile.HFP)
+                        }
+                    }
+                    "android.bluetooth.le_audio.profile.action.LE_AUDIO_CONNECTION_STATE_CHANGED" -> {
+                        val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                        when (intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)) {
+                            BluetoothProfile.STATE_CONNECTED ->
+                                onBluetooth(app, device, true, BtProfile.LE_AUDIO)
+                            BluetoothProfile.STATE_DISCONNECTED ->
+                                onBluetooth(app, device, false, BtProfile.LE_AUDIO)
+                        }
+                    }
+                    "android.bluetooth.input.profile.action.CONNECTION_STATE_CHANGED" -> {
+                        val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                        when (intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)) {
+                            BluetoothProfile.STATE_CONNECTED ->
+                                onBluetooth(app, device, true, BtProfile.HID)
+                            BluetoothProfile.STATE_DISCONNECTED ->
+                                onBluetooth(app, device, false, BtProfile.HID)
+                        }
+                    }
+                    BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                        when (intent.getIntExtra(
+                            BluetoothAdapter.EXTRA_STATE, -1
+                        )) {
+                            BluetoothAdapter.STATE_TURNING_OFF,
+                            BluetoothAdapter.STATE_OFF -> {
+                                // Adapter off: suppress the disconnect
+                                // storm, clear session state.
+                                btSuppressUntilMs =
+                                    System.currentTimeMillis() + 3_000L
+                                btConnected.clear()
+                                btBattery.clear()
+                                btPendingKind.clear()
+                            }
+                        }
+                    }
+                    // System-reported device battery (hidden action
+                    // string; only stored when a real level arrives).
+                    "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED" -> {
+                        val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE)
+                        val level = BudsLogic.validBattery(
+                            intent.getIntExtra(
+                                "android.bluetooth.device.extra.BATTERY_LEVEL",
+                                -1
+                            )
+                        )
+                        val addr = try { device?.address } catch (e: Exception) { null }
+                            ?.takeIf { it.isNotBlank() }?.uppercase()
+                        if (addr != null && level != null) {
+                            btBattery[addr] =
+                                level to System.currentTimeMillis()
+                        }
                     }
                     NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED -> {
                         val nm = app.getSystemService(NotificationManager::class.java)
@@ -161,6 +262,22 @@ object CapsuleHub {
             addAction(Intent.ACTION_HEADSET_PLUG)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(
+                "android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED"
+            )
+            addAction(
+                "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
+            )
+            addAction(
+                "android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED"
+            )
+            addAction(
+                "android.bluetooth.le_audio.profile.action.LE_AUDIO_CONNECTION_STATE_CHANGED"
+            )
+            addAction(
+                "android.bluetooth.input.profile.action.CONNECTION_STATE_CHANGED"
+            )
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
             addAction(Intent.ACTION_CONFIGURATION_CHANGED)
             addAction("android.net.wifi.WIFI_AP_STATE_CHANGED")
@@ -169,15 +286,47 @@ object CapsuleHub {
         try {
             app.registerReceiver(receiver, filter)
             receiverRegistered = true
-            DiagLog.log(DiagLog.SOURCE, "capsule receiver registered actions=12")
+            DiagLog.log(DiagLog.SOURCE, "capsule receiver registered actions=18")
         } catch (e: Exception) {
             DiagLog.log(
                 DiagLog.SOURCE,
                 "capsule receiver register FAILED ${e.javaClass.simpleName}: " +
-                    "${e.message} (will retry on next start)"
+                    "(will retry on next start)"
             )
         }
         }
+
+        // Audio route truth: confirms BT audio actually routed,
+        // catches BLE audio with no classic profile event.
+        // Initial callback (already-connected devices) suppressed.
+        if (!audioCallbackRegistered) try {
+            val am = app.getSystemService(AudioManager::class.java)
+            var initial = true
+            am?.registerAudioDeviceCallback(
+                object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(
+                        added: Array<out AudioDeviceInfo>
+                    ) {
+                        if (initial) { initial = false; return }
+                        added.forEach { info ->
+                            if (isBtAudio(info.type)) {
+                                onAudioRoute(app, info, true)
+                            }
+                        }
+                    }
+                    override fun onAudioDevicesRemoved(
+                        removed: Array<out AudioDeviceInfo>
+                    ) {
+                        removed.forEach { info ->
+                            if (isBtAudio(info.type)) {
+                                onAudioRoute(app, info, false)
+                            }
+                        }
+                    }
+                }, handler
+            )
+            if (am != null) audioCallbackRegistered = true
+        } catch (e: Exception) { /* profile routes still work */ }
 
         // WiFi / VPN via network callbacks
         if (!networkRegistered) try {
@@ -186,7 +335,11 @@ object CapsuleHub {
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .build()
             cm?.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
-                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                    safeCallback("networkCaps") {
+                        onCapabilitiesInner(network, caps)
+                    }
+                private fun onCapabilitiesInner(network: Network, caps: NetworkCapabilities) {
                     val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                     val vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                     if (lastWifi != null && wifi != lastWifi) {
@@ -211,7 +364,7 @@ object CapsuleHub {
             DiagLog.log(
                 DiagLog.SOURCE,
                 "capsule network register FAILED ${e.javaClass.simpleName}: " +
-                    "${e.message} (will retry on next start)"
+                    "(will retry on next start)"
             )
         }
 
@@ -222,7 +375,9 @@ object CapsuleHub {
             lastRotate = autoRotate(app)
         }
         val observer = settingsObserver ?: object : ContentObserver(handler) {
-            override fun onChange(selfChange: Boolean) {
+            override fun onChange(selfChange: Boolean) =
+                safeCallback("settingsObserver") { onChangeInner(selfChange) }
+            private fun onChangeInner(selfChange: Boolean) {
                 val ad = BrightnessSource.adaptive(app)
                 if (ad != lastAdaptive) {
                     lastAdaptive = ad
@@ -258,7 +413,7 @@ object CapsuleHub {
             DiagLog.log(
                 DiagLog.SOURCE,
                 "capsule adaptive observer register FAILED " +
-                    "${e.javaClass.simpleName}: ${e.message} (will retry)"
+                    "${e.javaClass.simpleName} (will retry)"
             )
         }
         if (!rotateObserverRegistered) try {
@@ -270,7 +425,7 @@ object CapsuleHub {
             DiagLog.log(
                 DiagLog.SOURCE,
                 "capsule rotate observer register FAILED " +
-                    "${e.javaClass.simpleName}: ${e.message} (will retry)"
+                    "${e.javaClass.simpleName} (will retry)"
             )
         }
         if (adaptiveObserverRegistered && rotateObserverRegistered) {
@@ -290,50 +445,174 @@ object CapsuleHub {
         (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
-    private fun debounceBt(action: () -> Unit) {
-        btDebounce?.let { handler.removeCallbacks(it) }
-        val r = Runnable { action() }
-        btDebounce = r
+    private fun debounceBt(key: String, action: () -> Unit) {
+        btDebounceByKey.remove(key)?.let {
+            handler.removeCallbacks(it)
+        }
+        val r = Runnable {
+            btDebounceByKey.remove(key)
+            action()
+        }
+        btDebounceByKey[key] = r
         handler.postDelayed(r, 350) // 350ms coalesce (spec)
     }
 
-    private val AUDIO_KEYWORDS = listOf(
-        "headphone", "headset", "earbud", "earphone", "airpod", "pixel bud",
-        "galaxy bud", "beats", "bose", "sony wf", "sennheiser", "nothing ear",
-        "soundcore", "jabra", "jbl", "soundbar", "speaker", "car audio",
-        "car stereo", "hifi", "hi-fi", "loudspeaker", "hearing aid",
-        "hearing-aid", "neckband", "wireless audio"
+    /** Type override lookup tolerant of address case. */
+    private fun btOverride(address: String?): BtKind? {
+        val addr = address?.takeIf { it.isNotBlank() } ?: return null
+        return Prefs.btTypeOverride(addr)
+            ?: Prefs.btTypeOverride(addr.uppercase())
+    }
+
+    private fun btExcluded(name: String?, address: String?): Boolean {
+        val addr = address?.takeIf { it.isNotBlank() }
+        if (addr != null && (
+                addr in Prefs.bluetoothExcludedAddresses ||
+                    addr.uppercase() in
+                    Prefs.bluetoothExcludedAddresses
+                )
+        ) return true
+        return name != null && name in Prefs.bluetoothExcludedNames
+    }
+
+    private fun isBtAudio(type: Int): Boolean = type in setOf(
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+        AudioDeviceInfo.TYPE_BLE_HEADSET,
+        AudioDeviceInfo.TYPE_BLE_SPEAKER,
+        AudioDeviceInfo.TYPE_HEARING_AID
     )
 
-    private fun onBluetooth(context: Context, device: BluetoothDevice?, connected: Boolean) {
+    private fun onAudioRoute(
+        context: Context,
+        info: AudioDeviceInfo,
+        connected: Boolean
+    ) {
+        val name = try {
+            info.productName?.toString()
+        } catch (e: Exception) { null }?.takeIf { it.isNotBlank() }
+        val address = try { info.address } catch (e: Exception) { null }
+            ?.takeIf { it.isNotBlank() }?.uppercase()
+        val kind = BtClassifier.classify(
+            0, 0, name, BtProfile.AUDIO_ROUTE, btOverride(address)
+        )
+        fireBt(
+            address ?: name ?: "audio-route", name, address,
+            kind, connected
+        )
+    }
+
+    private fun onBluetooth(
+        context: Context,
+        device: BluetoothDevice?,
+        connected: Boolean,
+        profile: BtProfile = BtProfile.ACL
+    ) {
         if (device == null) return
-        val name = try { device.name } catch (e: SecurityException) { null }
+        // Alias (user-renamed) first, then name. MAC is an
+        // internal key only: never a label, never logged.
+        val name = (try { device.alias } catch (e: Exception) { null }
+            ?: try { device.name } catch (e: SecurityException) { null })
+            ?.takeIf { it.isNotBlank() }
         val address = try { device.address } catch (e: Exception) { null }
-        if (address != null && address in Prefs.bluetoothExcludedAddresses) return
-        if (name != null && name in Prefs.bluetoothExcludedNames) return
-        val cls = try { device.bluetoothClass?.deviceClass ?: 0 } catch (e: Exception) { 0 }
-        val audioClass = cls in setOf(1028, 1032, 1040, 1044, 1048, 1052, 1056, 1064)
-        val audioName = name != null && AUDIO_KEYWORDS.any { name.contains(it, true) }
-        debounceBt {
-            val label = name ?: address ?: "Unknown"
-            if (audioClass || audioName) {
+            ?.takeIf { it.isNotBlank() }?.uppercase()
+        if (btExcluded(name, address)) return
+        val major = try {
+            device.bluetoothClass?.majorDeviceClass ?: 0
+        } catch (e: Exception) { 0 }
+        val cls = try {
+            device.bluetoothClass?.deviceClass ?: 0
+        } catch (e: Exception) { 0 }
+        val kind = BtClassifier.classify(
+            major, cls, name, profile, btOverride(address)
+        )
+        fireBt(
+            address ?: name ?: "unknown", name, address,
+            kind, connected
+        )
+    }
+
+    private fun fireBt(
+        key: String,
+        name: String?,
+        address: String?,
+        kind: BtKind,
+        connected: Boolean
+    ) {
+        // Exclusions apply on every route (QA v4.2.11: the
+        // audio-route path previously bypassed them).
+        if (btExcluded(name, address)) return
+        val pending = btPendingKind[key]
+        val mergedKind = if (pending != null &&
+            pending.first == connected
+        ) {
+            BtStateLogic.mergeKind(pending.second, kind)
+        } else kind
+        btPendingKind[key] = connected to mergedKind
+        debounceBt(key) {
+            btPendingKind.remove(key)
+            val now = System.currentTimeMillis()
+            if (!connected && now < btSuppressUntilMs) {
+                btConnected.remove(key)
+                return@debounceBt
+            }
+            // One capsule per real transition: ACL + profile +
+            // audio-route reports of the same event collapse.
+            val decision = BtStateLogic.decide(
+                key in btConnected, connected
+            )
+            when (decision) {
+                BtStateLogic.Decision.SUPPRESS -> return@debounceBt
+                BtStateLogic.Decision.FIRE_CONNECT ->
+                    btConnected.add(key)
+                BtStateLogic.Decision.FIRE_DISCONNECT -> {
+                    btConnected.remove(key)
+                }
+            }
+            val label = name ?: "Unknown"
+            val battery = address?.let { addr ->
+                val cached = btBattery[addr]
+                BtStateLogic.freshBattery(
+                    cached?.first, cached?.second ?: 0L, now
+                )
+            }
+            if (!connected && address != null) {
+                btBattery.remove(address)
+            }
+            DiagLog.log(
+                DiagLog.SOURCE,
+                "bt ${if (connected) "connect" else "disconnect"} " +
+                    "kind=$mergedKind name=${name != null} " +
+                    "battery=${battery != null}"
+            )
+            if (BtClassifier.isAudio(mergedKind)) {
                 fire(
                     if (connected) CapsuleEvent.HEADPHONES_CONNECTED
                     else CapsuleEvent.HEADPHONES_DISCONNECTED,
-                    label
+                    label, battery, mergedKind
                 )
             } else {
                 fire(
                     if (connected) CapsuleEvent.BLUETOOTH_CONNECTED
                     else CapsuleEvent.BLUETOOTH_DISCONNECTED,
-                    label
+                    label, battery, mergedKind
                 )
             }
         }
     }
 
-    fun fire(event: CapsuleEvent, text: String) {
-        IslandState.showCapsule(CapsuleData(event, text))
+    fun fire(
+        event: CapsuleEvent, text: String,
+        batteryPercent: Int? = null,
+        btKind: BtKind? = null
+    ) {
+        IslandState.showCapsule(
+            CapsuleData(
+                event, text,
+                batteryPercent = BudsLogic.validBattery(batteryPercent),
+                btKind = btKind
+            )
+        )
     }
 
     /** Paired devices for exclusions screen. */

@@ -11,8 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.animateColorAsState
@@ -32,7 +31,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,6 +48,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -56,9 +61,41 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Material 3 Expressive wavy slider: wavy while active/playing, straight
- * when paused/off. Track 3.5dp, thumb r4.5, amp 2.2, wavelength 36
- * (STYLE-AUDIT P1-3).
+ * Slider bounds in window coordinates, keyed by card id, so the
+ * swipe-dismiss wrapper can tell "down started on the slider"
+ * (seek/brightness owns it) from "down on card body" (rubber-band /
+ * dismiss) deterministically (FIX423-SWIPE §5.4).
+ */
+/** Up or system-cancel (no public API in this Compose BOM). */
+internal fun androidx.compose.ui.input.pointer.PointerInputChange
+    .changedUpOrCanceled(): Boolean = !pressed && previousPressed
+
+object SliderBoundsRegistry {
+    private val bounds = mutableMapOf<String, androidx.compose.ui.geometry.Rect>()
+    fun register(id: String, rect: androidx.compose.ui.geometry.Rect) {
+        synchronized(bounds) { bounds[id] = rect }
+    }
+    fun unregister(id: String) {
+        synchronized(bounds) { bounds.remove(id) }
+    }
+    fun rect(id: String): androidx.compose.ui.geometry.Rect? =
+        synchronized(bounds) { bounds[id] }
+}
+
+/**
+ * Material 3 Expressive wavy slider: wavy while active/playing,
+ * straight when paused/off.
+ *
+ * v4.2.3 unified gesture (FIX423-TORCH §2.2 + FIX423-SEEK §3):
+ * one claim-on-down detector with direction lock for every user —
+ * down is consumed (parent scroll / bring-to-top cancelled for this
+ * gesture), thumb grows immediately, drag is relative from the
+ * thumb (no teleport), a mostly-vertical start aborts with no seek,
+ * tap-to-seek still jumps. [seekOnRelease] (media) issues no seek
+ * during the drag and exactly one on release/tap/cancel; live
+ * sliders (torch/volume/brightness) seek per move and flush via
+ * [onSeekFinished]. Defaults preserve v4.2.2 visuals for
+ * torch/volume/brightness; media passes its measured values.
  */
 @Composable
 fun WavySlider(
@@ -71,7 +108,20 @@ fun WavySlider(
     amplitudeDp: Float = 2.2f,
     onSeek: ((Float) -> Unit)? = null,
     showThumb: Boolean = true,
-    wavelengthDp: Float = 36f
+    wavelengthDp: Float = 36f,
+    touchHeightDp: Float = 24f,
+    trackStrokeDp: Float = 3.5f,
+    thumbColor: Color? = null,
+    thumbRadiusDp: Float = 4.5f,
+    thumbGapDp: Float = 0f,
+    insetThumb: Boolean = false,
+    seekOnRelease: Boolean = false,
+    flattenOnDrag: Boolean = false,
+    sliderId: String? = null,
+    onScrubChange: ((Float?) -> Unit)? = null,
+    onDragStart: (() -> Unit)? = null,
+    onSeekFinished: ((Float) -> Unit)? = null,
+    onGestureAbort: ((Float) -> Unit)? = null
 ) {
     val transition = rememberInfiniteTransition(label = "wave")
     val phase by transition.animateFloat(
@@ -83,65 +133,269 @@ fun WavySlider(
         label = "phase"
     )
     var dragFraction by remember { mutableFloatStateOf(-1f) }
-    val shown = if (dragFraction >= 0f) dragFraction else fraction.coerceIn(0f, 1f)
-    // v4.2.1: amplitude tweens 180ms instead of binary swap — wave
-    // flattens while dragging / paused / off, returns on release
-    // (reference video flashlight segment + M3 Expressive behaviour).
+    var pressed by remember { mutableStateOf(false) }
+    val settleAnim = remember { Animatable(0f) }
+    var settling by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val shown = when {
+        dragFraction >= 0f -> dragFraction
+        settling -> settleAnim.value.coerceIn(0f, 1f)
+        else -> fraction.coerceIn(0f, 1f)
+    }
+    // Wave stays alive while scrubbing (media, FIX423-SEEK §3.1);
+    // torch flattens on grab (FIX423-TORCH §2.2).
     val animatedAmpDp by animateFloatAsState(
-        targetValue = if (active && dragFraction < 0f) amplitudeDp else 0f,
-        animationSpec = tween(240, easing = FastOutSlowIn),
+        targetValue = if (active && !(flattenOnDrag && dragFraction >= 0f)) {
+            amplitudeDp
+        } else 0f,
+        animationSpec = tween(180, easing = FastOutSlowIn),
         label = "waveAmp"
     )
+    val animatedThumbRadiusDp by animateFloatAsState(
+        targetValue = if (pressed) 6.5f else thumbRadiusDp,
+        animationSpec = tween(if (pressed) 90 else 150, easing = FastOutSlowIn),
+        label = "thumbRadius"
+    )
+
+    val latestFraction by rememberUpdatedState(fraction)
+    val latestOnSeek by rememberUpdatedState(onSeek)
+    val latestOnScrub by rememberUpdatedState(onScrubChange)
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnSeekFinished by rememberUpdatedState(onSeekFinished)
+    val latestOnAbort by rememberUpdatedState(onGestureAbort)
+
+    if (sliderId != null) {
+        DisposableEffect(sliderId) {
+            onDispose { SliderBoundsRegistry.unregister(sliderId) }
+        }
+    }
 
     Box(
-        modifier.fillMaxWidth().height(24.dp).then(
-            if (onSeek != null) Modifier.pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    onSeek((offset.x / size.width).coerceIn(0f, 1f))
-                }
-            }.pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragStart = { dragFraction = (it.x / size.width).coerceIn(0f, 1f) },
-                    onDragEnd = {
-                        if (dragFraction >= 0f) onSeek(dragFraction)
-                        dragFraction = -1f
-                    },
-                    onDragCancel = { dragFraction = -1f },
-                    onHorizontalDrag = { change, _ ->
-                        dragFraction = (change.position.x / size.width).coerceIn(0f, 1f)
-                        onSeek(dragFraction)
+        modifier.fillMaxWidth().height(touchHeightDp.dp)
+            .then(
+                if (sliderId != null) Modifier.onGloballyPositioned { coords ->
+                    val pos = coords.positionInWindow()
+                    SliderBoundsRegistry.register(
+                        sliderId,
+                        androidx.compose.ui.geometry.Rect(
+                            pos.x, pos.y,
+                            pos.x + coords.size.width,
+                            pos.y + coords.size.height
+                        )
+                    )
+                } else Modifier
+            )
+            .then(
+                if (onSeek != null) Modifier.pointerInput(Unit) {
+                    // Observe-until-lock (FIX424-STACK-SCROLL §2.4):
+                    // down/moves are NOT consumed until the gesture
+                    // locks horizontal, so a vertical start scrolls
+                    // the stack instead of dying on the slider.
+                    awaitPointerEventScope {
+                        while (true) {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val widthPx = size.width.toFloat()
+                            val thumbRPx = if (insetThumb) {
+                                thumbRadiusDp.dp.toPx()
+                            } else 0f
+                            val spanPx = (widthPx - 2f * thumbRPx)
+                                .coerceAtLeast(1f)
+                            val downFraction = latestFraction.coerceIn(0f, 1f)
+                            val downPos = down.position
+                            val downTime = down.uptimeMillis
+                            var locked = false
+                            var aborted = false
+                            var moved = false
+                            settling = false
+                            pressed = true // thumb-grow visual only
+                            var finished = false
+                            while (!finished) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes
+                                    .firstOrNull { it.id == down.id }
+                                if (change == null) {
+                                    if (locked && moved) {
+                                        val f = dragFraction
+                                        latestOnSeek?.invoke(f)
+                                        latestOnSeekFinished?.invoke(f)
+                                        latestOnScrub?.invoke(null)
+                                    } else if (!aborted && locked) {
+                                        latestOnAbort?.invoke(0f)
+                                        latestOnScrub?.invoke(null)
+                                    }
+                                    dragFraction = -1f
+                                    pressed = false
+                                    finished = true
+                                    break
+                                }
+                                if (change.changedUpOrCanceled()) {
+                                    when {
+                                        aborted -> {
+                                            // Scroll owned it: no seek,
+                                            // no consume.
+                                        }
+                                        locked && moved -> {
+                                            change.consume()
+                                            val f = dragFraction
+                                                .coerceIn(0f, 1f)
+                                            latestOnSeek?.invoke(f)
+                                            latestOnSeekFinished?.invoke(f)
+                                            if (!seekOnRelease) {
+                                                settling = true
+                                                scope.launch {
+                                                    settleAnim.snapTo(f)
+                                                    delay(50)
+                                                    settleAnim.animateTo(
+                                                        latestFraction
+                                                            .coerceIn(0f, 1f),
+                                                        tween(
+                                                            120,
+                                                            easing = FastOutSlowIn
+                                                        )
+                                                    )
+                                                    settling = false
+                                                }
+                                            }
+                                            latestOnScrub?.invoke(null)
+                                        }
+                                        locked -> {
+                                            change.consume()
+                                            latestOnAbort?.invoke(0f)
+                                            latestOnScrub?.invoke(null)
+                                        }
+                                        change.uptimeMillis - downTime <
+                                            viewConfiguration
+                                                .longPressTimeoutMillis -> {
+                                            // Tap-to-seek: consume up.
+                                            change.consume()
+                                            val f = SeekScrubLogic
+                                                .xToFraction(
+                                                    downPos.x, widthPx,
+                                                    thumbRPx
+                                                )
+                                            latestOnDragStart?.invoke()
+                                            latestOnScrub?.invoke(f)
+                                            latestOnSeek?.invoke(f)
+                                            latestOnSeekFinished?.invoke(f)
+                                            latestOnScrub?.invoke(null)
+                                        }
+                                        else -> Unit
+                                    }
+                                    dragFraction = -1f
+                                    pressed = false
+                                    finished = true
+                                } else if (!aborted) {
+                                    val dx = change.position.x - downPos.x
+                                    val dy = change.position.y - downPos.y
+                                    if (!locked) {
+                                        when (GestureArbiter.lock(
+                                            dx / density, dy / density,
+                                            viewConfiguration.touchSlop /
+                                                density
+                                        )) {
+                                            GestureArbiter.Lock.HORIZONTAL -> {
+                                                locked = true
+                                                dragFraction = downFraction
+                                                latestOnDragStart?.invoke()
+                                                latestOnScrub
+                                                    ?.invoke(downFraction)
+                                                DiagLog.log(
+                                                    DiagLog.STATE,
+                                                    "gestureLock src=slider dir=horizontal"
+                                                )
+                                            }
+                                            GestureArbiter.Lock.VERTICAL -> {
+                                                aborted = true
+                                                pressed = false
+                                                dragFraction = -1f
+                                                // Close any reveal; the
+                                                // stack scroll owns this.
+                                                IslandState.setRevealed(null)
+                                                latestOnAbort
+                                                    ?.invoke(dy / density)
+                                                DiagLog.log(
+                                                    DiagLog.STATE,
+                                                    "gestureLock src=slider dir=vertical"
+                                                )
+                                                continue
+                                            }
+                                            GestureArbiter.Lock.NONE -> {}
+                                        }
+                                    }
+                                    if (locked) {
+                                        change.consume()
+                                        moved = true
+                                        val f = SliderGestureLogic
+                                            .fractionForDrag(
+                                                downFraction, dx, spanPx
+                                            )
+                                        dragFraction = f
+                                        latestOnScrub?.invoke(f)
+                                        if (!seekOnRelease) {
+                                            latestOnSeek?.invoke(f)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                )
-            } else Modifier
-        )
+                } else Modifier
+            )
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val midY = size.height / 2
-            val thumbX = shown * size.width
-            drawLine(
-                trackColor, Offset(thumbX, midY), Offset(size.width, midY),
-                strokeWidth = 3.5.dp.toPx(), cap = StrokeCap.Round
-            )
-            if (animatedAmpDp > 0.01f && thumbX > 4f) {
-                val path = Path()
-                val wavelength = wavelengthDp.dp.toPx()
-                val amp = animatedAmpDp.dp.toPx()
-                var x = 0f
-                path.moveTo(0f, midY + amp * sin(phase))
-                while (x <= thumbX) {
-                    val y = midY + amp * sin(phase + x / wavelength * 2f * PI.toFloat())
-                    path.lineTo(x, y)
-                    x += 3f
-                }
-                drawPath(path, color, style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round))
-            } else if (thumbX > 0f) {
+            val thumbR = animatedThumbRadiusDp.dp.toPx()
+            val insetR = if (insetThumb) thumbRadiusDp.dp.toPx() else 0f
+            val thumbX = SeekScrubLogic.fractionToX(shown, size.width, insetR)
+            val gap = thumbGapDp.dp.toPx()
+            val trackStart = (thumbX + gap).coerceAtMost(size.width)
+            if (trackStart < size.width) {
                 drawLine(
-                    color, Offset(0f, midY), Offset(thumbX, midY),
-                    strokeWidth = 3.5.dp.toPx(), cap = StrokeCap.Round
+                    trackColor, Offset(trackStart, midY),
+                    Offset(size.width - insetR, midY),
+                    strokeWidth = trackStrokeDp.dp.toPx(), cap = StrokeCap.Round
                 )
             }
+            val waveEnd = (thumbX - gap).coerceAtLeast(insetR)
+            if (waveEnd > insetR + 1f) {
+                if (animatedAmpDp > 0.01f) {
+                    val path = Path()
+                    val wavelength = wavelengthDp.dp.toPx()
+                    val amp = animatedAmpDp.dp.toPx()
+                    var x = insetR
+                    path.moveTo(
+                        x, midY + amp * sin(
+                            phase + x / wavelength * 2f * PI.toFloat()
+                        )
+                    )
+                    while (x <= waveEnd) {
+                        val y = midY + amp * sin(
+                            phase + x / wavelength * 2f * PI.toFloat()
+                        )
+                        path.lineTo(x, y)
+                        x += 3f
+                    }
+                    path.lineTo(
+                        waveEnd, midY + amp * sin(
+                            phase + waveEnd / wavelength * 2f * PI.toFloat()
+                        )
+                    )
+                    drawPath(
+                        path, color,
+                        style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                } else {
+                    drawLine(
+                        color, Offset(insetR, midY), Offset(waveEnd, midY),
+                        strokeWidth = 3.5.dp.toPx(), cap = StrokeCap.Round
+                    )
+                }
+            }
             if (showThumb) {
-                drawCircle(color, radius = 4.5.dp.toPx(), center = Offset(thumbX, midY))
+                drawCircle(
+                    thumbColor ?: color, radius = thumbR,
+                    center = Offset(thumbX, midY)
+                )
             }
         }
     }
@@ -176,9 +430,10 @@ fun EqBars(modifier: Modifier = Modifier, playing: Boolean = true, color: Color 
 }
 
 /**
- * Recording waveform (reference measurement): 31 bars, #FF4057 (paused #A69B91),
- * simulated centre-weighted levels, each bar tweening 100-225ms with
- * 25-75ms pauses. Bar width = width/(31*1.75), min 1.2dp.
+ * Recording waveform: full-width sparse peaks (study 2026-12-15)
+ * — mostly low bars with occasional tall peaks (VoiceWaveLogic
+ * envelope), #FD3D55 (paused #A69B91), each bar tweening
+ * 100-225ms with 25-75ms pauses inside its peak envelope.
  */
 @Composable
 fun RecordingWave(
@@ -186,16 +441,16 @@ fun RecordingWave(
     active: Boolean = true,
     heightDp: Float = 36f
 ) {
-    val bars = 31
+    val bars = VoiceWaveLogic.BARS
     val levels = remember { List(bars) { Animatable(0.4f) } }
     LaunchedEffect(active) {
         if (active) {
             levels.forEachIndexed { i, anim ->
                 launch {
-                    val centreWeight = (1f - kotlin.math.abs(i - 15) / 15f) * 0.75f + 0.25f
+                    val peak = VoiceWaveLogic.peak(i, bars)
                     while (true) {
-                        val target = ((kotlin.random.Random.nextFloat() * 0.88f + 0.12f) *
-                            centreWeight).coerceIn(0.1f, 1f)
+                        val target = ((kotlin.random.Random.nextFloat() * 0.55f + 0.45f) *
+                            peak).coerceIn(0.06f, 1f)
                         anim.animateTo(
                             target,
                             tween(kotlin.random.Random.nextInt(100, 226), easing = FastOutSlowIn)
@@ -207,9 +462,9 @@ fun RecordingWave(
         } else {
             levels.forEachIndexed { i, anim ->
                 launch {
-                    val centreWeight = (1f - kotlin.math.abs(i - 15) / 15f) * 0.75f + 0.25f
                     anim.animateTo(
-                        (0.55f * centreWeight).coerceIn(0.1f, 1f),
+                        (0.55f * VoiceWaveLogic.peak(i, bars))
+                            .coerceIn(0.06f, 1f),
                         tween(180, easing = FastOutSlowIn)
                     )
                 }
@@ -217,12 +472,13 @@ fun RecordingWave(
         }
     }
     Canvas(modifier.height(heightDp.dp).fillMaxWidth()) {
-        val barW = maxOf(size.width / (bars * 1.75f), 1.2.dp.toPx())
+        // Sparse: thin bars, wide gaps, spanning the full width.
+        val barW = maxOf(size.width / (bars * 2.6f), 1.2.dp.toPx())
         val gap = if (bars > 1) (size.width - bars * barW) / (bars - 1) else 0f
-        val colour = if (active) Color(0xFFFF4057) else Color(0xFFA69B91)
+        val colour = if (active) Color(0xFFFD3D55) else Color(0xFFA69B91)
         for (i in 0 until bars) {
             val half = maxOf(
-                levels[i].value.coerceIn(0.12f, 1f) * 0.46f * size.height,
+                levels[i].value.coerceIn(0.06f, 1f) * 0.46f * size.height,
                 barW / 2f
             )
             val x = i * (barW + gap) + barW / 2f
@@ -257,7 +513,7 @@ fun VoiceWaveMini(active: Boolean = true) {
             val hgt = size.height * (0.3f + 0.7f * seed) * anim
             val x = i * (barW + gap) + barW / 2
             drawLine(
-                Color(0xFFFF4057),
+                Color(0xFFFD3D55),
                 Offset(x, (size.height - hgt) / 2), Offset(x, (size.height + hgt) / 2),
                 strokeWidth = barW, cap = StrokeCap.Round
             )
@@ -266,7 +522,7 @@ fun VoiceWaveMini(active: Boolean = true) {
 }
 
 /**
- * Charging liquid (measured reference values, own implementation):
+ * Charging liquid (REA addendum exact values, own implementation):
  * band palette by percent (ChargingColours, same group as pill),
  * 720ms Linear cross-fade on band change, fill height =
  * percent x card height (min 24dp, full at >=98%), wave amplitude 12dp
@@ -292,6 +548,12 @@ fun LiquidBackground(levelFraction: Float, modifier: Modifier = Modifier) {
         animationSpec = tween(700, easing = FastOutSlowIn),
         label = "liquidLevel"
     )
+    // Amplitude halves near full; tween it, never step it (§8).
+    val animatedAmpDp by animateFloatAsState(
+        targetValue = if (levelFraction >= 0.98f) 6f else 12f,
+        animationSpec = tween(400, easing = FastOutSlowIn),
+        label = "liquidAmp"
+    )
     val transition = rememberInfiniteTransition(label = "liquid")
     val phase by transition.animateFloat(
         initialValue = 0f, targetValue = 62.832f,
@@ -310,8 +572,7 @@ fun LiquidBackground(levelFraction: Float, modifier: Modifier = Modifier) {
         }
         val fillPx = (fillDp * density).coerceAtMost(size.height)
         val surfaceBase = size.height - fillPx
-        val ampDp = if (level >= 0.98f) 6f else 12f
-        val amp = ampDp.dp.toPx()
+        val amp = animatedAmpDp.dp.toPx()
 
         fun sineY(x: Float, wavelengths: Float, phaseRad: Float, amplitude: Float, base: Float): Float =
             base + amplitude * sin(phaseRad + x / size.width * wavelengths * 2f * PI.toFloat())
@@ -395,7 +656,7 @@ fun LiquidBackground(levelFraction: Float, modifier: Modifier = Modifier) {
 }
 
 /**
- * The "curly" element (user bug 10): cyan scalloped/wavy progress ring
+ * The "curly" element (owner bug 10): cyan scalloped/wavy progress ring
  * from the developer download frames (V2 0:42). 8 lobes, the completed
  * portion bright, remainder dark, slow rotation while active. Used on
  * the progress pill and as the progress-card badge — one ring, no
@@ -408,7 +669,8 @@ fun CurlyRing(
     size: Dp = 46.dp,
     color: Color = Tokens.ProgressCyan,
     active: Boolean = true,
-    strokeDp: Float = 2.5f
+    strokeDp: Float = 2.5f,
+    endDot: Boolean = false
 ) {
     val transition = rememberInfiniteTransition(label = "curly")
     val rotation by transition.animateFloat(
@@ -447,6 +709,27 @@ fun CurlyRing(
             }
             prev = point
         }
+        // End dot riding the progress front (study: ring54 +
+        // end dot on the progress card).
+        if (endDot && shownProgress > 0f && shownProgress < 1f) {
+            val angle = -PI.toFloat() / 2 +
+                shownProgress * 2f * PI.toFloat()
+            val r = MorphMath.curlyRadius(baseR, amp, 8, angle, phase)
+            drawCircle(
+                color, strokeDp.dp.toPx() * 1.15f,
+                Offset(
+                    centre.x + r * cos(angle),
+                    centre.y + r * sin(angle)
+                )
+            )
+            drawCircle(
+                Color.White, strokeDp.dp.toPx() * 0.5f,
+                Offset(
+                    centre.x + r * cos(angle),
+                    centre.y + r * sin(angle)
+                )
+            )
+        }
     }
 }
 
@@ -454,17 +737,111 @@ fun CurlyRing(
  * Every island button: press scale + haptic + DiagLog line
  * (v4.2.2 — a dead tap and a live tap must never look identical).
  */
+private data class ButtonPress(
+    val interaction: MutableInteractionSource,
+    val scale: Float,
+    val pressed: Boolean
+)
+
+/** Press 0.92 in 90ms, release 150ms (study §10); wide pill
+ *  buttons squash less (0.97). */
 @Composable
-private fun rememberButtonPress(id: String): Pair<MutableInteractionSource, Float> {
+private fun rememberButtonPress(
+    id: String, pressScale: Float = 0.92f
+): ButtonPress {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.90f else 1f,
-        animationSpec = tween(90, easing = FastOutSlowIn),
+        targetValue = if (pressed) pressScale else 1f,
+        animationSpec = tween(
+            if (pressed) AnimTokens.T_MICRO_PRESS_MS
+            else AnimTokens.T_MICRO_RELEASE_MS,
+            easing = FastOutSlowIn
+        ),
         label = "buttonPress"
     )
     @Suppress("UNUSED_EXPRESSION") id
-    return interaction to scale
+    return ButtonPress(interaction, scale, pressed)
+}
+
+/**
+ * Glyph swap transition (study §10 P1): 160ms crossfade, incoming
+ * glyph scales 0.82 -> 1.0. Used by every button so play/pause,
+ * power, mode and stopwatch state changes never pop.
+ */
+@Composable
+fun AnimatedGlyphIcon(
+    glyph: Glyph, tint: Color, size: Dp = 24.dp,
+    modifier: Modifier = Modifier,
+    animateIn: Boolean = false
+) {
+    var previous by remember { mutableStateOf<Glyph?>(null) }
+    var shown by remember { mutableStateOf(glyph) }
+    val progress = remember { Animatable(if (animateIn) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (animateIn) {
+            progress.animateTo(
+                1f, tween(AnimTokens.T_ICON_MS, easing = FastOutSlowIn)
+            )
+        }
+    }
+    LaunchedEffect(glyph) {
+        if (glyph != shown) {
+            previous = shown
+            shown = glyph
+            progress.snapTo(0f)
+            progress.animateTo(
+                1f, tween(AnimTokens.T_ICON_MS, easing = FastOutSlowIn)
+            )
+            previous = null
+        }
+    }
+    val p = progress.value
+    Box(modifier.size(size), contentAlignment = Alignment.Center) {
+        previous?.let { old ->
+            if (p < 1f) {
+                Box(
+                    Modifier.graphicsLayer {
+                        alpha = 1f - p
+                        val sc = 1f - 0.18f * p
+                        scaleX = sc; scaleY = sc
+                    }
+                ) { GlyphIcon(old, tint, size) }
+            }
+        }
+        Box(
+            Modifier.graphicsLayer {
+                alpha = if (previous == null && !animateIn) 1f else p
+                val sc = if (previous == null && !animateIn) 1f
+                else 0.82f + 0.18f * p
+                scaleX = sc; scaleY = sc
+            }
+        ) { GlyphIcon(shown, tint, size) }
+    }
+}
+
+/** Opacity-only pulse dot (recording 1200ms, LIVE 1600ms, §9). */
+@Composable
+fun PulsingDot(
+    color: Color, size: Dp = 7.dp, periodMs: Int = 1200,
+    active: Boolean = true
+) {
+    val transition = rememberInfiniteTransition(label = "dotPulse")
+    val phase by transition.animateFloat(
+        initialValue = 0f, targetValue = (2 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(periodMs, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "dotPhase"
+    )
+    val alpha = if (active) {
+        0.675f + 0.325f * sin(phase) // 0.35 .. 1.0 sine
+    } else 0.5f
+    Box(
+        Modifier.size(size).clip(CircleShape)
+            .background(color.copy(alpha = alpha.coerceIn(0f, 1f)))
+    )
 }
 
 private fun buttonTapped(context: android.content.Context, id: String) {
@@ -484,13 +861,30 @@ fun CircleButton(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val (interaction, scale) = rememberButtonPress(id)
+    val press = rememberButtonPress(id)
+    // State colour (torch red/slate, volume mode, send enable)
+    // tweens 240ms, never pops (study §8/§10).
+    val animatedBg by animateColorAsState(
+        targetValue = bg, animationSpec = tween(240, easing = FastOutSlowIn),
+        label = "circleBg"
+    )
+    val animatedTint by animateColorAsState(
+        targetValue = tint, animationSpec = tween(240, easing = FastOutSlowIn),
+        label = "circleTint"
+    )
     Box(
         modifier.size(size)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(CircleShape).background(bg)
+            .graphicsLayer { scaleX = press.scale; scaleY = press.scale }
+            .clip(CircleShape)
+            .background(
+                if (press.pressed) {
+                    animatedBg.copy(
+                        alpha = (animatedBg.alpha + 0.08f).coerceAtMost(1f)
+                    )
+                } else animatedBg
+            )
             .clickable(
-                interactionSource = interaction,
+                interactionSource = press.interaction,
                 indication = null
             ) {
                 buttonTapped(context, id.ifBlank { "circle_${glyph.name}" })
@@ -498,13 +892,13 @@ fun CircleButton(
             },
         contentAlignment = Alignment.Center
     ) {
-        GlyphIcon(glyph, tint, glyphSize)
+        AnimatedGlyphIcon(glyph, animatedTint, glyphSize)
     }
 }
 
 
 /**
- * Scalloped/flower power button (v4.2.1, reference video flashlight card:
+ * Scalloped/flower power button (v4.2.1, Shorts flashlight card:
  * larger scalloped red circle, slate when off). Path from the same
  * curly-ring math (MorphMath.curlyRadius, 8 lobes).
  */
@@ -520,12 +914,16 @@ fun ScallopedButton(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val (interaction, scale) = rememberButtonPress(id)
+    val press = rememberButtonPress(id)
+    val animatedBg by animateColorAsState(
+        targetValue = bg, animationSpec = tween(240, easing = FastOutSlowIn),
+        label = "scallopedBg"
+    )
     Box(
         modifier.size(size)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .graphicsLayer { scaleX = press.scale; scaleY = press.scale }
             .clickable(
-                interactionSource = interaction,
+                interactionSource = press.interaction,
                 indication = null
             ) {
                 buttonTapped(context, id.ifBlank { "scalloped_${glyph.name}" })
@@ -547,9 +945,9 @@ fun ScallopedButton(
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
             path.close()
-            drawPath(path, bg)
+            drawPath(path, animatedBg)
         }
-        GlyphIcon(glyph, tint, glyphSize)
+        AnimatedGlyphIcon(glyph, tint, glyphSize)
     }
 }
 
@@ -565,13 +963,28 @@ fun PillActionButton(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val (interaction, scale) = rememberButtonPress(id)
+    val press = rememberButtonPress(id, pressScale = 0.97f)
+    val animatedBg by animateColorAsState(
+        targetValue = bg, animationSpec = tween(240, easing = FastOutSlowIn),
+        label = "pillActionBg"
+    )
+    val animatedFg by animateColorAsState(
+        targetValue = fg, animationSpec = tween(240, easing = FastOutSlowIn),
+        label = "pillActionFg"
+    )
     Box(
         modifier.height(height)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(RoundedCornerShape(50)).background(bg)
+            .graphicsLayer { scaleX = press.scale; scaleY = press.scale }
+            .clip(RoundedCornerShape(50))
+            .background(
+                if (press.pressed) {
+                    animatedBg.copy(
+                        alpha = (animatedBg.alpha + 0.08f).coerceAtMost(1f)
+                    )
+                } else animatedBg
+            )
             .clickable(
-                interactionSource = interaction,
+                interactionSource = press.interaction,
                 indication = null
             ) {
                 buttonTapped(context, id.ifBlank { "pill_$text" })
@@ -581,11 +994,11 @@ fun PillActionButton(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (glyph != null) {
-                GlyphIcon(glyph, fg, 16.dp)
+                AnimatedGlyphIcon(glyph, animatedFg, 16.dp)
                 Spacer(Modifier.width(6.dp))
             }
             Text(
-                text, color = fg, fontFamily = IslandFont,
+                text, color = animatedFg, fontFamily = IslandFont,
                 fontWeight = FontWeight.SemiBold, fontSize = 14.sp
             )
         }

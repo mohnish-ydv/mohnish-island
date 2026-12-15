@@ -173,15 +173,13 @@ class GeometryTest {
         assertEquals(124f, IslandGeometry.pillWidthDp(-12f, 360f), 0.01f)
         assertEquals(37f, IslandGeometry.pillHeightDp(-4f), 0.01f)
         // Capsule label shrink.
-        assertEquals(13f, IslandGeometry.capsuleLabelSp("WiFi on"), 0.01f)
-        assertEquals(11f, IslandGeometry.capsuleLabelSp("Headphones Disconnected"), 0.01f)
     }
 
     @Test fun centreClampedOnScreen() {
         val c = IslandGeometry.pillCentreXD("centre", 360f, 112f, 180f, 500f)
         assertTrue(c + 56f <= 360f - 4f + 0.01f)
-        // v4.2.0: centre alignment = screen centre (reference frame);
-        // cutout centre shifted our pill +3-8px right of reference.
+        // v4.2.0: centre alignment = screen centre (Expressive frame);
+        // cutout centre shifted our pill +3-8px right of Expressive.
         val cutout = IslandGeometry.pillCentreXD("centre", 360f, 112f, 160f, 0f)
         assertEquals(180f, cutout, 0.01f)
     }
@@ -212,15 +210,18 @@ class MorphMathTest {
     }
 
     @Test fun contentAlphaWindows() {
-        // v4.2.2 D3: content starts almost immediately (no empty
-        // black blob); collapse content gone by s=0.15.
-        assertEquals(0f, MorphMath.contentAlpha(0.05f, expanding = true), 0.001f)
-        assertTrue(MorphMath.contentAlpha(0.2f, expanding = true) > 0f)
-        assertEquals(1f, MorphMath.contentAlpha(0.45f, expanding = true), 0.001f)
-        assertEquals(0f, MorphMath.contentAlpha(0.15f, expanding = false), 0.001f)
-        assertEquals(1f, MorphMath.contentAlpha(0.55f, expanding = false), 0.001f)
+        // Study §3: shell first, content last. Expand content
+        // 0.45..0.92; collapse gone below 0.30.
+        assertEquals(0f, MorphMath.contentAlpha(0.45f, expanding = true), 0.001f)
+        assertTrue(MorphMath.contentAlpha(0.7f, expanding = true) in 0.4f..0.7f)
+        assertEquals(1f, MorphMath.contentAlpha(0.92f, expanding = true), 0.001f)
+        assertEquals(0f, MorphMath.contentAlpha(0.30f, expanding = false), 0.001f)
+        assertEquals(1f, MorphMath.contentAlpha(0.65f, expanding = false), 0.001f)
         assertEquals(1f, MorphMath.pillAlpha(0f), 0.001f)
         assertEquals(0f, MorphMath.pillAlpha(0.12f), 0.001f)
+        // Shell tint inside the growing shell before text.
+        assertEquals(0f, MorphMath.shellTintAlpha(0.25f), 0.001f)
+        assertEquals(1f, MorphMath.shellTintAlpha(0.65f), 0.001f)
     }
 
     @Test fun liquidSurfaceMapping() {
@@ -442,7 +443,7 @@ class AttachLogicTest {
 
 class StackLayoutTest {
     @Test fun chargingTopRecordingBelowBothFull() {
-        // reference stack: charging 155 full + recording 135 full.
+        // Expressive stack: charging 155 full + recording 135 full.
         val flags = StackLayout.condensedFlags(
             fullHeightsDp = listOf(155, 135),
             condensedHeightsDp = listOf(118, 104),
@@ -452,20 +453,13 @@ class StackLayoutTest {
     }
 
     @Test fun beyondThreeCondensedAndCapCondensesBottomUp() {
+        // v4.2.4: no condensing at all — overflow scrolls.
         val flags = StackLayout.condensedFlags(
             fullHeightsDp = listOf(155, 155, 135, 196, 235),
             condensedHeightsDp = listOf(118, 155, 104, 104, 168),
             capDp = 500f, gapDp = 11f
         )
-        assertFalse(flags[0]) // top always full
-        assertTrue(flags[3])
-        assertTrue(flags[4])
-        // Total fits the cap after bottom-up condensing.
-        val full = listOf(155, 155, 135, 196, 235)
-        val cond = listOf(118, 155, 104, 104, 168)
-        var total = 11f * 4
-        for (i in flags.indices) total += if (flags[i]) cond[i] else full[i]
-        assertTrue(total <= 500f || flags.drop(1).all { it })
+        assertEquals(listOf(false, false, false, false, false), flags)
     }
 }
 
@@ -511,12 +505,13 @@ class ChargingColoursTest {
             assertEquals(0xFFFFD54F.toInt(), pal.topGlow)
             assertEquals(0xFFE65100.toInt(), pal.deep)
         }
-        // Regression: 54/55% was yellow-olive in card.
+        // Owner regression: 54/55% was yellow-olive in card.
         for (p in listOf(51, 54, 55, 77, 100)) {
             val pal = ChargingColours.liquidPalette(p)
             assertEquals(0xFF22E570.toInt(), pal.main)
-            assertEquals(0xFFB9F6CA.toInt(), pal.topGlow)
-            assertEquals(0xFF004D40.toInt(), pal.deep)
+            // Liquid lime stops (study 2026-12-15).
+            assertEquals(0xFFC1D382.toInt(), pal.topGlow)
+            assertEquals(0xFF626C2A.toInt(), pal.deep)
         }
     }
 
@@ -576,7 +571,7 @@ class DiagLogHashTest {
 
 
 class PillRotationTest {
-    // Regression 2026-12-14: music+torch+charging, swipe-left
+    // Owner regression 2026-12-14: music+torch+charging, swipe-left
     // cycled music<->torch and charging was unreachable.
     @Test fun threeStatusPillsRotateThroughChargingForward() {
         val ids = listOf("media", "flashlight", "charging")
@@ -654,7 +649,7 @@ class TorchLevelsTest {
         assertEquals(0.25f, TorchLevels.fractionForLevel(1, 4), 0.001f)
         assertEquals(1, TorchLevels.levelForFraction(0.5f, 1))
         assertEquals(100, TorchLevels.percentForLevel(1, 1))
-        // N=5 (user panel count): 20/40/60/80/100.
+        // N=5 (owner panel count): 20/40/60/80/100.
         assertEquals(20, TorchLevels.percentForLevel(1, 5))
         assertEquals(40, TorchLevels.percentForLevel(2, 5))
         assertEquals(60, TorchLevels.percentForLevel(3, 5))
@@ -726,16 +721,23 @@ class NotificationGateTest {
         assertEquals(3, NotificationGate.importance(false, -1000, 9).value)
     }
 
-    @Test fun replayStaleSkippedOngoingShown() {
-        val now = 1_000_000L
-        // Old transient replay: stale.
-        assertFalse(NotificationGate.replayAllowed(false, false, now - 60_000, now, 5))
-        // Fresh transient replay inside the window: shown.
-        assertTrue(NotificationGate.replayAllowed(false, false, now - 2_000, now, 5))
-        // Ongoing replay always shown (order tracking survives rebind).
-        assertTrue(NotificationGate.replayAllowed(false, true, now - 3_600_000, now, 5))
-        // New posts always shown.
-        assertTrue(NotificationGate.replayAllowed(true, false, now - 3_600_000, now, 5))
+    @Test fun freshnessGateReplacesReplayAllowed() {
+        // v4.2.6: replayAllowed deleted; FreshnessLogic decides.
+        val now = 10_000_000L
+        fun decide(ageMs: Long, exempt: Boolean = false) =
+            FreshnessLogic.creationDecision(
+                exemptOngoing = exempt,
+                event = FreshnessLogic.EventTime(now - ageMs, false),
+                nowMs = now,
+                processWatermarkMs = now - 3_600_000,
+                connectWatermarkMs = now,
+                source = FreshnessLogic.Source.RESCAN,
+                seenExists = false,
+                novelty = NoveltyLogic.Novelty.UNKNOWN
+            )
+        assertFalse(decide(3_600_000).create) // hours-old: never
+        assertTrue(decide(2_000).create) // arriving now
+        assertTrue(decide(3_600_000, exempt = true).create) // live
     }
 
     @Test fun decisionReasonsInGateOrder() {
@@ -744,10 +746,10 @@ class NotificationGateTest {
             configured: Boolean = false, apps: Set<String> = emptySet(),
             summary: Boolean = false, ambient: Boolean = false,
             importance: Int = 4, ongoingService: Boolean = false,
-            replayOk: Boolean = true
+            freshOk: Boolean = true
         ) = NotificationGate.decision(
             enabled, gravl, configured, apps, "com.whatsapp",
-            summary, ambient, importance, ongoingService, replayOk
+            summary, ambient, importance, ongoingService, freshOk
         )
         assertEquals("shown", decide())
         assertEquals("notifications_off", decide(enabled = false))
@@ -757,7 +759,7 @@ class NotificationGateTest {
         assertEquals("ambient", decide(ambient = true))
         assertEquals("importance_2", decide(importance = 2))
         assertEquals("ongoing_service", decide(ongoingService = true))
-        assertEquals("replay_stale", decide(replayOk = false))
+        assertEquals("fresh:stale_event", decide(freshOk = false))
     }
 }
 
@@ -810,28 +812,38 @@ class SwipeDismissLogicTest {
     ) = SwipeDismissLogic.decide(offset, velocity, width, dismissible)
 
     @Test fun distanceThresholdBothSigns() {
-        // Threshold = 0.35*360 = 126dp.
-        for (o in listOf(0f, 40f, 125f, -40f, -125f)) {
+        // v4.2.3 threshold = min(0.30*360, 110) = 108dp.
+        for (o in listOf(0f, 40f, 107f, -40f, -107f)) {
             assertEquals(SwipeDismissLogic.Release.SPRING_BACK, decide(o))
         }
-        assertEquals(SwipeDismissLogic.Release.DISMISS_RIGHT, decide(126f))
+        assertEquals(SwipeDismissLogic.Release.DISMISS_RIGHT, decide(108f))
         assertEquals(SwipeDismissLogic.Release.DISMISS_RIGHT, decide(360f))
-        assertEquals(SwipeDismissLogic.Release.DISMISS_LEFT, decide(-126f))
+        assertEquals(SwipeDismissLogic.Release.DISMISS_LEFT, decide(-108f))
         assertEquals(SwipeDismissLogic.Release.DISMISS_LEFT, decide(-200f))
-        // Scales with width.
-        assertEquals(SwipeDismissLogic.Release.SPRING_BACK, decide(111f, width = 320f))
-        assertEquals(SwipeDismissLogic.Release.DISMISS_RIGHT, decide(112f, width = 320f))
+        // Scales with width, capped at 110dp.
+        assertEquals(96f, SwipeDismissLogic.thresholdDp(320f), 0.001f)
+        assertEquals(108f, SwipeDismissLogic.thresholdDp(360f), 0.001f)
+        assertEquals(110f, SwipeDismissLogic.thresholdDp(384f), 0.001f)
+        assertEquals(SwipeDismissLogic.Release.SPRING_BACK, decide(95f, width = 320f))
+        assertEquals(SwipeDismissLogic.Release.DISMISS_RIGHT, decide(96f, width = 320f))
         assertEquals(
-            SwipeDismissLogic.Release.DISMISS_RIGHT, decide(134.4f, width = 384f)
+            SwipeDismissLogic.Release.SPRING_BACK, decide(109f, width = 384f)
+        )
+        assertEquals(
+            SwipeDismissLogic.Release.DISMISS_RIGHT, decide(110f, width = 384f)
         )
     }
 
     @Test fun flingAndCounterFling() {
+        // v4.2.3 fling: >=650dp/s and >=32dp, same sign.
         assertEquals(
             SwipeDismissLogic.Release.DISMISS_RIGHT, decide(45f, 900f)
         )
-        assertEquals(SwipeDismissLogic.Release.SPRING_BACK, decide(45f, 700f))
-        assertEquals(SwipeDismissLogic.Release.SPRING_BACK, decide(30f, 2000f))
+        assertEquals(
+            SwipeDismissLogic.Release.DISMISS_RIGHT, decide(32f, 650f)
+        )
+        assertEquals(SwipeDismissLogic.Release.SPRING_BACK, decide(45f, 649f))
+        assertEquals(SwipeDismissLogic.Release.SPRING_BACK, decide(31f, 2000f))
         assertEquals(
             SwipeDismissLogic.Release.DISMISS_LEFT, decide(-45f, -900f)
         )
@@ -853,7 +865,7 @@ class SwipeDismissLogicTest {
 
     @Test fun dragAlphaCurve() {
         assertEquals(1f, SwipeDismissLogic.dragAlpha(0f, 360f), 0.001f)
-        assertEquals(0.8425f, SwipeDismissLogic.dragAlpha(126f, 360f), 0.001f)
+        assertEquals(0.865f, SwipeDismissLogic.dragAlpha(108f, 360f), 0.001f)
         assertEquals(0.55f, SwipeDismissLogic.dragAlpha(360f, 360f), 0.001f)
         assertEquals(0.55f, SwipeDismissLogic.dragAlpha(720f, 360f), 0.001f)
         assertEquals(
@@ -862,35 +874,63 @@ class SwipeDismissLogicTest {
         )
     }
 
-    @Test fun dismissibleMatrix() {
-        fun d(
-            inNotif: Boolean = true, type: String = "gravl",
-            ongoing: Boolean = false, preview: Boolean = false,
+    @Test fun dismissModeMatrix() {
+        fun m(
+            type: String = "gravl", preview: Boolean = false,
             call: Boolean = false, sbn: Boolean = true,
             clearable: Boolean = true, sheet: Boolean = false,
-            replying: Boolean = false
-        ) = SwipeDismissLogic.isDismissible(
-            inNotif, type, ongoing, preview, call, sbn, clearable, sheet, replying
+            replyingThis: Boolean = false
+        ) = SwipeDismissLogic.dismissMode(
+            sbn, preview, type, call, clearable, sheet, replyingThis
         )
-        assertTrue(d())
-        assertFalse(d(inNotif = false))
-        assertFalse(d(ongoing = true))
-        assertFalse(d(preview = true))
-        assertFalse(d(call = true))
-        assertFalse(d(sbn = false))
-        assertFalse(d(clearable = false))
-        assertFalse(d(sheet = true))
-        assertFalse(d(replying = true))
+        val cancel = SwipeDismissLogic.DismissMode.CANCEL
+        val hide = SwipeDismissLogic.DismissMode.HIDE
+        val spring = SwipeDismissLogic.DismissMode.SPRING_BACK
+        // Generic clearable cancels; ongoing non-clearable hides.
+        assertEquals(cancel, m())
+        assertEquals(hide, m(clearable = false))
+        // Weather / screen-recording shape: gravl ongoing hide-only.
+        assertEquals(hide, m(clearable = false))
+        // v4.2.4: live types hide-only even when clearable (✕
+        // never cancels); gesture is CardGestureLogic.
         for (type in listOf(
-            "media", "charging", "flashlight", "clock", "voice_recorder",
-            "navigation", "progress_indication", "sports_score",
-            "volume", "brightness", "widget"
-        )) assertFalse(d(type = type))
-        // Slider cards: no drag modifier.
+            "voice_recorder", "navigation", "sports_score",
+            "progress_indication", "clock", "screen_recording"
+        )) {
+            assertEquals(hide, m(type = type))
+            assertEquals(hide, m(type = type, clearable = false))
+        }
+        // Call hides only, even when clearable.
+        assertEquals(hide, m(call = true))
+        // Own-source live status hides for the session.
+        for (type in listOf("charging", "media", "flashlight")) {
+            assertEquals(hide, m(type = type, sbn = false))
+        }
+        // Sheets spring back.
+        for (type in listOf("volume", "brightness", "widget")) {
+            assertEquals(spring, m(type = type, sbn = false))
+        }
+        assertEquals(spring, m(preview = true))
+        assertEquals(spring, m(sheet = true))
+        assertEquals(spring, m(replyingThis = true))
+        // Replying on ANOTHER card does not veto this one.
+        assertEquals(cancel, m(replyingThis = false))
+        // Slider classification kept for reference.
         assertTrue(SwipeDismissLogic.hasSlider("media", false))
         assertTrue(SwipeDismissLogic.hasSlider("flashlight", true))
         assertFalse(SwipeDismissLogic.hasSlider("flashlight", false))
         assertFalse(SwipeDismissLogic.hasSlider("charging", false))
+        // Slider-bounds exclusion (down inside +12dp pad).
+        assertTrue(
+            SwipeDismissLogic.downInsideSlider(
+                100f, 100f, 20f, 80f, 300f, 136f, 12f
+            )
+        )
+        assertFalse(
+            SwipeDismissLogic.downInsideSlider(
+                100f, 40f, 20f, 80f, 300f, 136f, 12f
+            )
+        )
     }
 
     @Test fun nextCurrentIdRules() {
@@ -905,10 +945,20 @@ class SwipeDismissLogicTest {
     }
 
     @Test fun resistedOffsetAsymptote() {
-        // Rubber-band cap ~0.26*112 = 29dp.
+        // Rubber-band cap ~0.26*112 = 29dp (legacy formula kept).
         val cap = PillGestureReducer.resistedOffset(10000f, 112f)
         assertTrue(cap in 28f..29.2f)
         assertTrue(PillGestureReducer.resistedOffset(-10000f, 112f) in -29.2f..-28f)
+        // Study caps: pill drag 18dp, card rubber-band 24dp.
+        assertTrue(
+            PillGestureReducer.cappedResistedOffset(10000f, 18f) in 17f..18f
+        )
+        assertTrue(
+            PillGestureReducer.cappedResistedOffset(-10000f, 24f) in -24f..-23f
+        )
+        assertEquals(
+            0f, PillGestureReducer.cappedResistedOffset(0f, 18f), 0.001f
+        )
     }
 }
 
@@ -933,7 +983,7 @@ class ActionMatchTest {
             ActionMatch.Kind.EXIT, ActionMatch.classify("Exit navigation")
         )
         assertEquals(ActionMatch.Kind.DECLINE, ActionMatch.classify("Decline"))
-        assertEquals(ActionMatch.Kind.OTHER, ActionMatch.classify("Mark as read"))
+        assertEquals(ActionMatch.Kind.READ, ActionMatch.classify("Mark as read"))
     }
 }
 
@@ -1147,5 +1197,660 @@ class MediaArtLogicTest {
         val bands = MediaArtLogic.bandColours(px, playing = true)
         val lum = ((bands[0] shr 16) and 0xFF) / 255.0
         assertTrue(lum < 0.92)
+    }
+}
+
+
+class SeekScrubLogicTest {
+    @Test fun dragIssuesNoSeekReleaseExactlyOne() {
+        var state: SeekScrubLogic.State = SeekScrubLogic.onDragStart(0.5f)
+        state = SeekScrubLogic.onDrag(state, 0.6f)
+        state = SeekScrubLogic.onDrag(state, 0.624f)
+        // No seek exists to issue during drag: state is Scrubbing.
+        assertTrue(state is SeekScrubLogic.Scrubbing)
+        val (next, target) = SeekScrubLogic.onRelease(state, 262_000L, 1000L)
+        assertEquals(163_488L, target)
+        assertTrue(next is SeekScrubLogic.PendingSeek)
+        // Clamped at both ends.
+        assertEquals(
+            0L, SeekScrubLogic.onRelease(
+                SeekScrubLogic.onDrag(0f), 262_000L
+            ).second
+        )
+        assertEquals(
+            262_000L, SeekScrubLogic.onRelease(
+                SeekScrubLogic.onDrag(1f), 262_000L
+            ).second
+        )
+    }
+
+    @Test fun tapSeeksOnceAndHolds() {
+        val (state, target) = SeekScrubLogic.onTap(0.25f, 200_000L, 500L)
+        assertEquals(50_000L, target)
+        assertTrue(state is SeekScrubLogic.PendingSeek)
+    }
+
+    @Test fun cancelAfterMovementIsReleaseWithoutMovementIsNoop() {
+        val moved = SeekScrubLogic.onDrag(
+            SeekScrubLogic.onDragStart(0.5f), 0.7f
+        )
+        assertEquals(70_000L, SeekScrubLogic.onCancel(moved, 100_000L).second)
+        val still = SeekScrubLogic.onDragStart(0.5f)
+        val (state, target) = SeekScrubLogic.onCancel(still, 100_000L)
+        assertNull(target)
+        assertTrue(state is SeekScrubLogic.Idle)
+    }
+
+    @Test fun pendingHoldNeverRegresses() {
+        val pending = SeekScrubLogic.PendingSeek(163_488L, 1000L)
+        // Stale session far behind, age < 2500: optimistic wins,
+        // advancing with wall time while playing.
+        assertEquals(
+            164_488L,
+            SeekScrubLogic.displayedPositionMs(
+                pending, 140_000L, 262_000L, 2000L, playing = true
+            )
+        )
+        assertEquals(
+            163_488L,
+            SeekScrubLogic.displayedPositionMs(
+                pending, 140_000L, 262_000L, 2000L, playing = false
+            )
+        )
+    }
+
+    @Test fun pendingConfirmsWithinTolerance() {
+        val pending = SeekScrubLogic.PendingSeek(163_488L, 1000L)
+        assertEquals(
+            162_500L,
+            SeekScrubLogic.displayedPositionMs(
+                pending, 162_500L, 262_000L, 1500L, playing = true
+            )
+        )
+        assertTrue(
+            SeekScrubLogic.onSessionPosition(pending, 162_500L, 1500L)
+                is SeekScrubLogic.Idle
+        )
+        assertTrue(
+            SeekScrubLogic.onSessionPosition(pending, 140_000L, 1500L)
+                is SeekScrubLogic.PendingSeek
+        )
+    }
+
+    @Test fun pendingTimesOut() {
+        val pending = SeekScrubLogic.PendingSeek(163_488L, 1000L)
+        assertEquals(
+            140_000L,
+            SeekScrubLogic.displayedPositionMs(
+                pending, 140_000L, 262_000L, 3500L, playing = true
+            )
+        )
+        assertTrue(
+            SeekScrubLogic.onSessionPosition(pending, 140_000L, 3500L)
+                is SeekScrubLogic.Idle
+        )
+    }
+
+    @Test fun trackChangeClearsPending() {
+        assertTrue(
+            SeekScrubLogic.onTrackChanged(
+                SeekScrubLogic.PendingSeek(1000L, 0L)
+            ) is SeekScrubLogic.Idle
+        )
+    }
+
+    @Test fun scrubDisplayedTimes() {
+        // Owner's scrub: 0.624 x 262s = 2:43 / -1:38 remaining
+        // (spec example said -1:19; 262-163=99s, corrected).
+        val scrub = SeekScrubLogic.onDrag(0.624f)
+        val pos = SeekScrubLogic.displayedPositionMs(
+            scrub, 0L, 262_000L, 0L, playing = true
+        )
+        assertEquals("2:43", formatMs(pos))
+        assertEquals("-1:38", "-" + formatMs(262_000L - pos))
+        assertEquals(
+            0L, SeekScrubLogic.displayedPositionMs(
+                SeekScrubLogic.onDrag(0f), 99L, 262_000L, 0L, true
+            )
+        )
+        assertEquals(
+            262_000L, SeekScrubLogic.displayedPositionMs(
+                SeekScrubLogic.onDrag(1f), 99L, 262_000L, 0L, true
+            )
+        )
+    }
+
+    @Test fun interpolationPrediction() {
+        assertEquals(
+            0.51f,
+            SeekScrubLogic.predictionFraction(0.5f, 100_000L, true, false),
+            0.001f
+        )
+        assertEquals(
+            1f,
+            SeekScrubLogic.predictionFraction(0.999f, 100_000L, true, false),
+            0.001f
+        )
+        assertEquals(
+            0.5f,
+            SeekScrubLogic.predictionFraction(0.5f, 100_000L, false, false),
+            0.001f
+        )
+        assertEquals(
+            0.5f,
+            SeekScrubLogic.predictionFraction(0.5f, 100_000L, true, true),
+            0.001f
+        )
+    }
+
+    @Test fun fractionXMappingInset() {
+        // Width 340, thumb r 4.75: centres stay in [r, width-r].
+        assertEquals(4.75f, SeekScrubLogic.fractionToX(0f, 340f, 4.75f), 0.001f)
+        assertEquals(335.25f, SeekScrubLogic.fractionToX(1f, 340f, 4.75f), 0.001f)
+        assertEquals(0f, SeekScrubLogic.xToFraction(4.75f, 340f, 4.75f), 0.001f)
+        assertEquals(1f, SeekScrubLogic.xToFraction(335.25f, 340f, 4.75f), 0.001f)
+        assertEquals(
+            0.5f,
+            SeekScrubLogic.xToFraction(
+                SeekScrubLogic.fractionToX(0.5f, 340f, 4.75f), 340f, 4.75f
+            ),
+            0.001f
+        )
+    }
+}
+
+class SliderGestureLogicTest {
+    @Test fun lockDecisions() {
+        val none = SliderGestureLogic.Lock.NONE
+        val horiz = SliderGestureLogic.Lock.HORIZONTAL
+        val abort = SliderGestureLogic.Lock.ABORT
+        assertEquals(none, SliderGestureLogic.lock(0f, 0f, 8f))
+        assertEquals(horiz, SliderGestureLogic.lock(4f, 4f, 8f))
+        assertEquals(abort, SliderGestureLogic.lock(3f, 10f, 8f))
+        assertEquals(horiz, SliderGestureLogic.lock(10f, 3f, 8f))
+        assertEquals(horiz, SliderGestureLogic.lock(-10f, 3f, 8f))
+        assertEquals(abort, SliderGestureLogic.lock(-3f, -10f, 8f))
+        assertEquals(none, SliderGestureLogic.lock(2f, 2f, 8f))
+        assertEquals(none, SliderGestureLogic.lock(3f, 7f, 8f))
+    }
+
+    @Test fun relativeDragFraction() {
+        assertEquals(
+            0.7f, SliderGestureLogic.fractionForDrag(0.5f, 68f, 340f), 0.001f
+        )
+        assertEquals(
+            1f, SliderGestureLogic.fractionForDrag(0.9f, 340f, 340f), 0.001f
+        )
+        assertEquals(
+            0f, SliderGestureLogic.fractionForDrag(0.1f, -340f, 340f), 0.001f
+        )
+    }
+}
+
+class TorchApplyGateTest {
+    private fun decide(
+        now: Long, lastApply: Long = 0L, level: Int,
+        lastApplied: Int = 0, pending: Int? = null,
+        release: Boolean = false
+    ) = TorchApplyGate.decide(
+        now, lastApply, 55L, level, lastApplied, pending, release
+    )
+
+    @Test fun gateTable() {
+        val apply = TorchApplyGate.Decision.APPLY
+        val queue = TorchApplyGate.Decision.QUEUE
+        val skip = TorchApplyGate.Decision.SKIP
+        // First seek applies.
+        assertEquals(apply, decide(now = 1000, level = 3))
+        // Same level, nothing pending: the only skip.
+        assertEquals(skip, decide(now = 1000, level = 3, lastApplied = 3))
+        // Segment change inside window queues.
+        assertEquals(
+            queue, decide(now = 1030, lastApply = 1000, level = 4, lastApplied = 3)
+        )
+        // REGRESSION (v4.2.2 dead drag): segment change after the
+        // window with a pending level still APPLIES.
+        assertEquals(
+            apply,
+            decide(
+                now = 1200, lastApply = 1000, level = 2,
+                lastApplied = 3, pending = 4
+            )
+        )
+        // Trailing fire with pending == lastApplied: no write.
+        assertEquals(skip, decide(now = 1200, level = 3, lastApplied = 3))
+        // Release flush inside window with new level applies.
+        assertEquals(
+            apply,
+            decide(
+                now = 1010, lastApply = 1000, level = 5,
+                lastApplied = 3, pending = 4, release = true
+            )
+        )
+        // Release at same level skips.
+        assertEquals(
+            skip, decide(now = 1010, level = 3, lastApplied = 3, release = true)
+        )
+        assertEquals(1055L, TorchApplyGate.trailingDueAt(1000L, 55L))
+    }
+}
+
+class FingerprintSuppressionTest {
+    @Test fun fingerprintTickNoiseExcluded() {
+        // Weather temperature tick same, condition change differs.
+        val w1 = NotificationFingerprint.genericOngoing(
+            "weather", "18° Sunny", "Updated 5 min ago", "", "status"
+        )
+        val w2 = NotificationFingerprint.genericOngoing(
+            "weather", "19° Sunny", "Updated 12 min ago", "", "status"
+        )
+        val w3 = NotificationFingerprint.genericOngoing(
+            "weather", "18° Rain", "Updated 5 min ago", "", "status"
+        )
+        assertEquals(w1, w2)
+        assertFalse(w1 == w3)
+        // Recorder elapsed excluded (state only), pause differs.
+        assertEquals(
+            NotificationFingerprint.voice("rec", "recording"),
+            NotificationFingerprint.voice("rec", "recording")
+        )
+        assertFalse(
+            NotificationFingerprint.voice("rec", "recording") ==
+                NotificationFingerprint.voice("rec", "paused")
+        )
+        // Progress percent ticks same, complete differs.
+        assertEquals(
+            NotificationFingerprint.progress("dl", "Downloading file", "40%"),
+            NotificationFingerprint.progress("dl", "Downloading file", "80%")
+        )
+        assertFalse(
+            NotificationFingerprint.progress("dl", "Downloading file", "80%") ==
+                NotificationFingerprint.progress("dl", "Download complete", "")
+        )
+        // Nav distance ticks same, instruction differs.
+        assertEquals(
+            NotificationFingerprint.navigation("maps", "Turn left in 200 m", "Main St"),
+            NotificationFingerprint.navigation("maps", "Turn left in 50 m", "Main St")
+        )
+        assertFalse(
+            NotificationFingerprint.navigation("maps", "Turn left", "Main St") ==
+                NotificationFingerprint.navigation("maps", "Turn right", "Main St")
+        )
+        // Sports overs tick same (not in fp), score differs.
+        assertEquals(
+            NotificationFingerprint.sports("g", "120/3", "", "LIVE"),
+            NotificationFingerprint.sports("g", "120/3", "", "LIVE")
+        )
+        assertFalse(
+            NotificationFingerprint.sports("g", "120/3", "", "LIVE") ==
+                NotificationFingerprint.sports("g", "121/4", "", "LIVE")
+        )
+        // WhatsApp: new message timestamp differs, repost same.
+        fun wa(ts: Long, text: String) =
+            NotificationFingerprint.genericTransient(
+                "com.whatsapp", "Chat", text, "", "", "", "", ts, "Chat", 0L
+            )
+        assertEquals(wa(1000L, "ok"), wa(1000L, "ok"))
+        assertFalse(wa(1000L, "ok") == wa(2000L, "ok"))
+        // Order ETA same, stage differs.
+        assertEquals(
+            NotificationFingerprint.genericOngoing(
+                "food", "Arriving in 5 min", "Order on the way", "", "status"
+            ),
+            NotificationFingerprint.genericOngoing(
+                "food", "Arriving in 2 min", "Order on the way", "", "status"
+            )
+        )
+        assertFalse(
+            NotificationFingerprint.genericOngoing(
+                "food", "Out for delivery", "", "", "status"
+            ) == NotificationFingerprint.genericOngoing(
+                "food", "Delivered", "", "", "status"
+            )
+        )
+    }
+
+    private fun record(
+        key: String = "k1", pkg: String = "weather", type: String = "gravl",
+        fp: String = "fp1", transient: Boolean = false,
+        dismissedAt: Long = 0L, removedAt: Long = 0L
+    ) = SuppressionRecord(
+        key, pkg, type, fp,
+        SwipeDismissLogic.DismissMode.HIDE, dismissedAt, 0L,
+        transient, removedAt
+    )
+
+    @Test fun suppressionMatchAndResurrect() {
+        val records = listOf(record())
+        assertEquals(
+            SuppressionLogic.Via.KEY,
+            SuppressionLogic.match(records, "k1", "weather", "gravl", "fp1")?.second
+        )
+        // New key (app changed id/tag), same identity: suppressed.
+        assertEquals(
+            SuppressionLogic.Via.IDENTITY,
+            SuppressionLogic.match(records, "k2", "weather", "gravl", "fp1")?.second
+        )
+        // Different fingerprint: no match, meaningful change found.
+        assertNull(
+            SuppressionLogic.match(records, "k1", "weather", "gravl", "fp2")
+        )
+        assertEquals(
+            "k1",
+            SuppressionLogic.meaningfulChangeRecord(records, "k1", "fp2")?.key
+        )
+        assertNull(
+            SuppressionLogic.meaningfulChangeRecord(records, "k1", "fp1")
+        )
+        // A different notification from same app never deletes.
+        assertNull(
+            SuppressionLogic.meaningfulChangeRecord(records, "other", "fp9")
+        )
+    }
+
+    @Test fun suppressionExpiry() {
+        val day = 24L * 60 * 60 * 1000
+        // Still active in shade: never expires.
+        assertFalse(SuppressionLogic.isExpired(record(), 365 * day))
+        // Removed + 24h expires; before that does not.
+        assertFalse(
+            SuppressionLogic.isExpired(record(removedAt = 1000L), 1000L + day - 1)
+        )
+        assertTrue(
+            SuppressionLogic.isExpired(record(removedAt = 1000L), 1000L + day + 1)
+        )
+        // Transient cancelled: 7-day TTL from dismissal.
+        assertFalse(
+            SuppressionLogic.isExpired(
+                record(transient = true, dismissedAt = 0L, removedAt = 1000L),
+                6 * day
+            )
+        )
+        assertTrue(
+            SuppressionLogic.isExpired(
+                record(transient = true, dismissedAt = 0L), 7 * day + 1
+            )
+        )
+        // Cap eviction oldest-first.
+        val many = (0 until 205).map {
+            record(key = "k$it", fp = "fp$it", dismissedAt = it.toLong())
+        }
+        val pruned = SuppressionLogic.prune(many, 1000L)
+        assertEquals(200, pruned.size)
+        assertEquals("k5", pruned.first().key)
+    }
+}
+
+class ChargingStatsLogicTest {
+    @Test fun voltageMagnitudeNormalised() {
+        assertEquals(4.35f, ChargingStatsLogic.voltage(4350).volts!!, 0.001f)
+        assertEquals("mV", ChargingStatsLogic.voltage(4350).scale)
+        assertEquals(4.35f, ChargingStatsLogic.voltage(435).volts!!, 0.001f)
+        assertEquals(4.4f, ChargingStatsLogic.voltage(44).volts!!, 0.001f)
+        assertEquals(4.0f, ChargingStatsLogic.voltage(4).volts!!, 0.001f)
+        for (raw in listOf(0, -1, 6, 24, 55, 249, 5501, 10000)) {
+            assertNull("raw=$raw", ChargingStatsLogic.voltage(raw).volts)
+        }
+        assertEquals("4.35 V", ChargingStatsLogic.formatVoltage(
+            ChargingStatsLogic.voltage(4350)
+        ))
+        assertEquals("4.4 V", ChargingStatsLogic.formatVoltage(
+            ChargingStatsLogic.voltage(44)
+        ))
+        assertEquals("", ChargingStatsLogic.formatVoltage(
+            ChargingStatsLogic.voltage(0)
+        ))
+    }
+
+    @Test fun currentLadderAndScales() {
+        assertEquals(2.0f, ChargingStatsLogic.current(2_000_000, 0).amps!!, 0.001f)
+        assertEquals("uA", ChargingStatsLogic.current(2_000_000, 0).scale)
+        assertEquals(2.0f, ChargingStatsLogic.current(2000, 0).amps!!, 0.001f)
+        assertEquals("mA", ChargingStatsLogic.current(2000, 0).scale)
+        // Sign never blanks the value.
+        assertEquals(2.0f, ChargingStatsLogic.current(-2_000_000, 0).amps!!, 0.001f)
+        assertEquals(2.0f, ChargingStatsLogic.current(2_000_000, 0).amps!!, 0.001f)
+        // Sentinel / zero falls to AVERAGE.
+        val avg = ChargingStatsLogic.current(Int.MIN_VALUE, 1_500_000)
+        assertEquals("average", avg.source)
+        assertEquals(1.5f, avg.amps!!, 0.001f)
+        assertEquals(
+            "average", ChargingStatsLogic.current(0, 1_500_000).source
+        )
+        assertNull(ChargingStatsLogic.current(Int.MIN_VALUE, 0).amps)
+        assertNull(ChargingStatsLogic.current(5, 5).amps)
+    }
+
+    @Test fun wattsGateFormatEnergyDumpsys() {
+        assertEquals(18.5f, ChargingStatsLogic.watts(4.35f, 4.25f)!!, 0.1f)
+        assertEquals("18.5 W", ChargingStatsLogic.formatWatts(18.54f))
+        assertNull(ChargingStatsLogic.watts(null, 2f))
+        assertNull(ChargingStatsLogic.watts(4.35f, null))
+        assertNull(ChargingStatsLogic.watts(4.35f, 0.01f))
+        assertNull(ChargingStatsLogic.watts(4.35f, 100f))
+        // 18W for 30s = 0.15Wh = 150,000,000 nWh.
+        assertEquals(
+            18.0f, ChargingStatsLogic.energyWatts(150_000_000L, 30_000L)!!, 0.1f
+        )
+        assertNull(ChargingStatsLogic.energyWatts(150_000_000L, 10_000L))
+        assertEquals(
+            4350,
+            ChargingStatsLogic.dumpsysVoltageMv("  voltage: 4350\n  temp: 280")
+        )
+        assertNull(ChargingStatsLogic.dumpsysVoltageMv("no voltage here"))
+        assertEquals(2.0f, ChargingStatsLogic.ema(null, 2.0f), 0.001f)
+        assertEquals(1.35f, ChargingStatsLogic.ema(1.0f, 2.0f), 0.001f)
+    }
+}
+
+
+class PillTransitionLogicTest {
+    @Test fun growInPlan() {
+        val plan = PillTransitionLogic.plan(null, "media", expanded = false)
+        assertEquals(PillTransitionLogic.Kind.GROW_IN, plan.kind)
+        assertEquals(300, plan.growMs)
+        assertEquals(165, plan.contentInDelayMs) // content from 55%
+        assertEquals(300, plan.totalMs)
+    }
+
+    @Test fun shrinkExitPlan() {
+        val plan = PillTransitionLogic.plan("media", null, expanded = false)
+        assertEquals(PillTransitionLogic.Kind.SHRINK_EXIT, plan.kind)
+        assertEquals(80, plan.contentOutMs)
+        assertEquals(200, plan.totalMs) // content overlaps shrink
+    }
+
+    @Test fun swipeSwapSequence580() {
+        val left = PillTransitionLogic.plan(
+            "media", "charging", expanded = false, swipeDirection = 1
+        )
+        assertEquals(PillTransitionLogic.Kind.SWAP, left.kind)
+        assertEquals(580, left.totalMs)
+        assertEquals(-6f, left.centreShiftDp, 0.001f)
+        val right = PillTransitionLogic.plan(
+            "media", "charging", expanded = false, swipeDirection = -1
+        )
+        assertEquals(6f, right.centreShiftDp, 0.001f)
+    }
+
+    @Test fun supersedeMiniSequence() {
+        val plan = PillTransitionLogic.plan(
+            "charging", "gravl:x", expanded = false
+        )
+        assertEquals(PillTransitionLogic.Kind.SUPERSEDE, plan.kind)
+        assertEquals(160, plan.shrinkMs)
+        assertEquals(220, plan.growMs)
+        assertEquals(0, plan.holdMs)
+    }
+
+    @Test fun expandedSyncsAndSameIsNone() {
+        assertEquals(
+            PillTransitionLogic.Kind.SYNC_EXPANDED,
+            PillTransitionLogic.plan("a", "b", expanded = true).kind
+        )
+        assertEquals(
+            PillTransitionLogic.Kind.NONE,
+            PillTransitionLogic.plan("a", "a", expanded = false).kind
+        )
+        assertEquals(
+            PillTransitionLogic.Kind.NONE,
+            PillTransitionLogic.plan(null, null, expanded = false).kind
+        )
+    }
+
+    @Test fun growContentAndWidth() {
+        assertEquals(0f, PillTransitionLogic.growContentAlpha(0.55f), 0.001f)
+        assertEquals(1f, PillTransitionLogic.growContentAlpha(1f), 0.001f)
+        assertEquals(28f, PillTransitionLogic.pillWidthDp(0f, 136f), 0.001f)
+        assertEquals(136f, PillTransitionLogic.pillWidthDp(1f, 136f), 0.001f)
+        assertEquals(82f, PillTransitionLogic.pillWidthDp(0.5f, 136f), 0.001f)
+    }
+
+    @Test fun dragDipAndSpringNoOvershoot() {
+        assertEquals(1f, PillTransitionLogic.dragContentAlpha(0f, 30f), 0.001f)
+        assertEquals(0.55f, PillTransitionLogic.dragContentAlpha(30f, 30f), 0.001f)
+        assertEquals(0.55f, PillTransitionLogic.dragContentAlpha(90f, 30f), 0.001f)
+        var previous = 40f
+        for (ms in 0L..600L step 40L) {
+            val x = PillTransitionLogic.springBackOffset(40f, ms)
+            assertTrue(x >= 0f) // never passes centre
+            assertTrue(x <= previous + 0.001f)
+            previous = x
+        }
+        assertTrue(PillTransitionLogic.springBackOffset(40f, 420) < 0.5f)
+    }
+}
+
+class StackAnimLogicTest {
+    @Test fun enterDelays() {
+        assertEquals(0L, StackAnimLogic.enterDelayMs(0))
+        assertEquals(110L, StackAnimLogic.enterDelayMs(1))
+        assertEquals(170L, StackAnimLogic.enterDelayMs(2))
+        assertEquals(230L, StackAnimLogic.enterDelayMs(3))
+        assertEquals(290L, StackAnimLogic.enterDelayMs(9))
+        assertEquals(0L, StackAnimLogic.addDelayMs(0))
+        assertEquals(60L, StackAnimLogic.addDelayMs(2))
+    }
+
+    @Test fun collapseBottomUp() {
+        // 4 cards: last gone by s=0.75, first lower by s=0.45.
+        assertEquals(0f, StackAnimLogic.collapseAlpha(0.75f, 3, 4), 0.001f)
+        assertEquals(0f, StackAnimLogic.collapseAlpha(0.45f, 1, 4), 0.001f)
+        assertEquals(1f, StackAnimLogic.collapseAlpha(1f, 3, 4), 0.001f)
+        // At s=0.6 bottom card is gone, first lower still fading:
+        // bottom-up order.
+        assertTrue(
+            StackAnimLogic.collapseAlpha(0.6f, 3, 4) <
+                StackAnimLogic.collapseAlpha(0.6f, 1, 4)
+        )
+        assertEquals(1f, StackAnimLogic.collapseAlpha(0f, 0, 4), 0.001f)
+    }
+
+    @Test fun squashValues() {
+        assertEquals(1f, StackAnimLogic.collapseScaleY(1f), 0.001f)
+        assertEquals(0.92f, StackAnimLogic.collapseScaleY(0f), 0.001f)
+        assertEquals(0f, StackAnimLogic.collapseRiseDp(1f), 0.001f)
+        assertEquals(-8f, StackAnimLogic.collapseRiseDp(0f), 0.001f)
+    }
+}
+
+class CapsuleVisualLogicTest {
+    private val allEvents = listOf(
+        "LOW_BATTERY_20", "LOW_BATTERY_10", "LOW_BATTERY_5",
+        "DEVICE_UNLOCKED", "APP_UPDATED",
+        "WIFI_CONNECTED", "WIFI_DISCONNECTED",
+        "HEADPHONES_CONNECTED", "HEADPHONES_DISCONNECTED",
+        "BLUETOOTH_CONNECTED", "BLUETOOTH_DISCONNECTED",
+        "AIRPLANE_MODE_ON", "AIRPLANE_MODE_OFF",
+        "HOTSPOT_ENABLED", "HOTSPOT_DISABLED",
+        "VPN_ENABLED", "VPN_DISABLED",
+        "DND_ENABLED", "DND_DISABLED",
+        "ADAPTIVE_BRIGHTNESS_ENABLED", "ADAPTIVE_BRIGHTNESS_DISABLED",
+        "DARK_THEME_ENABLED", "DARK_THEME_DISABLED",
+        "AUTO_ROTATE_ENABLED", "AUTO_ROTATE_DISABLED",
+        "SOUND_PROFILE_SILENT", "SOUND_PROFILE_VIBRATE",
+        "SOUND_PROFILE_SOUND", "USB_MOUNTED", "USB_UNMOUNTED"
+    )
+
+    @Test fun allThirtyIconOnly() {
+        assertEquals(30, allEvents.size)
+        val values = allEvents.filter {
+            CapsuleVisualLogic.mark(it) == CapsuleVisualLogic.Mark.VALUE
+        }
+        assertEquals(
+            listOf("LOW_BATTERY_20", "LOW_BATTERY_10", "LOW_BATTERY_5"),
+            values
+        )
+        assertEquals("20%", CapsuleVisualLogic.valueText("LOW_BATTERY_20"))
+        assertEquals("5%", CapsuleVisualLogic.valueText("LOW_BATTERY_5"))
+        assertNull(CapsuleVisualLogic.valueText("WIFI_CONNECTED"))
+        // 11 off events + silent cross; 15 on events check.
+        assertEquals(
+            12, allEvents.count {
+                CapsuleVisualLogic.mark(it) == CapsuleVisualLogic.Mark.CROSS
+            }
+        )
+        assertEquals(
+            15, allEvents.count {
+                CapsuleVisualLogic.mark(it) == CapsuleVisualLogic.Mark.CHECK
+            }
+        )
+    }
+
+    @Test fun offOutlineAndGlyphFullAlpha() {
+        assertTrue(CapsuleVisualLogic.isOff("WIFI_DISCONNECTED"))
+        assertFalse(CapsuleVisualLogic.isOff("WIFI_CONNECTED"))
+        // Measured: off outline #EBEBF5 at 100%, no dimming.
+        assertEquals(
+            1f, CapsuleVisualLogic.outlineAlpha("VPN_DISABLED"), 0.001f
+        )
+        assertEquals(
+            1f, CapsuleVisualLogic.outlineAlpha("VPN_ENABLED"), 0.001f
+        )
+        assertEquals(
+            1f, CapsuleVisualLogic.glyphAlpha("USB_UNMOUNTED"), 0.001f
+        )
+        // Glow-stack core is 2.5dp for every capsule.
+        assertEquals(
+            2.5f,
+            CapsuleVisualLogic.outlineStrokeDp("SOUND_PROFILE_VIBRATE"),
+            0.001f
+        )
+        assertEquals(
+            2.5f, CapsuleVisualLogic.outlineStrokeDp("WIFI_CONNECTED"),
+            0.001f
+        )
+    }
+}
+
+class ProgressAnimLogicTest {
+    @Test fun completionTransitionOnly() {
+        assertTrue(ProgressAnimLogic.justCompleted(99, 100))
+        assertFalse(ProgressAnimLogic.justCompleted(100, 100))
+        assertFalse(ProgressAnimLogic.justCompleted(-1, 100))
+        assertTrue(ProgressAnimLogic.isComplete(100))
+        assertFalse(ProgressAnimLogic.isComplete(99))
+    }
+
+    @Test fun chargingArcSweepNoSnap() {
+        // Appear / identity change: sweep 0 -> fraction, 550ms,
+        // never snap (study 2026-12-15).
+        assertEquals(550, ChargingArcLogic.SWEEP_MS)
+        assertTrue(ChargingArcLogic.sweepOnAppear(null, "charging"))
+        assertTrue(ChargingArcLogic.sweepOnAppear("media", "charging"))
+        assertFalse(ChargingArcLogic.sweepOnAppear("charging", "charging"))
+        assertFalse(
+            ProgressAnimLogic.arcShouldTween(null, "charging", -1f, 0.54f)
+        )
+        assertFalse(
+            ProgressAnimLogic.arcShouldTween("media", "charging", 0f, 0.54f)
+        )
+        // Percent change under same identity: tween.
+        assertTrue(
+            ProgressAnimLogic.arcShouldTween("charging", "charging", 0.54f, 0.55f)
+        )
+        assertFalse(
+            ProgressAnimLogic.arcShouldTween("charging", "charging", 0.54f, 0.54f)
+        )
     }
 }

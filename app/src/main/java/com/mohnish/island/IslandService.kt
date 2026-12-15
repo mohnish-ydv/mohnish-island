@@ -47,40 +47,69 @@ class IslandService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        Prefs.init(this)
+        // QA v4.2.7: anchors isolated (Throwable -> skip + log).
+        // startForeground stays unguarded: swallowing its failure
+        // would only trade it for an FGS-start-timeout crash.
+        LaunchGuard.run("service-create-prefs") { Prefs.init(this) }
         intentionalStop = false
         startForegroundWithNotification()
-        armHeartbeat(this)
-        armCrashNet(this)
-        scheduleWatchdogJob(this)
-        OverlayController.attach(this)
-        FlashlightSource.start(this, from = "service-create")
-        BatterySource.start(this)
-        CapsuleHub.start(this)
-        MediaSource.start(this)
-        IslandState.refreshMaster()
-        HeadsUpBlock.reapply(this, "service-create", force = true)
-        verifyHandler.removeCallbacks(bannerVerify)
-        verifyHandler.postDelayed(bannerVerify, 60_000L)
+        LaunchGuard.run("service-create-heartbeat") { armHeartbeat(this) }
+        LaunchGuard.run("service-create-crashNet") { armCrashNet(this) }
+        LaunchGuard.run("service-create-watchdog") {
+            scheduleWatchdogJob(this)
+        }
+        LaunchGuard.run("service-create-overlay") {
+            OverlayController.attach(this)
+        }
+        LaunchGuard.run("service-create-flashlight") {
+            FlashlightSource.start(this, from = "service-create")
+        }
+        LaunchGuard.run("service-create-battery") { BatterySource.start(this) }
+        LaunchGuard.run("service-create-capsule") { CapsuleHub.start(this) }
+        LaunchGuard.run("service-create-media") { MediaSource.start(this) }
+        LaunchGuard.run("service-create-refreshMaster") {
+            IslandState.refreshMaster()
+        }
+        LaunchGuard.run("service-create-headsup") {
+            HeadsUpBlock.reapply(this, "service-create", force = true)
+        }
+        LaunchGuard.run("service-create-verify") {
+            verifyHandler.removeCallbacks(bannerVerify)
+            verifyHandler.postDelayed(bannerVerify, 60_000L)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Prefs.init(this)
-        if (!Prefs.masterEnabled) {
+        LaunchGuard.run("service-start-prefs") { Prefs.init(this) }
+        val master = try {
+            Prefs.masterEnabled
+        } catch (t: Throwable) {
+            LaunchGuard.run("service-start-masterRead") { throw t }
+            false
+        }
+        if (!master) {
             stopSelf()
             return START_NOT_STICKY
         }
         intentionalStop = false
         startForegroundWithNotification()
-        armHeartbeat(this)
-        armCrashNet(this)
-        OverlayController.attach(this)
-        FlashlightSource.start(this, from = "service-start")
-        BatterySource.start(this)
-        CapsuleHub.start(this)
-        MediaSource.start(this)
-        IslandState.refreshMaster()
-        HeadsUpBlock.reapply(this, "service-start")
+        LaunchGuard.run("service-start-heartbeat") { armHeartbeat(this) }
+        LaunchGuard.run("service-start-crashNet") { armCrashNet(this) }
+        LaunchGuard.run("service-start-overlay") {
+            OverlayController.attach(this)
+        }
+        LaunchGuard.run("service-start-flashlight") {
+            FlashlightSource.start(this, from = "service-start")
+        }
+        LaunchGuard.run("service-start-battery") { BatterySource.start(this) }
+        LaunchGuard.run("service-start-capsule") { CapsuleHub.start(this) }
+        LaunchGuard.run("service-start-media") { MediaSource.start(this) }
+        LaunchGuard.run("service-start-refreshMaster") {
+            IslandState.refreshMaster()
+        }
+        LaunchGuard.run("service-start-headsup") {
+            HeadsUpBlock.reapply(this, "service-start")
+        }
         return START_STICKY
     }
 
@@ -144,7 +173,7 @@ class IslandService : Service() {
         } catch (e: Exception) {
             // Never fail silently: a non-foreground service is killed in
             // seconds and looks exactly like a ColorOS kill on-phone.
-            lastForegroundError = "${e.javaClass.simpleName}: ${e.message}"
+            lastForegroundError = e.javaClass.simpleName
             Log.e(TAG, "startForeground failed", e)
             try {
                 startForeground(NOTIFICATION_ID, notification)
@@ -195,6 +224,7 @@ class IslandService : Service() {
                 context.getSystemService(JobScheduler::class.java)?.cancel(JOB_WATCHDOG)
             } catch (e: Exception) { /* ignore */ }
             OverlayController.detach()
+            IslandState.removePreviewCards()
             IslandState.dismissCapsule()
             IslandState.refreshMaster()
             try {
@@ -287,13 +317,24 @@ class IslandService : Service() {
 
 class IslandWatchdogJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
-        Prefs.init(this)
-        if (Prefs.masterEnabled && !IslandService.intentionalStop) {
-            IslandService.armHeartbeat(this)
-            IslandService.start(this)
-            OverlayController.attach(this)
-            FlashlightSource.start(this, from = "watchdog")
-            HeadsUpBlock.reapply(this, "watchdog", force = true)
+        LaunchGuard.run("watchdog-prefs") { Prefs.init(this) }
+        val master = try { Prefs.masterEnabled } catch (t: Throwable) {
+            LaunchGuard.run("watchdog-masterRead") { throw t }; false
+        }
+        if (master && !IslandService.intentionalStop) {
+            LaunchGuard.run("watchdog-heartbeat") {
+                IslandService.armHeartbeat(this)
+            }
+            LaunchGuard.run("watchdog-service") { IslandService.start(this) }
+            LaunchGuard.run("watchdog-overlay") {
+                OverlayController.attach(this)
+            }
+            LaunchGuard.run("watchdog-flashlight") {
+                FlashlightSource.start(this, from = "watchdog")
+            }
+            LaunchGuard.run("watchdog-headsup") {
+                HeadsUpBlock.reapply(this, "watchdog", force = true)
+            }
         }
         return false
     }
@@ -303,40 +344,82 @@ class IslandWatchdogJobService : JobService() {
 
 class RestartReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        Prefs.init(context)
-        if (!Prefs.masterEnabled || IslandService.intentionalStop) return
+        LaunchGuard.run("restart-prefs") { Prefs.init(context) }
+        val master = try { Prefs.masterEnabled } catch (t: Throwable) {
+            LaunchGuard.run("restart-masterRead") { throw t }; false
+        }
+        if (!master || IslandService.intentionalStop) return
         // Re-arm FIRST: the next SIGKILL must also leave a pending net.
-        IslandService.armHeartbeat(context)
-        IslandService.start(context)
-        OverlayController.attach(context)
-        FlashlightSource.start(context, from = "restart")
-        BatterySource.start(context)
-        HeadsUpBlock.reapply(context, "heartbeat", force = true)
+        LaunchGuard.run("restart-heartbeat") {
+            IslandService.armHeartbeat(context)
+        }
+        LaunchGuard.run("restart-service") { IslandService.start(context) }
+        LaunchGuard.run("restart-overlay") {
+            OverlayController.attach(context)
+        }
+        LaunchGuard.run("restart-flashlight") {
+            FlashlightSource.start(context, from = "restart")
+        }
+        LaunchGuard.run("restart-battery") { BatterySource.start(context) }
+        LaunchGuard.run("restart-headsup") {
+            HeadsUpBlock.reapply(context, "heartbeat", force = true)
+        }
     }
 }
 
 class BootReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        Prefs.init(context)
+        LaunchGuard.run("boot-prefs") { Prefs.init(context) }
+        val master = try { Prefs.masterEnabled } catch (t: Throwable) {
+            LaunchGuard.run("boot-masterRead") { throw t }; false
+        }
         when (intent?.action) {
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
-                if (!Prefs.masterEnabled) return
-                FlashlightSource.start(context, from = "package-replaced")
-                IslandService.start(context)
-                HeadsUpBlock.reapply(context, "package-replaced", force = true)
+                if (!master) return
+                LaunchGuard.run("package-replaced-flashlight") {
+                    FlashlightSource.start(context, from = "package-replaced")
+                }
+                LaunchGuard.run("package-replaced-service") {
+                    IslandService.start(context)
+                }
+                LaunchGuard.run("package-replaced-headsup") {
+                    HeadsUpBlock.reapply(
+                        context, "package-replaced", force = true
+                    )
+                }
+                LaunchGuard.run("package-replaced-companion") {
+                    CallControlHub.reapplyCompanion(
+                        context, "package-replaced", force = true
+                    )
+                }
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                     CapsuleHub.fire(CapsuleEvent.APP_UPDATED, "")
                 }, 1500)
             }
-            else -> if (Prefs.masterEnabled) {
-                IslandService.armHeartbeat(context)
-                FlashlightSource.start(context, from = "boot")
-                IslandService.start(context)
-                BatterySource.start(context)
+            else -> if (master) {
+                LaunchGuard.run("boot-heartbeat") {
+                    IslandService.armHeartbeat(context)
+                }
+                LaunchGuard.run("boot-flashlight") {
+                    FlashlightSource.start(context, from = "boot")
+                }
+                LaunchGuard.run("boot-service") {
+                    IslandService.start(context)
+                }
+                LaunchGuard.run("boot-battery") {
+                    BatterySource.start(context)
+                }
                 // Banner persistence: reapply heads_up=0 at boot,
                 // before any message can banner (grant write needs
                 // no Shizuku once self-granted).
-                HeadsUpBlock.reapply(context, "boot", force = true)
+                LaunchGuard.run("boot-headsup") {
+                    HeadsUpBlock.reapply(context, "boot", force = true)
+                }
+                LaunchGuard.run("boot-companion") {
+                    CallControlHub.reapplyCompanion(
+                        context, "boot", force = true
+                    )
+                }
             }
         }
     }

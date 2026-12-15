@@ -28,7 +28,12 @@ data class IslandUiState(
     val masterEnabled: Boolean = true,
     val gateHidden: Boolean = false,
     val replyCardId: String? = null,
-    val calibrationTick: Int = 0
+    val calibrationTick: Int = 0,
+    /** One live-reveal at a time (FIX424-LIVE-DISMISS §3.5): card
+     *  id + session identity. Hoisted here so slider/scroll/root can
+     *  close it; tick resets the 4s timeout on touch. */
+    val revealedCardKey: String? = null,
+    val revealTouchTick: Int = 0
 ) {
     /** Merged view, priority order (Prefs.cardOrder). */
     val cards: List<CardData>
@@ -56,7 +61,7 @@ data class IslandUiState(
  * source removeType; top/last removal while expanded collapses first;
  * current tracked by id; sheet dismissal atomic.
  * v4.2.0: dual-store separation, no status-arrival current-stealing
- * (reference keeps the charging pill when recording/stopwatch starts;
+ * (Expressive keeps the charging pill when recording/stopwatch starts;
  * swipe swaps), state-change callback so window visibility is
  * state-driven, diagnostic logging on every mutation.
  */
@@ -64,12 +69,22 @@ object IslandState {
     private val _state = MutableStateFlow(IslandUiState())
     val state: StateFlow<IslandUiState> = _state
     private val handler = Handler(Looper.getMainLooper())
-    private val capsuleQueue = ArrayDeque<CapsuleData>()
+    private var pendingCapsule: CapsuleData? = null
+    private var capsuleGeneration: Int = 0
     private var capsuleRunnable: Runnable? = null
+    private var lastGuardLogAtMs: Long = 0L
     private val pendingRemovals = mutableSetOf<String>()
 
     /** OverlayController hooks this: card arrival re-shows a GONE window. */
     @Volatile var onStateChanged: (() -> Unit)? = null
+
+    /** Last swipe-dismissed card + time. The stack exit animation
+     *  must not retain a ghost for a card whose exit slide already
+     *  played (mid-stack remove animation, study §4). */
+    @Volatile var lastDismissedId: String? = null
+        private set
+    @Volatile var lastDismissedAtMs: Long = 0L
+        private set
 
     private fun notifyChanged() {
         try { onStateChanged?.invoke() } catch (e: Exception) {
@@ -115,6 +130,27 @@ object IslandState {
     }
 
     fun upsertCard(card: CardData) {
+        // Defence-in-depth (FIX424-LIVE-DISMISS §5.2): a stamped
+        // card whose session is live-hidden never re-enters, even
+        // if a producer gate is bypassed. Preview cards unstamped.
+        val stamped = card.extra["liveSession"]
+        if (!stamped.isNullOrEmpty() && !card.isPreview) {
+            val hidden = try {
+                SuppressionStore.liveRecord(card.type.key)
+            } catch (e: Exception) { null }
+            if (hidden != null && hidden.sessionKeyHash == stamped) {
+                val now = System.currentTimeMillis()
+                if (now - lastGuardLogAtMs > 60_000L) {
+                    lastGuardLogAtMs = now
+                    DiagLog.log(
+                        DiagLog.STATE,
+                        "upsert guard dropped type=${card.type.key} " +
+                            "session=${stamped.take(12)}"
+                    )
+                }
+                return
+            }
+        }
         pendingRemovals.remove(card.id)
         val store = ActivityStores.storeFor(card.type.key, card.isOngoing)
         var isNew = false
@@ -171,6 +207,7 @@ object IslandState {
                 it.notificationActivities.containsKey(id)
         }
         _state.update { removeFromStores(it, id) }
+        drainPendingCapsule()
         if (existed) {
             val s = _state.value
             DiagLog.log(
@@ -220,6 +257,39 @@ object IslandState {
             .map { it.id }
         DiagLog.log(DiagLog.STATE, "removeBySbnKey hash=${DiagLog.idHash(key)} victims=${DiagLog.idsHash(victims)}")
         victims.forEach { removeCard(it) }
+    }
+
+    /** Twin removal: every card matching a session identity. */
+    fun removeCardsMatchingSession(
+        identity: SessionHideLogic.SessionIdentity,
+        excludeId: String? = null
+    ) {
+        val records = listOf(
+            SuppressionRecord(
+                key = identity.key, pkg = identity.pkg,
+                typeKey = identity.typeKey, fingerprint = "",
+                mode = SwipeDismissLogic.DismissMode.HIDE,
+                dismissedAtWallMs = 0, postTimeMs = 0,
+                transient = false, kind = SuppressionKind.SESSION_HIDE,
+                channelId = identity.channelId,
+                category = identity.category,
+                notifId = identity.notifId, tagHash = identity.tagHash
+            )
+        )
+        val victims = _state.value.cards.filter { card ->
+            if (card.id == excludeId) return@filter false
+            val key = card.extra["sbnKey"] ?: return@filter false
+            val cardIdentity = SessionHideLogic.SessionIdentity(
+                key = key, pkg = card.packageName ?: "",
+                notifId = card.extra["notifId"]?.toIntOrNull() ?: 0,
+                tagHash = card.extra["tagHash"] ?: "",
+                channelId = card.extra["channelId"] ?: "",
+                category = card.extra["category"] ?: "",
+                typeKey = card.type.key
+            )
+            SessionHideLogic.sessionMatch(records[0], cardIdentity) != null
+        }.map { it.id }
+        victims.forEach { dismissCard(it) }
     }
 
     /** Listener reconnect prune: drop notification-backed cards whose
@@ -281,6 +351,9 @@ object IslandState {
             )
         }
         if (removed) {
+            drainPendingCapsule()
+            lastDismissedId = id
+            lastDismissedAtMs = System.currentTimeMillis()
             DiagLog.log(
                 DiagLog.STATE,
                 "dismissCard ${DiagLog.idField(id)} " +
@@ -307,6 +380,13 @@ object IslandState {
         } else {
             victims.forEach { removeCardNow(it.id) }
         }
+    }
+
+    /** Master-off: preview cards never resurrect on master-on.
+     *  Live cards stay; their sources re-validate on restart. */
+    fun removePreviewCards() {
+        _state.value.cards.filter { it.isPreview }
+            .forEach { removeCardNow(it.id) }
     }
 
     fun cardOf(type: CardType): CardData? =
@@ -336,10 +416,9 @@ object IslandState {
                 replyCardId = if (expanded) s.replyCardId else null
             ).withValidCurrent()
         }
+        if (!expanded) setRevealed(null)
         notifyChanged()
-        if (!expanded && _state.value.capsule == null && capsuleQueue.isNotEmpty()) {
-            capsuleQueue.removeFirstOrNull()?.let { presentCapsule(it) }
-        }
+        if (!expanded) drainPendingCapsule()
     }
 
     fun setSheet(sheet: CardType?) {
@@ -365,7 +444,9 @@ object IslandState {
                 ).withValidCurrent()
             }
         }
+        setRevealed(null)
         notifyChanged()
+        drainPendingCapsule()
     }
 
     fun bringToTop(type: CardType) {
@@ -416,59 +497,155 @@ object IslandState {
         notifyChanged()
     }
 
-    fun showCapsule(data: CapsuleData) {
-        if (!Prefs.capsuleEventEnabled(data.event.key)) return
-        if (!Prefs.masterEnabled) return
-        val s = _state.value
-        if (s.capsule != null || s.expanded) {
-            if (capsuleQueue.size < 4 && capsuleQueue.none { it.event == data.event }) {
-                capsuleQueue.addLast(data)
-            }
-            return
+    fun setRevealed(key: String?) {
+        _state.update {
+            if (it.revealedCardKey == key) it
+            else it.copy(revealedCardKey = key)
         }
-        presentCapsule(data)
     }
 
-    private fun presentCapsule(data: CapsuleData) {
-        capsuleRunnable?.let { handler.removeCallbacks(it) }
-        val isAppUpdated = data.event == CapsuleEvent.APP_UPDATED
-        val appearMs = if (isAppUpdated) 300L else 650L
-        // Sound-profile capsule lasts ~5.5s total on reference
-        // (2026-12-14: 18.75-24.25s), then the status pill returns.
-        val visibleMs = when {
-            isAppUpdated -> 2000L
-            data.event.isSoundProfile -> 4000L
-            else -> Prefs.capsuleDurationSeconds * 1000L
+    fun touchReveal() {
+        _state.update { it.copy(revealTouchTick = it.revealTouchTick + 1) }
+    }
+
+    fun showCapsule(data: CapsuleData) {
+        // Marshal to main: network callbacks arrive off-thread and
+        // raced the queue (FIX424-QUICK-ALERT §1.2).
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { showCapsule(data) }
+            return
         }
-        val disappearMs = if (isAppUpdated) 800L else 850L
-        DiagLog.log(DiagLog.STATE, "capsule ${data.event} visibleMs=$visibleMs")
-        _state.update { it.copy(capsule = data, capsulePhase = CapsulePhase.APPEARING) }
-        notifyChanged()
-        val toVisible = Runnable {
-            _state.update { it.copy(capsulePhase = CapsulePhase.VISIBLE) }
-            val toDisappear = Runnable {
-                _state.update { it.copy(capsulePhase = CapsulePhase.DISAPPEARING) }
-                val toHidden = Runnable {
-                    _state.update { it.copy(capsule = null, capsulePhase = CapsulePhase.HIDDEN) }
-                    notifyChanged()
-                    if (!_state.value.expanded) {
-                        capsuleQueue.removeFirstOrNull()?.let { presentCapsule(it) }
-                    }
-                }
-                capsuleRunnable = toHidden
-                handler.postDelayed(toHidden, disappearMs)
+        val s = _state.value
+        val action = CapsulePreemptLogic.decide(
+            showingEvent = s.capsule?.event?.name,
+            expanded = s.expanded,
+            incomingEvent = data.event.name,
+            enabled = Prefs.capsuleEventEnabled(data.event.key),
+            masterEnabled = Prefs.masterEnabled
+        )
+        when (action) {
+            CapsulePreemptLogic.Action.IGNORE -> return
+            CapsulePreemptLogic.Action.PEND -> {
+                pendingCapsule = data
+                DiagLog.log(
+                    DiagLog.STATE,
+                    "capsule PEND ${data.event} (latest-only)"
+                )
             }
-            capsuleRunnable = toDisappear
-            handler.postDelayed(toDisappear, visibleMs)
+            CapsulePreemptLogic.Action.PRESENT -> presentCapsule(data, false)
+            CapsulePreemptLogic.Action.REPLACE -> {
+                DiagLog.log(
+                    DiagLog.STATE,
+                    "capsule REPLACE ${s.capsule?.event} -> ${data.event}"
+                )
+                presentCapsule(data, true)
+            }
+            CapsulePreemptLogic.Action.REFRESH -> {
+                DiagLog.log(
+                    DiagLog.STATE, "capsule REFRESH ${data.event}"
+                )
+                // Capsule->capsule restarts arc + bounce even
+                // for the same event: present the fresh data
+                // (new identity) and reset the timer.
+                presentCapsule(data, replaced = true)
+            }
         }
-        capsuleRunnable = toVisible
-        handler.postDelayed(toVisible, appearMs)
+    }
+
+    private fun presentCapsule(data: CapsuleData, replaced: Boolean) {
+        DiagLog.log(
+            DiagLog.STATE,
+            "capsule ${data.event} replaced=$replaced visibleMs=" +
+                CapsulePreemptLogic.visibleMs(
+                    data.event.name, Prefs.capsuleDurationSeconds
+                )
+        )
+        _state.update {
+            it.copy(
+                capsule = data,
+                capsulePhase = if (replaced) CapsulePhase.VISIBLE
+                else CapsulePhase.APPEARING
+            )
+        }
+        notifyChanged()
+        scheduleCapsuleExpiry(data, replaced)
+    }
+
+    private fun scheduleCapsuleExpiry(data: CapsuleData, replaced: Boolean) {
+        capsuleGeneration++
+        val generation = capsuleGeneration
+        capsuleRunnable?.let { handler.removeCallbacks(it) }
+        val settingSeconds = Prefs.capsuleDurationSeconds
+        val disappearAt = CapsulePreemptLogic.disappearAtMs(
+            0L, data.event.name, settingSeconds, replaced
+        )
+        val disappearMs = CapsulePreemptLogic.disappearMs(data.event.name)
+        val toDisappear = Runnable {
+            if (generation != capsuleGeneration) return@Runnable
+            _state.update {
+                it.copy(capsulePhase = CapsulePhase.DISAPPEARING)
+            }
+            notifyChanged()
+            val toHidden = Runnable {
+                if (generation != capsuleGeneration) return@Runnable
+                _state.update {
+                    it.copy(
+                        capsule = null,
+                        capsulePhase = CapsulePhase.HIDDEN
+                    )
+                }
+                notifyChanged()
+                drainPendingCapsule()
+            }
+            capsuleRunnable = toHidden
+            handler.postDelayed(toHidden, disappearMs)
+        }
+        capsuleRunnable = toDisappear
+        handler.postDelayed(toDisappear, disappearAt)
+        if (!replaced) {
+            val toVisible = Runnable {
+                if (generation != capsuleGeneration) return@Runnable
+                if (_state.value.capsulePhase == CapsulePhase.APPEARING) {
+                    _state.update {
+                        it.copy(capsulePhase = CapsulePhase.VISIBLE)
+                    }
+                    notifyChanged()
+                }
+            }
+            handler.postDelayed(
+                toVisible, CapsulePreemptLogic.appearMs(data.event.name)
+            )
+        }
+    }
+
+    /** Drain the single pending alert on every collapse path. */
+    fun drainPendingCapsule() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { drainPendingCapsule() }
+            return
+        }
+        val pending = pendingCapsule ?: return
+        val s = _state.value
+        if (s.expanded) return
+        pendingCapsule = null
+        if (!Prefs.capsuleEventEnabled(pending.event.key) ||
+            !Prefs.masterEnabled
+        ) return
+        if (s.capsule != null) {
+            // Fresh identity either way: arc + bounce restart.
+            presentCapsule(pending, replaced = true)
+        } else {
+            presentCapsule(pending, replaced = false)
+        }
     }
 
     fun dismissCapsule() {
+        capsuleGeneration++
         capsuleRunnable?.let { handler.removeCallbacks(it) }
-        capsuleQueue.clear()
-        _state.update { it.copy(capsule = null, capsulePhase = CapsulePhase.HIDDEN) }
+        pendingCapsule = null
+        _state.update {
+            it.copy(capsule = null, capsulePhase = CapsulePhase.HIDDEN)
+        }
         notifyChanged()
     }
 }

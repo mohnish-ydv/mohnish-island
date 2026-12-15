@@ -23,7 +23,7 @@ import android.widget.Toast
  *    watchdog, drift observer, periodic service verify.
  *  - Restore ONLY on explicit toggle/master/notifications OFF —
  *    never on boot or service restart.
- * Channel-importance downgrade deliberately NOT shipped (user
+ * Channel-importance downgrade deliberately NOT shipped (owner
  * correction: simpler reapply wins; per-app Banner-off guidance in
  * Help/Notifications is the fallback). Status names the mechanism
  * and "Blocked" requires readback 0 — never claimed unverified.
@@ -87,12 +87,16 @@ object HeadsUpBlock {
      * if not desired, do nothing here (restore is explicit-toggle
      * only, never a side effect of starting).
      */
-    fun onAppStart(context: Context) {
+    fun onAppStart(context: Context) =
+        LaunchGuard.run("headsup-onAppStart") { onAppStartInternal(context) }
+
+    private fun onAppStartInternal(context: Context) {
         val app = context.applicationContext
         Prefs.init(app)
         DiagLog.init(app)
         registerDriftObserver(app)
-        ShizukuHelper.addBinderReceivedHook(app) {
+        // The ONLY HeadsUp hook registration site (v4.2.7).
+        ShizukuHelper.addBinderReceivedHook(app, "headsup") {
             reapply(app, "shizuku-binder", force = true)
         }
         val firstApply = !Prefs.blockAndroidBannerSet && Prefs.setupComplete
@@ -112,14 +116,23 @@ object HeadsUpBlock {
      * heartbeat / watchdog / resume. Verify current value; rewrite
      * only if reset. NEVER restores.
      */
-    fun reapply(context: Context, reason: String, force: Boolean = false) {
+    fun reapply(context: Context, reason: String, force: Boolean = false) =
+        LaunchGuard.run("headsup-reapply-$reason") {
+            reapplyInternal(context, reason, force)
+        }
+
+    private fun reapplyInternal(
+        context: Context, reason: String, force: Boolean
+    ) {
         val app = context.applicationContext
         Prefs.init(app)
         DiagLog.init(app)
         registerDriftObserver(app)
-        ShizukuHelper.addBinderReceivedHook(app) {
-            reapply(app, "shizuku-binder", force = true)
-        }
+        // v4.2.7: NO hook registration here. reapply() is an
+        // anchor action, not a registration site; registering a
+        // hook whose body is reapply() itself was half of the
+        // v4.2.6 infinite-recursion launch crash. Registration
+        // lives only in onAppStart (key "headsup").
         if (!desired()) {
             DiagLog.log(
                 DiagLog.NOTIF,
@@ -173,11 +186,11 @@ object HeadsUpBlock {
                     }
                 }
             )
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             observerRegistered = false
             DiagLog.log(
                 DiagLog.NOTIF,
-                "headsUp drift observer FAILED ${e.javaClass.simpleName}"
+                "headsUp drift observer FAILED ${t.javaClass.simpleName}"
             )
         }
     }
@@ -206,7 +219,7 @@ object HeadsUpBlock {
             } catch (e: Exception) {
                 DiagLog.log(
                     DiagLog.NOTIF,
-                    "headsUp reconcile FAILED reason=$reason ${e.javaClass.simpleName}: ${e.message}"
+                    "headsUp reconcile FAILED reason=$reason ${e.javaClass.simpleName}"
                 )
                 "failed"
             } finally {

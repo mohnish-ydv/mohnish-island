@@ -6,15 +6,16 @@ import android.graphics.drawable.Icon
 import androidx.compose.ui.graphics.Color
 
 enum class CardType(val key: String, val heightDp: Int, val condensedDp: Int) {
-    MEDIA("media", 216, 152),
+    MEDIA("media", 232, 152), // taller than navigation (219)
     GRAVL("gravl", 188, 100),
-    NAVIGATION("navigation", 208, 120),
+    NAVIGATION("navigation", 219, 112),
     FLASHLIGHT("flashlight", 140, 140),
     CLOCK("clock", 148, 148),
+    SCREEN_RECORDING("screen_recording", 164, 112),
     CHARGING("charging", 148, 148),
-    SPORTS("sports_score", 324, 112),
+    SPORTS("sports_score", 336, 112),
     VOICE("voice_recorder", 135, 112),
-    PROGRESS("progress_indication", 156, 118),
+    PROGRESS("progress_indication", 166, 118),
     VOLUME("volume", 132, 132),
     BRIGHTNESS("brightness", 132, 132),
     WIDGET("widget", 183, 183);
@@ -32,7 +33,19 @@ data class CardAction(
     val remoteInputLabel: String? = null,
     /** Notification.Action.getSemanticAction() (0 = none). Locale-proof
      *  matching key for pause/answer/reply etc. (v4.2.2). */
-    val semanticAction: Int = 0
+    val semanticAction: Int = 0,
+    /** v4.2.5 additive capture (FIX425): icon-only actions survive. */
+    val iconRes: Int = 0,
+    val hasIcon: Boolean = false,
+    val iconName: String = "",
+    val actionStyle: Int = 0,
+    val showsUi: Boolean = true,
+    val sourcePkg: String = "",
+    val titleNull: Boolean = false,
+    /** v4.2.6 RemoteInput shape (FIX426-A §4.4). */
+    val remoteInputAllowFreeForm: Boolean = true,
+    val remoteInputChoices: List<String> = emptyList(),
+    val fromWearable: Boolean = false
 )
 
 /** One live island card. Flexible fields; UI renders per type. */
@@ -108,38 +121,83 @@ val CapsuleEvent.isSoundProfile: Boolean
 data class CapsuleData(
     val event: CapsuleEvent,
     val text: String = event.label,
+    /** Real reported device battery (buds), null = unknown. */
+    val batteryPercent: Int? = null,
+    /** Bluetooth device kind for artwork, null = not Bluetooth. */
+    val btKind: BtKind? = null,
     val icon: Icon? = null,
     val postedAtElapsed: Long = android.os.SystemClock.elapsedRealtime()
 )
 
-/** 26 capsule setting rows: key, title, hint (empty = title only). */
+/**
+ * Quick-alert setting rows (v4.2.11): on/off pairs merged into
+ * one row. Every event key stays wired — one switch writes all
+ * [CapsuleRow.keys], so both events fire/block together exactly
+ * as their two old switches did. 15 rows, 26 keys.
+ */
+data class CapsuleRow(
+    val keys: List<String>,
+    val title: String,
+    val hint: String = ""
+) {
+    /** Event fired by the row preview button. */
+    val previewKey: String get() = keys.first()
+}
+
 val CAPSULE_ROWS = listOf(
-    Triple("event_low_battery", "Low Battery Warning", "At 20%, 10% and 5%"),
-    Triple("event_device_unlocked", "Device Unlocked", ""),
-    Triple("event_app_updated", "App Updated", ""),
-    Triple("event_wifi_connected", "WiFi Connected", ""),
-    Triple("event_wifi_disconnected", "WiFi Disconnected", ""),
-    Triple("event_headphones_connected", "Headphones Connected", ""),
-    Triple("event_headphones_disconnected", "Headphones Disconnected", ""),
-    Triple("event_bluetooth_connected", "Bluetooth Connected", ""),
-    Triple("event_bluetooth_disconnected", "Bluetooth Disconnected", ""),
-    Triple("event_airplane_on", "Airplane Mode On", ""),
-    Triple("event_airplane_off", "Airplane Mode Off", ""),
-    Triple("event_hotspot_enabled", "Hotspot Enabled", ""),
-    Triple("event_hotspot_disabled", "Hotspot Disabled", ""),
-    Triple("event_vpn_enabled", "VPN Enabled", ""),
-    Triple("event_vpn_disabled", "VPN Disabled", ""),
-    Triple("event_dnd_enabled", "Do Not Disturb Enabled", ""),
-    Triple("event_dnd_disabled", "Do Not Disturb Disabled", ""),
-    Triple("event_adaptive_brightness_enabled", "Adaptive Brightness Enabled", ""),
-    Triple("event_adaptive_brightness_disabled", "Adaptive Brightness Disabled", ""),
-    Triple("event_dark_theme_enabled", "Dark Theme Enabled", ""),
-    Triple("event_dark_theme_disabled", "Dark Theme Disabled", ""),
-    Triple("event_auto_rotate_enabled", "Auto-rotate Enabled", ""),
-    Triple("event_auto_rotate_disabled", "Auto-rotate Disabled", ""),
-    Triple("event_sound_profile", "Sound Profile Changed", ""),
-    Triple("event_usb_mounted", "USB Device Mounted", ""),
-    Triple("event_usb_unmounted", "USB Device Unmounted", "")
+    CapsuleRow(listOf("event_low_battery"), "Low battery", "At 20%, 10% and 5%"),
+    CapsuleRow(listOf("event_device_unlocked"), "Unlocked"),
+    CapsuleRow(listOf("event_app_updated"), "App updated"),
+    CapsuleRow(
+        listOf("event_wifi_connected", "event_wifi_disconnected"), "Wi-Fi"
+    ),
+    CapsuleRow(
+        listOf(
+            "event_headphones_connected",
+            "event_headphones_disconnected"
+        ), "Headphones"
+    ),
+    CapsuleRow(
+        listOf(
+            "event_bluetooth_connected",
+            "event_bluetooth_disconnected"
+        ), "Bluetooth"
+    ),
+    CapsuleRow(
+        listOf("event_airplane_on", "event_airplane_off"), "Airplane mode"
+    ),
+    CapsuleRow(
+        listOf("event_hotspot_enabled", "event_hotspot_disabled"), "Hotspot"
+    ),
+    CapsuleRow(
+        listOf("event_vpn_enabled", "event_vpn_disabled"), "VPN"
+    ),
+    CapsuleRow(
+        listOf("event_dnd_enabled", "event_dnd_disabled"),
+        "Do not disturb"
+    ),
+    CapsuleRow(
+        listOf(
+            "event_adaptive_brightness_enabled",
+            "event_adaptive_brightness_disabled"
+        ), "Brightness"
+    ),
+    CapsuleRow(
+        listOf(
+            "event_dark_theme_enabled",
+            "event_dark_theme_disabled"
+        ), "Dark theme"
+    ),
+    CapsuleRow(
+        listOf(
+            "event_auto_rotate_enabled",
+            "event_auto_rotate_disabled"
+        ), "Auto-rotate"
+    ),
+    CapsuleRow(listOf("event_sound_profile"), "Sound profile"),
+    CapsuleRow(
+        listOf("event_usb_mounted", "event_usb_unmounted"), "USB"
+    )
 )
 
 object Tokens {
@@ -160,23 +218,86 @@ object Tokens {
     val NavButton = Color(0xFF131824)
     val WorkoutLime = Color(0xFFCBFF00)
     val RecordingRed = Color(0xFFFF2D40)
-    val FlashRed = Color(0xFFE5392B)
+    val FlashRed = Color(0xFF8F2C35) // scalloped power (study)
     val FlashSlate = Color(0xFF3E4A5E)
-    val ProgressCyan = Color(0xFF22D3EE)
-    const val CARD_RADIUS_DP = 38 // measured reference frame ≈37-42dp
+    val ProgressCyan = Color(0xFF37A8FE) // progress ring/bar (study)
+    val ProgressCheck = Color(0xFF00C677) // complete check (study)
+    const val CARD_RADIUS_DP = 38 // REA 42; Expressive 2026-12-14 frame ≈37-42dp
     const val STACK_GAP_DP = 14 // 2026-12-14 frames: 18-24px ≈10-14dp
 }
 
 /** Rendered card height; notification height depends on actions/reply. */
 fun cardHeightDp(card: CardData, condensed: Boolean): Int {
+    if (card.type == CardType.SCREEN_RECORDING) {
+        // v4.2.8 direct Pause/Resume + End (no Open controls):
+        // fixed heights, no route-dependent button sets.
+        return if (condensed) 112 else 164
+    }
+    if (card.type == CardType.NAVIGATION) {
+        if (condensed) return 112
+        // 219dp reference card; without a real Exit action the
+        // action row is absent, never a dead hole (145dp).
+        val hasExit = card.isPreview || card.extra["hasExit"] == "true" ||
+            card.actions.any {
+                ActionMatch.classify(it.label, it.semanticAction) ==
+                    ActionMatch.Kind.EXIT
+            }
+        return if (hasExit) 219 else 145
+    }
+    if (card.type == CardType.GRAVL &&
+        card.extra["kind"] == RestTimerLogic.KIND
+    ) {
+        // Gravl rest timer: fixed pure-black card, no reply plan.
+        return if (condensed) RestTimerLogic.CONDENSED_HEIGHT_DP
+        else RestTimerLogic.CARD_HEIGHT_DP
+    }
     if (card.type == CardType.GRAVL) {
-        if (condensed) return 100
-        val hasReply = card.actions.any { it.remoteInputKey != null }
-        return when {
-            hasReply -> 188
-            card.actions.isNotEmpty() -> 160
-            else -> 128
-        }
+        // One layout plan for height + render (FIX426-A §4.1):
+        // the reply bar can never be the element that clips.
+        return replyPlanFor(card, condensed).heightDp
     }
     return if (condensed) card.type.condensedDp else card.type.heightDp
+}
+
+/** Shared reply/action selection: height and render consume the
+ *  same result (FIX426-A §4.1/§4.3). */
+fun replySelectionFor(card: CardData): ReplyLayoutLogic.Selection =
+    ReplyLayoutLogic.select(
+        card.actions.mapIndexed { i, a ->
+            ReplyLayoutLogic.ActionInput(
+                index = i,
+                kind = ActionMatch.classify(
+                    a.label, a.semanticAction, a.iconName
+                ),
+                hasRemoteInput = a.remoteInputKey != null,
+                hasPendingIntent = a.pendingIntent != null ||
+                    card.isPreview,
+                labelBlank = a.label.isBlank(),
+                allowFreeForm = a.remoteInputAllowFreeForm,
+                choiceCount = a.remoteInputChoices.size,
+                label = a.label,
+                semanticAction = a.semanticAction,
+                iconName = a.iconName,
+                remoteInputKey = a.remoteInputKey,
+                fromWearable = a.fromWearable
+            )
+        },
+        isCall = card.extra["call"] == "true"
+    )
+
+fun replyPlanFor(card: CardData, condensed: Boolean): ReplyLayoutLogic.Plan {
+    val selection = replySelectionFor(card)
+    val grouped = card.extra["msgLines"]?.takeIf { it.isNotBlank() }
+        ?.split("\n") ?: emptyList()
+    return ReplyLayoutLogic.plan(
+        condensed = condensed,
+        isCall = card.extra["call"] == "true",
+        callState = card.extra["callState"] ?: "",
+        bubbleVisualLines = ReplyLayoutLogic.bubbleVisualLines(
+            grouped, card.body.ifBlank { card.subtitle }
+        ),
+        secondaryActionCount = selection.secondaryIndices.size,
+        hasReply = selection.replyIndex != null,
+        hasChoices = selection.choiceMode
+    )
 }

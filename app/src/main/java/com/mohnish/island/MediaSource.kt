@@ -24,10 +24,15 @@ object MediaSource {
     private var lastSecurityLogMs = 0L
 
     @Volatile var currentPackage: String = ""; private set
+    private var appContext: Context? = null
+    // v4.2.3 optimistic seek hold (FIX423-SEEK §3.2).
+    private var pendingSeek: SeekScrubLogic.State = SeekScrubLogic.Idle
+    private var pendingTrackKey: String = ""
     private var artCacheKey: String = ""
     private var artCache: Bitmap? = null
 
     fun start(context: Context) {
+        appContext = context.applicationContext
         if (started) return
         val app = context.applicationContext
         val tick = object : Runnable {
@@ -78,6 +83,7 @@ object MediaSource {
                 DiagLog.log(DiagLog.SOURCE, "media session none -> removeCard")
             }
             controller = null
+            LiveHide.clear("media", "sessionGone")
             IslandState.removeType(CardType.MEDIA)
             return
         }
@@ -96,11 +102,16 @@ object MediaSource {
             callback?.let { try { controller?.unregisterCallback(it) } catch (e: Exception) {} }
             controller = chosen
             val cb = object : MediaController.Callback() {
-                override fun onMetadataChanged(metadata: MediaMetadata?) = publish(context)
-                override fun onPlaybackStateChanged(state: PlaybackState?) = publish(context)
-                override fun onSessionDestroyed() {
+                override fun onMetadataChanged(metadata: MediaMetadata?) =
+                    safeCallback("mediaMetadata") { publish(context) }
+                override fun onPlaybackStateChanged(state: PlaybackState?) =
+                    safeCallback("mediaPlayback") { publish(context) }
+                override fun onSessionDestroyed() =
+                    safeCallback("mediaDestroyed") { onSessionDestroyedInner() }
+                private fun onSessionDestroyedInner() {
                     controller = null
                     inactiveSince = 0
+                    LiveHide.clear("media", "sessionDestroyed")
                     if (!IslandState.hasPreview(CardType.MEDIA)) {
                         IslandState.removeType(CardType.MEDIA)
                     }
@@ -131,6 +142,57 @@ object MediaSource {
             position += (elapsed * state.playbackSpeed).toLong()
         }
         if (duration > 0) position = position.coerceIn(0, duration)
+        // Optimistic hold: never regress to the stale pre-seek
+        // session position while the player confirms (or times out).
+        val trackKey = "$title|$artist"
+        val pending = pendingSeek
+        if (pending is SeekScrubLogic.PendingSeek) {
+            if (pendingTrackKey.isNotEmpty() && pendingTrackKey != trackKey) {
+                pendingSeek = SeekScrubLogic.onTrackChanged(pending)
+                DiagLog.log(DiagLog.SOURCE, "seek pending cleared track-change")
+            } else {
+                val now = SystemClock.elapsedRealtime()
+                position = SeekScrubLogic.displayedPositionMs(
+                    pending, position, duration, now, playing
+                )
+                // Confirm/timeout is judged on the raw session
+                // position, not the optimistic displayed one:
+                val rawSession = state?.position?.let { raw ->
+                    var r = raw
+                    if (playing && state != null) {
+                        r += ((SystemClock.elapsedRealtime() -
+                            state.lastPositionUpdateTime) *
+                            state.playbackSpeed).toLong()
+                    }
+                    if (duration > 0) r.coerceIn(0, duration) else r
+                } ?: position
+                val transitioned = SeekScrubLogic.onSessionPosition(
+                    pending, rawSession, now
+                )
+                if (transitioned is SeekScrubLogic.Idle) {
+                    val confirmed = kotlin.math.abs(
+                        rawSession - pending.targetMs
+                    ) <= SeekScrubLogic.CONFIRM_TOLERANCE_MS
+                    DiagLog.log(
+                        DiagLog.SOURCE,
+                        "seek ${if (confirmed) "confirm" else "timeout"} " +
+                            "target=${pending.targetMs} after=${now - pending.sinceMs}ms"
+                    )
+                }
+                pendingSeek = transitioned
+            }
+        }
+
+        // Live-hide gate before the inactive timeout: seek/buffer/
+        // art never resurrect; track change / pause->play does.
+        LiveHide.init(context)
+        val mediaSession = LiveHideLogic.sessionHash(
+            "media:${c.packageName}|$title|$artist|$duration"
+        )
+        if (!LiveHide.mediaGate(mediaSession, playing)) {
+            IslandState.removeType(CardType.MEDIA)
+            return
+        }
 
         // Inactive pill timeout (collapse delay)
         if (!playing) {
@@ -165,7 +227,9 @@ object MediaSource {
                 durationMs = duration,
                 progress = if (duration > 0) position.toFloat() / duration else -1f,
                 extra = mapOf(
-                    "spoken" to isSpokenAudio(c).toString()
+                    "spoken" to isSpokenAudio(c).toString(),
+                    "liveSession" to mediaSession,
+                    "liveState" to if (playing) "playing" else "paused"
                 )
             )
         )
@@ -240,7 +304,27 @@ object MediaSource {
     fun seekFraction(fraction: Float) {
         val c = controller ?: return
         val duration = c.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
-        if (duration > 0) c.transportControls.seekTo((fraction.coerceIn(0f, 1f) * duration).toLong())
+        if (duration <= 0) return
+        val target = (fraction.coerceIn(0f, 1f) * duration).toLong()
+            .coerceIn(0L, duration)
+        val meta = c.metadata
+        val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: ""
+        val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE) ?: ""
+        pendingTrackKey = "$title|$artist"
+        pendingSeek = SeekScrubLogic.PendingSeek(
+            target, SystemClock.elapsedRealtime()
+        )
+        DiagLog.log(
+            DiagLog.SOURCE,
+            "seek target=$target duration=$duration frac=${fraction.coerceIn(0f, 1f)}"
+        )
+        c.transportControls.seekTo(target)
+        // Publish the optimistic position immediately so the thumb
+        // stays where it was dropped (no snap-back frame).
+        appContext?.let { publish(it) }
     }
 
     fun seekBy(deltaMs: Long) {

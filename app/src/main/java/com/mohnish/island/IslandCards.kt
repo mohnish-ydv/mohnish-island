@@ -11,7 +11,13 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -19,7 +25,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,15 +43,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,17 +83,38 @@ import kotlinx.coroutines.delay
 
 @Composable
 private fun Modifier.noRippleClick(
-    id: String = "card_tap", onClick: () -> Unit
+    id: String = "card_tap",
+    interactionSource: MutableInteractionSource? = null,
+    onClick: () -> Unit
 ): Modifier {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val ownSource = remember { MutableInteractionSource() }
     return this.clickable(
-        interactionSource = remember { MutableInteractionSource() },
+        interactionSource = interactionSource ?: ownSource,
         indication = null
     ) {
         Actions.haptic(context)
         DiagLog.log(DiagLog.STATE, "button tap id=$id")
         onClick()
     }
+}
+
+/** Press feedback for message/call buttons: quick scale dip while
+ *  held (graphicsLayer only, layout never moves). */
+@Composable
+private fun Modifier.pressScale(
+    interaction: MutableInteractionSource,
+    pressedScale: Float = 0.96f
+): Modifier {
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = tween(
+            if (pressed) 90 else 160, easing = FastOutSlowIn
+        ),
+        label = "pressScale"
+    )
+    return this.graphicsLayer { scaleX = scale; scaleY = scale }
 }
 
 private fun cardText(
@@ -98,12 +132,13 @@ fun CardShell(
     card: CardData,
     condensed: Boolean,
     modifier: Modifier = Modifier,
+    bg: Color = Tokens.CardBg,
     content: @Composable () -> Unit
 ) {
     Box(
         modifier.fillMaxWidth().height(cardHeightDp(card, condensed).dp)
             .clip(RoundedCornerShape(Tokens.CARD_RADIUS_DP.dp))
-            .background(Tokens.CardBg)
+            .background(bg)
     ) { content() }
 }
 
@@ -114,13 +149,18 @@ fun IslandCard(card: CardData, condensed: Boolean, isTop: Boolean) {
         CardType.CHARGING -> ChargingCard(card, condensed)
         CardType.FLASHLIGHT -> FlashlightCard(card)
         CardType.CLOCK -> ClockCard(card, condensed)
+        CardType.SCREEN_RECORDING -> ScreenRecordingCard(card, condensed)
         CardType.VOICE -> VoiceCard(card, condensed)
         CardType.NAVIGATION -> NavigationCard(card, condensed)
         CardType.PROGRESS -> ProgressCard(card, condensed)
         CardType.SPORTS -> SportsCard(card, condensed)
         CardType.VOLUME -> VolumeCard(card)
         CardType.BRIGHTNESS -> BrightnessCard(card)
-        CardType.GRAVL -> NotificationCard(card, condensed)
+        CardType.GRAVL -> if (RestTimerLogic.isRestCard(card)) {
+            RestTimerCard(card, condensed)
+        } else {
+            NotificationCard(card, condensed)
+        }
         CardType.WIDGET -> WidgetCard(card)
     }
 }
@@ -128,7 +168,7 @@ fun IslandCard(card: CardData, condensed: Boolean, isTop: Boolean) {
 // ---------------- Media ----------------
 /**
  * Media card rebuilt v4.2.2 to FIX422-MEDIA-CARDS measured values:
- * 216dp full / 152 condensed, background = smooth 3-band artwork
+ * 232dp full (taller than nav 219) / 152 condensed, background = smooth 3-band artwork
  * gradient (never the bitmap — placeholder disc became a giant
  * pixelated target), 66dp r16 art, title 16 / artist 13.5, seek
  * amp 2.6 wavelength 42, prev/next 42, play 54 white 92%, EQ-bars
@@ -138,21 +178,56 @@ fun IslandCard(card: CardData, condensed: Boolean, isTop: Boolean) {
 @Composable
 fun MediaCard(card: CardData, condensed: Boolean) {
     val context = LocalContext.current
-    var ripple by remember { mutableFloatStateOf(0f) }
     var rippleKey by remember { mutableLongStateOf(0L) }
-    val rippleAnim by animateFloatAsState(
-        targetValue = ripple,
-        animationSpec = tween(520, easing = FastOutSlowIn),
-        label = "ripple"
-    )
+    // One-way ripple: expand + fade out, then snap back to 0
+    // invisibly. (The old animateFloatAsState 1->0 leg played the
+    // ring shrinking in reverse.)
+    val rippleAnim = remember { Animatable(0f) }
     LaunchedEffect(rippleKey) {
         if (rippleKey > 0) {
-            ripple = 1f
-            delay(540)
-            ripple = 0f
+            rippleAnim.snapTo(0f)
+            rippleAnim.animateTo(
+                1f, tween(520, easing = FastOutSlowIn)
+            )
+            rippleAnim.snapTo(0f)
         }
     }
-    val bandColours = remember(card.artBitmap, card.isPlaying) {
+    // v4.2.3 seek (FIX423-SEEK): scrub fraction hoisted so time
+    // labels follow the finger; displayed fraction interpolates
+    // between 1s session polls instead of stepping.
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
+    val displayFraction = remember {
+        Animatable(if (card.progress >= 0f) card.progress else 0f)
+    }
+    LaunchedEffect(
+        card.positionMs, card.isPlaying, scrubFraction,
+        card.durationMs, card.title
+    ) {
+        val scrub = scrubFraction
+        val base = if (card.progress >= 0f) card.progress else 0f
+        when {
+            scrub != null -> displayFraction.snapTo(scrub)
+            card.isPlaying -> {
+                // Correct drift each poll, then predict one poll
+                // ahead for continuous motion.
+                if (kotlin.math.abs(displayFraction.value - base) > 0.02f) {
+                    displayFraction.snapTo(base)
+                }
+                displayFraction.animateTo(
+                    SeekScrubLogic.predictionFraction(
+                        base, card.durationMs, playing = true,
+                        scrubbingOrPending = false
+                    ),
+                    tween(1000, easing = androidx.compose.animation.core.LinearEasing)
+                )
+            }
+            else -> displayFraction.snapTo(base)
+        }
+    }
+    val shownPositionMs = scrubFraction?.let {
+        (it * card.durationMs).toLong().coerceIn(0L, card.durationMs)
+    } ?: card.positionMs
+    val rawBandColours = remember(card.artBitmap, card.isPlaying) {
         val art = card.artBitmap
         if (art == null) {
             MediaArtLogic.slateGradient.map { Color(it) }
@@ -168,11 +243,31 @@ fun MediaCard(card: CardData, condensed: Boolean) {
             }
         }
     }
+    // Tint gradient crossfades 400ms on track change (§7 P2).
+    val band0 by animateColorAsState(
+        rawBandColours.getOrElse(0) { Tokens.MediaLayer1 },
+        tween(400, easing = FastOutSlowIn), label = "band0"
+    )
+    val band1 by animateColorAsState(
+        rawBandColours.getOrElse(1) { Tokens.MediaLayer2 },
+        tween(400, easing = FastOutSlowIn), label = "band1"
+    )
+    val band2 by animateColorAsState(
+        rawBandColours.getOrElse(2) { Tokens.MediaLayer2 },
+        tween(400, easing = FastOutSlowIn), label = "band2"
+    )
+    val bandColours = listOf(band0, band1, band2)
+    // Paused desaturation tweens 300ms with the wave flatten (§7).
+    val saturation by animateFloatAsState(
+        targetValue = if (card.isPlaying) 1f else 0.38f,
+        animationSpec = tween(300, easing = FastOutSlowIn),
+        label = "artSaturation"
+    )
     CardShell(card, condensed) {
         Box(
             Modifier.fillMaxSize().background(Brush.verticalGradient(bandColours))
         )
-        // reference measurement white overlay 12% -> 4.5% -> 2.5%
+        // REA white overlay 12% -> 4.5% -> 2.5%
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
@@ -184,12 +279,12 @@ fun MediaCard(card: CardData, condensed: Boolean) {
                 )
             )
         )
-        if (rippleAnim > 0f) {
+        if (rippleAnim.value > 0f) {
             Canvas(Modifier.fillMaxSize()) {
                 val centre = Offset(size.width / 2, size.height - 42.dp.toPx())
                 drawCircle(
-                    Color.White.copy(alpha = 0.22f * (1f - rippleAnim)),
-                    radius = size.width * 1.0f * rippleAnim,
+                    Color.White.copy(alpha = 0.22f * (1f - rippleAnim.value)),
+                    radius = size.width * 1.0f * rippleAnim.value,
                     center = centre,
                     style = androidx.compose.ui.graphics.drawscope.Stroke(
                         width = 2.5.dp.toPx()
@@ -199,9 +294,9 @@ fun MediaCard(card: CardData, condensed: Boolean) {
         }
         Column(
             Modifier.fillMaxSize().padding(
-                start = if (condensed) 18.dp else 22.dp,
-                end = if (condensed) 18.dp else 22.dp,
-                top = if (condensed) 14.dp else 20.dp,
+                start = if (condensed) 18.dp else 20.dp,
+                end = if (condensed) 18.dp else 20.dp,
+                top = if (condensed) 14.dp else 16.dp,
                 bottom = if (condensed) 12.dp else 16.dp
             )
         ) {
@@ -211,19 +306,32 @@ fun MediaCard(card: CardData, condensed: Boolean) {
                     MediaSource.openApp(context)
                 }
             ) {
+                // Artwork crossfade 240ms on track change (§7).
+                val artAlpha = remember { Animatable(1f) }
+                var previousTitle by remember { mutableStateOf(card.title) }
+                LaunchedEffect(card.title) {
+                    if (previousTitle != card.title) {
+                        previousTitle = card.title
+                        artAlpha.snapTo(0.25f)
+                        artAlpha.animateTo(
+                            1f, tween(240, easing = FastOutSlowIn)
+                        )
+                    }
+                }
                 if (card.artBitmap != null) {
                     Image(
                         bitmap = card.artBitmap.asImageBitmap(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        colorFilter = if (card.isPlaying) null else
+                        colorFilter =
                             androidx.compose.ui.graphics.ColorFilter.colorMatrix(
                                 androidx.compose.ui.graphics.ColorMatrix().apply {
-                                    setToSaturation(0.38f)
+                                    setToSaturation(saturation)
                                 }
                             ),
                         modifier = Modifier
                             .size(if (condensed) 48.dp else 66.dp)
+                            .graphicsLayer { alpha = artAlpha.value }
                             .clip(RoundedCornerShape(if (condensed) 13.dp else 16.dp))
                     )
                 } else {
@@ -235,7 +343,12 @@ fun MediaCard(card: CardData, condensed: Boolean) {
                     ) { GlyphIcon(Glyph.MUSIC, Color.White, 28.dp) }
                 }
                 Spacer(Modifier.width(15.dp))
-                Column(Modifier.weight(1f)) {
+                Column(
+                    Modifier.weight(1f).graphicsLayer {
+                        alpha = artAlpha.value
+                        translationY = (1f - artAlpha.value) * 8f
+                    }
+                ) {
                     Text(
                         card.title,
                         style = cardText(
@@ -254,12 +367,27 @@ fun MediaCard(card: CardData, condensed: Boolean) {
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(if (condensed) 2.dp else 6.dp))
+            // Measured v4.2.3 (FIX423-SEEK §1): amp 4.0, wavelength
+            // 38, played #D9EAF7, unplayed 1.8dp/22%, thumb 9.5dp
+            // pure white with 9dp gap, 28dp box, wave alive while
+            // scrubbing, single seek on release.
             WavySlider(
-                fraction = if (card.progress >= 0f) card.progress else 0f,
+                fraction = displayFraction.value,
                 active = card.isPlaying,
-                amplitudeDp = 2.6f,
-                wavelengthDp = 42f,
+                color = Color(0xFFD9EAF7),
+                trackColor = Color.White.copy(alpha = 0.22f),
+                amplitudeDp = 4.0f,
+                wavelengthDp = 38f,
+                touchHeightDp = 28f,
+                trackStrokeDp = 1.8f,
+                thumbColor = Color.White,
+                thumbRadiusDp = 4.75f,
+                thumbGapDp = 9f,
+                insetThumb = true,
+                seekOnRelease = true,
+                sliderId = card.id,
+                onScrubChange = { scrubFraction = it },
                 onSeek = { MediaSource.seekFraction(it) }
             )
             if (!condensed) {
@@ -268,7 +396,7 @@ fun MediaCard(card: CardData, condensed: Boolean) {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        formatMs(card.positionMs),
+                        formatMs(shownPositionMs),
                         style = cardText(
                             12f, FontWeight.Medium,
                             Color.White.copy(alpha = 0.86f), tabular = true
@@ -276,7 +404,7 @@ fun MediaCard(card: CardData, condensed: Boolean) {
                     )
                     Text(
                         "-" + formatMs(
-                            (card.durationMs - card.positionMs).coerceAtLeast(0)
+                            (card.durationMs - shownPositionMs).coerceAtLeast(0)
                         ),
                         style = cardText(
                             12f, FontWeight.Medium,
@@ -365,13 +493,17 @@ fun ChargingCard(card: CardData, condensed: Boolean) {
                 }
                 Text(
                     "$animatedPercent%",
-                    style = cardText(15f, FontWeight.Bold, tabular = true),
+                    style = cardText(15f, FontWeight.Bold, tabular = true)
+                        .copy(
+                            fontStyle =
+                                androidx.compose.ui.text.font.FontStyle.Italic
+                        ),
                     maxLines = 1, softWrap = false
                 )
             }
         } else {
             Row(
-                Modifier.fillMaxSize().padding(start = 22.dp, end = 20.dp, top = 18.dp, bottom = 20.dp),
+                Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1.15f)) {
@@ -380,10 +512,18 @@ fun ChargingCard(card: CardData, condensed: Boolean) {
                         Text(
                             "$animatedPercent",
                             style = cardText(38f, FontWeight.Bold, tabular = true)
-                                .copy(lineHeight = 40.sp)
+                                .copy(
+                                    lineHeight = 40.sp,
+                                    fontStyle = androidx.compose.ui.text
+                                        .font.FontStyle.Italic
+                                )
                         )
                         Text(
-                            "%", style = cardText(24f, FontWeight.Bold),
+                            "%",
+                            style = cardText(24f, FontWeight.Bold).copy(
+                                fontStyle = androidx.compose.ui.text
+                                    .font.FontStyle.Italic
+                            ),
                             modifier = Modifier.padding(bottom = 4.dp)
                         )
                     }
@@ -391,11 +531,20 @@ fun ChargingCard(card: CardData, condensed: Boolean) {
                         card.percent >= 100 -> "Fully charged"
                         else -> card.extra["remain"]?.ifBlank { null } ?: "Charging"
                     }
-                    Text(
-                        remain,
-                        style = cardText(13.5f, FontWeight.Medium, Color.White.copy(alpha = 0.88f)),
-                        maxLines = 1, softWrap = false
-                    )
+                    // Token Row: layout spacing cannot collapse like
+                    // the font space glyph ("18 muntil full" fix).
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        ChargingRemainLogic.tokens(remain).forEach { token ->
+                            Text(
+                                token,
+                                style = cardText(
+                                    13.5f, FontWeight.Medium,
+                                    Color.White.copy(alpha = 0.88f)
+                                ),
+                                maxLines = 1, softWrap = false
+                            )
+                        }
+                    }
                 }
                 Box(
                     Modifier.width(1.dp).height(84.dp)
@@ -432,7 +581,7 @@ fun ChargingCard(card: CardData, condensed: Boolean) {
 
 @Composable
 private fun StatRow(glyph: Glyph, value: String, placeholder: String = "--") {
-    // Always three rows (reference shows "-- W" when watts unknown).
+    // Always three rows (Expressive shows "-- W" when watts unknown).
     Row(verticalAlignment = Alignment.CenterVertically) {
         GlyphIcon(glyph, Color.White, 18.dp)
         Spacer(Modifier.width(7.dp))
@@ -450,7 +599,8 @@ fun FlashlightCard(card: CardData) {
     val context = LocalContext.current
     val supported = card.extra["strengthSupported"] == "true"
     val sliderLive = card.extra["sliderInteractive"] != "false"
-    CardShell(card, condensed = false) {
+    // Pure black card (study).
+    CardShell(card, condensed = false, bg = Color.Black) {
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -492,14 +642,16 @@ fun FlashlightCard(card: CardData) {
                         )
                     }
                 }
-                // Smooth circle power (reference frame), 46dp.
-                CircleButton(
-                    Glyph.POWER, size = 46.dp, id = "torch_power",
+                // Scalloped power, #8F2C35 when on (study), 50dp.
+                ScallopedButton(
+                    Glyph.POWER, size = 50.dp, id = "torch_power",
                     bg = if (card.isOn) Tokens.FlashRed else Tokens.FlashSlate,
                     glyphSize = 22.dp
                 ) { FlashlightSource.toggle(context) }
             }
-            Spacer(Modifier.height(18.dp))
+            // v4.2.3 (FIX423-TORCH §2.1): 56dp touch zone, spacer
+            // 18->2 keeps the visual track centre at 92dp exactly.
+            Spacer(Modifier.height(2.dp))
             // Slider ends before the power button (reference).
             Box(Modifier.padding(end = 64.dp)) {
             if (sliderLive) {
@@ -508,11 +660,28 @@ fun FlashlightCard(card: CardData) {
                 WavySlider(
                     fraction = card.progress.coerceIn(0f, 1f),
                     active = card.isOn,
-                    color = if (card.isOn) Color(0xFFD6E9FF)
-                        else Color.White.copy(alpha = 0.60f),
+                    color = run {
+                        val c by animateColorAsState(
+                            if (card.isOn) Color(0xFFD6E9FF)
+                            else Color.White.copy(alpha = 0.60f),
+                            tween(240, easing = FastOutSlowIn),
+                            label = "torchSliderColour"
+                        )
+                        c
+                    },
                     wavePeriodMs = 1500,
                     amplitudeDp = 3.2f,
-                    onSeek = { FlashlightSource.setBrightness(context, it) }
+                    touchHeightDp = 56f,
+                    flattenOnDrag = true,
+                    sliderId = card.id,
+                    onDragStart = { FlashlightSource.onSliderDragStart() },
+                    onSeek = { FlashlightSource.setBrightness(context, it) },
+                    onSeekFinished = {
+                        FlashlightSource.onSliderDragEnd(context, it)
+                    },
+                    onGestureAbort = {
+                        FlashlightSource.onSliderDragAbort(it)
+                    }
                 )
             } else {
                 // Honest NONE (ladder proven dead): straight, dimmed,
@@ -524,6 +693,8 @@ fun FlashlightCard(card: CardData) {
                     trackColor = Color.White.copy(alpha = 0.35f),
                     wavePeriodMs = 1500,
                     amplitudeDp = 3.2f,
+                    touchHeightDp = 56f,
+                    sliderId = card.id,
                     onSeek = null
                 )
             }
@@ -533,22 +704,97 @@ fun FlashlightCard(card: CardData) {
 }
 
 // ---------------- Clock ----------------
+/**
+ * Pure-black clock card (study): grey label, scalloped trio
+ * (pause/resume, lap/reset, close) + a plain circle "+1m".
+ * Preview is a 00:04:59 timer; its buttons drive local state.
+ */
 @Composable
 fun ClockCard(card: CardData, condensed: Boolean) {
     val context = LocalContext.current
     var tick by remember { mutableLongStateOf(0L) }
     LaunchedEffect(card.id) {
-        while (true) { delay(500); tick++ }
+        while (true) {
+            delay(TickAlign.nextDelayMs(System.currentTimeMillis())); tick++
+        }
     }
-    // Preview local fake state: buttons must do something visible.
+    // Preview local state: pause freezes, reset restarts the
+    // 00:04:59 timer, +1m adds a minute — all visible.
     var previewPaused by remember(card.id) { mutableStateOf(false) }
-    var previewResetAt by remember(card.id) { mutableLongStateOf(0L) }
-    val displayTime = remember(card, tick, previewPaused, previewResetAt) {
-        if (card.isPreview && previewResetAt > 0L) {
-            val sec = if (previewPaused) 0L
-                else (System.currentTimeMillis() - previewResetAt) / 1000
-            ClockFormat.hms(sec)
-        } else liveClockText(card)
+    var previewFrozenMs by remember(card.id) { mutableLongStateOf(0L) }
+    var previewExtraMs by remember(card.id) { mutableLongStateOf(0L) }
+    var previewDeadlineMs by remember(card.id) { mutableLongStateOf(0L) }
+    // Optimistic pause/resume/reset/+1 (FIX424-CLOCK §5.5):
+    // digits react on tap, revert if Clock never confirms.
+    var optPaused by remember(card.id) { mutableStateOf<Boolean?>(null) }
+    var optBaseMs by remember(card.id) { mutableLongStateOf(0L) }
+    var optSinceElapsed by remember(card.id) { mutableLongStateOf(0L) }
+    var lastButtonTapAt by remember(card.id) { mutableLongStateOf(0L) }
+    val actualPaused = card.extra["paused"] == "true"
+    LaunchedEffect(actualPaused, card.extra["anchorElapsedMs"]) {
+        if (optPaused != null && optPaused == actualPaused) {
+            optPaused = null
+        }
+    }
+    fun optimisticWatchdog(expectPaused: Boolean?, label: String) {
+        Handler(Looper.getMainLooper()).postDelayed({
+            val now = IslandState.state.value.cards
+                .firstOrNull { it.id == card.id }
+            val confirmed = now == null ||
+                (expectPaused != null &&
+                    (now.extra["paused"] == "true") == expectPaused) ||
+                (expectPaused == null &&
+                    now.extra["anchorElapsedMs"] !=
+                    card.extra["anchorElapsedMs"])
+            DiagLog.log(
+                DiagLog.STATE,
+                "clockButton label=$label confirmed=$confirmed"
+            )
+            if (!confirmed) {
+                optPaused = null
+                Toast.makeText(
+                    context, "Couldn't control Clock — opening it",
+                    Toast.LENGTH_SHORT
+                ).show()
+                fireContentIntent(context, card, "clock_confirm_fallback")
+            }
+        }, 1500)
+    }
+    fun previewRemainingMs(): Long {
+        if (previewPaused) return previewFrozenMs.coerceAtLeast(0L)
+        val anchor = card.extra["anchorElapsedMs"]?.toLongOrNull()
+            ?: android.os.SystemClock.elapsedRealtime()
+        val deadline = (if (previewDeadlineMs > 0L) {
+            previewDeadlineMs
+        } else anchor) + previewExtraMs
+        return (deadline - android.os.SystemClock.elapsedRealtime())
+            .coerceAtLeast(0L)
+    }
+    val displayTime = remember(
+        card, tick, previewPaused, previewFrozenMs, previewExtraMs,
+        previewDeadlineMs, optPaused, optBaseMs, optSinceElapsed
+    ) {
+        when {
+            // Preview timer reads 00:04:59 (HH:MM:SS).
+            card.isPreview -> ClockFormat.hms(
+                previewRemainingMs() / 1000
+            )
+            optPaused != null -> {
+                val isTimerCard = card.extra["kind"] == "timer"
+                val ms = if (optPaused == true) optBaseMs else {
+                    val delta = android.os.SystemClock.elapsedRealtime() -
+                        optSinceElapsed
+                    if (isTimerCard) optBaseMs - delta
+                    else optBaseMs + delta
+                }
+                ElapsedAnchorLogic.formatClockCard(
+                    ms.coerceAtLeast(0), isTimerCard
+                )
+            }
+            else -> ElapsedAnchorLogic.formatClockCard(
+                liveAnchorMs(card), card.extra["kind"] == "timer"
+            )
+        }
     }
     val isTimer = card.extra["kind"] == "timer"
     val kinds = card.actions.map {
@@ -556,7 +802,8 @@ fun ClockCard(card: CardData, condensed: Boolean) {
     }
     fun actionOf(vararg kindsWanted: ActionMatch.Kind): CardAction? =
         kinds.firstOrNull { it.second in kindsWanted }?.first
-    val pause = actionOf(ActionMatch.Kind.PAUSE, ActionMatch.Kind.RESUME)
+    val pauseAction = actionOf(ActionMatch.Kind.PAUSE)
+    val resumeAction = actionOf(ActionMatch.Kind.RESUME)
     val lap = actionOf(ActionMatch.Kind.LAP)
     val reset = actionOf(ActionMatch.Kind.RESET)
     val addMinute = actionOf(ActionMatch.Kind.ADD_MINUTE)
@@ -564,100 +811,199 @@ fun ClockCard(card: CardData, condensed: Boolean) {
         ActionMatch.Kind.STOP, ActionMatch.Kind.DISMISS, ActionMatch.Kind.DELETE
     )
     val paused = if (card.isPreview) previewPaused
-        else card.extra["paused"] == "true" ||
-            ClockTimeLogic.isPaused(kinds.map { it.second })
-    CardShell(card, condensed) {
-        Box(Modifier.fillMaxSize().background(Color.Black))
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically
+        else optPaused ?: (card.extra["paused"] == "true" ||
+            ClockTimeLogic.isPaused(kinds.map { it.second }))
+    CardShell(card, condensed, bg = Color.Black) {
+        Column(
+            Modifier.fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
-            // Body tap opens Clock (reference behaviour).
-            Column(
-                Modifier.weight(1f).noRippleClick("clock_open") {
-                    if (!card.isPreview) {
-                        fireContentIntent(context, card, "clock_open")
-                        IslandState.setExpanded(false)
-                    }
-                }
-            ) {
-                RollingTimeText(
-                    text = if (isTimer) displayTime
-                    else ClockFormat.normaliseHms(displayTime),
-                    fontSize = 40f
-                )
-                Text(
-                    card.labelText.ifBlank { card.subtitle },
-                    style = cardText(
-                        13f, FontWeight.SemiBold,
-                        if (isTimer) Color(0xFF64B5F6)
-                        else Color.White.copy(alpha = 0.65f)
-                    ),
-                    maxLines = 1, softWrap = false
-                )
-            }
-            if (isTimer) {
-                GlyphIcon(Glyph.CLOCK, Color(0xFF64B5F6), 26.dp)
-                Spacer(Modifier.width(10.dp))
-            }
-            if (pause != null || card.isPreview) {
-                CircleButton(
-                    if (paused) Glyph.PLAY else Glyph.PAUSE,
-                    size = 51.dp, bg = Color(0xFF2C3242), glyphSize = 22.dp,
-                    id = "clock_pause_resume"
-                ) {
-                    if (card.isPreview) {
-                        previewPaused = !previewPaused
-                        if (!previewPaused && previewResetAt == 0L) {
-                            previewResetAt = System.currentTimeMillis() - 33_000
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // Body tap opens Clock (reference behaviour).
+                Column(
+                    Modifier.weight(1f).noRippleClick("clock_open") {
+                        if (!card.isPreview) {
+                            fireContentIntent(context, card, "clock_open")
+                            IslandState.setExpanded(false)
                         }
-                    } else if (pause != null) {
-                        fireActionConfirmed(context, card, pause)
                     }
-                }
-                Spacer(Modifier.width(10.dp))
-            }
-            if (addMinute != null) {
-                PillActionButton(
-                    "+1 min", Modifier.width(74.dp), id = "clock_add_minute"
-                ) { fireActionConfirmed(context, card, addMinute) }
-                Spacer(Modifier.width(10.dp))
-            }
-            // Flag ONLY for a real Lap action; Reset gets stop glyph.
-            if (lap != null) {
-                CircleButton(
-                    Glyph.FLAG, size = 51.dp, bg = Color(0xFFD6E2FF),
-                    tint = Color(0xFF0F1A2D), glyphSize = 22.dp,
-                    id = "clock_lap"
-                ) { fireActionConfirmed(context, card, lap) }
-                Spacer(Modifier.width(10.dp))
-            } else if (reset != null || card.isPreview) {
-                CircleButton(
-                    Glyph.STOP, size = 51.dp, bg = Color(0xFFD6E2FF),
-                    tint = Color(0xFF0F1A2D), glyphSize = 22.dp,
-                    id = "clock_reset"
                 ) {
-                    if (card.isPreview) {
-                        previewResetAt = System.currentTimeMillis()
-                        previewPaused = false
-                    } else if (reset != null) {
-                        fireActionConfirmed(context, card, reset)
+                    RollingTimeText(
+                        text = if (isTimer) displayTime
+                        else ClockFormat.normaliseHms(displayTime),
+                        fontSize = 40f
+                    )
+                    Text(
+                        card.labelText.ifBlank { card.subtitle },
+                        style = cardText(
+                            13f, FontWeight.SemiBold,
+                            Color(ClockPillLogic.LABEL_GREY_ARGB)
+                        ),
+                        maxLines = 1, softWrap = false
+                    )
+                }
+                if (isTimer) {
+                    GlyphIcon(
+                        Glyph.HOURGLASS,
+                        Color(ClockPillLogic.LABEL_GREY_ARGB), 26.dp
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            // Scalloped trio + circle +1m, right-aligned.
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (addMinute != null || card.isPreview) {
+                    Box(
+                        Modifier.size(46.dp).clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(
+                                1.dp, Color.White.copy(alpha = 0.25f),
+                                CircleShape
+                            )
+                            .noRippleClick("clock_add_minute") {
+                                if (card.isPreview) {
+                                    if (previewPaused) {
+                                        previewFrozenMs += 60_000L
+                                    } else {
+                                        previewExtraMs += 60_000L
+                                    }
+                                } else if (addMinute != null) {
+                                    val nowMs = System.currentTimeMillis()
+                                    if (nowMs - lastButtonTapAt >= 800) {
+                                        lastButtonTapAt = nowMs
+                                        optBaseMs = liveAnchorMs(card) +
+                                            60_000L
+                                        optSinceElapsed =
+                                            android.os.SystemClock
+                                                .elapsedRealtime()
+                                        optPaused = paused
+                                        if (fireAction(
+                                                context, addMinute, card.id
+                                            )
+                                        ) {
+                                            optimisticWatchdog(
+                                                null, addMinute.label
+                                            )
+                                        } else optPaused = null
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "+1m",
+                            style = cardText(
+                                13f, FontWeight.Bold, tabular = true
+                            ),
+                            maxLines = 1, softWrap = false
+                        )
                     }
+                    Spacer(Modifier.width(10.dp))
                 }
-                Spacer(Modifier.width(10.dp))
-            }
-            // X only when a real stop/dismiss action exists (or
-            // preview): fires it unconditionally, card leaves only
-            // when Clock confirms by removing/reposting. No pretend X.
-            if (stop != null || card.isPreview) {
-                CircleButton(
-                    Glyph.CLOSE, size = 51.dp, bg = Color(0xFF3A2830),
-                    glyphSize = 21.dp, id = "clock_stop"
+                // Button only if the action matching the current
+                // state is real (no dead/wrong-action button).
+                val clockToggle = if (paused) resumeAction else pauseAction
+                if (card.isPreview || PauseResumeLogic.visible(
+                        paused, pauseAction != null, resumeAction != null
+                    )
                 ) {
-                    if (card.isPreview) {
-                        IslandState.removeCard(card.id)
-                    } else if (stop != null) {
-                        fireActionConfirmed(context, card, stop)
+                    ScallopedButton(
+                        if (paused) Glyph.PLAY else Glyph.PAUSE,
+                        size = 46.dp, bg = Color(0xFF2C3242),
+                        glyphSize = 20.dp,
+                        id = "clock_pause_resume"
+                    ) {
+                        if (card.isPreview) {
+                            if (!previewPaused) {
+                                previewFrozenMs = previewRemainingMs()
+                                previewPaused = true
+                            } else {
+                                previewDeadlineMs =
+                                    android.os.SystemClock
+                                        .elapsedRealtime() +
+                                        previewFrozenMs
+                                previewExtraMs = 0L
+                                previewPaused = false
+                            }
+                        } else if (clockToggle != null) {
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastButtonTapAt >= 800) {
+                                lastButtonTapAt = nowMs
+                                val target = !paused
+                                optBaseMs = liveAnchorMs(card)
+                                optSinceElapsed =
+                                    android.os.SystemClock.elapsedRealtime()
+                                optPaused = target
+                                if (fireAction(context, clockToggle, card.id)) {
+                                    optimisticWatchdog(target, clockToggle.label)
+                                } else {
+                                    optPaused = null
+                                    Toast.makeText(
+                                        context,
+                                        "Couldn't control Clock — opening it",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    fireContentIntent(
+                                        context, card, "clock_confirm_fallback"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                }
+                // Flag ONLY for a real Lap action; Reset = stop glyph.
+                if (lap != null) {
+                    ScallopedButton(
+                        Glyph.FLAG, size = 46.dp, bg = Color(0xFFD6E2FF),
+                        tint = Color(0xFF0F1A2D), glyphSize = 20.dp,
+                        id = "clock_lap"
+                    ) { fireAction(context, lap, card.id) }
+                    Spacer(Modifier.width(10.dp))
+                } else if (reset != null || card.isPreview) {
+                    ScallopedButton(
+                        Glyph.STOP, size = 46.dp, bg = Color(0xFFD6E2FF),
+                        tint = Color(0xFF0F1A2D), glyphSize = 20.dp,
+                        id = "clock_reset"
+                    ) {
+                        if (card.isPreview) {
+                            previewDeadlineMs =
+                                android.os.SystemClock.elapsedRealtime() +
+                                    ClockPillLogic.PREVIEW_TIMER_MS
+                            previewExtraMs = 0L
+                            previewPaused = false
+                        } else if (reset != null) {
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastButtonTapAt >= 800) {
+                                lastButtonTapAt = nowMs
+                                optBaseMs = 0L
+                                optSinceElapsed =
+                                    android.os.SystemClock.elapsedRealtime()
+                                optPaused = paused
+                                if (fireAction(context, reset, card.id)) {
+                                    optimisticWatchdog(null, reset.label)
+                                } else optPaused = null
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                }
+                // X only when a real stop/dismiss action exists (or
+                // preview). No pretend X.
+                if (stop != null || card.isPreview) {
+                    ScallopedButton(
+                        Glyph.CLOSE, size = 46.dp, bg = Color(0xFF3A2830),
+                        glyphSize = 19.dp, id = "clock_stop"
+                    ) {
+                        if (card.isPreview) {
+                            IslandState.removeCard(card.id)
+                        } else if (stop != null) {
+                            fireActionConfirmed(context, card, stop)
+                        }
                     }
                 }
             }
@@ -666,14 +1012,31 @@ fun ClockCard(card: CardData, condensed: Boolean) {
 }
 
 /**
- * Per-digit roll-DOWN (reference measurement; SEGMENT direction was wrong):
- * new digit enters from above (-height/3), old exits below
- * (+height/3). Expanded: slide 120/100ms + fade 120/100ms.
- * Compact: slide 120/100ms + fade 80/60ms. No scale/blur.
+ * Per-digit roll-DOWN (study §9): 240ms FastOutSlowIn, exiting
+ * digit slides down h/2.5 fading out by 70%, entering from
+ * -h/2.5 fading in from 20%. Card rows also get the REA pop
+ * 0.978 -> 1.012 -> 1.0 over the same 240ms (not in the pill).
+ * Count-up and count-down roll the same way (brand direction).
  */
 @Composable
 fun RollingTimeText(text: String, fontSize: Float = 38f, compact: Boolean = false) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    val pop = remember { Animatable(1f) }
+    var previousText by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(text) {
+        val prev = previousText
+        previousText = text
+        if (!compact && prev != null && prev != text) {
+            pop.snapTo(0.978f)
+            pop.animateTo(1.012f, tween(140, easing = FastOutSlowIn))
+            pop.animateTo(1f, tween(100, easing = FastOutSlowIn))
+        }
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.graphicsLayer {
+            scaleX = pop.value; scaleY = pop.value
+        }
+    ) {
         text.forEachIndexed { index, ch ->
             if (ch.isDigit()) {
                 RollingDigit(ch, index, fontSize, compact)
@@ -700,22 +1063,19 @@ private fun RollingDigit(ch: Char, position: Int, fontSize: Float, compact: Bool
         if (prev != null && prev != ch) {
             exiting = prev
             progress.snapTo(0f)
-            progress.animateTo(1f, tween(120, easing = FastOutSlowIn))
+            progress.animateTo(
+                1f, tween(AnimTokens.T_DIGIT_MS, easing = FastOutSlowIn)
+            )
             exiting = null
         }
     }
     val p = progress.value
-    val third = fontSize / 3f
+    val third = fontSize / 2.5f
     Box(Modifier.clipToBounds()) {
-        // Exiting digit: slides down to +h/3 over 100ms (reference measurement exit slide;
-        // enter slide stays 120ms), fades out (100/60ms).
+        // Exiting digit: slides down h/2.5, gone by 70% of the roll.
         exiting?.let { old ->
-            val exitSlide = (p * 120f / 100f).coerceIn(0f, 1f)
-            val exitFade = if (compact) {
-                1f - (p * 120f / 60f).coerceIn(0f, 1f)
-            } else {
-                1f - (p * 120f / 100f).coerceIn(0f, 1f)
-            }
+            val exitSlide = p
+            val exitFade = 1f - (p / 0.70f).coerceIn(0f, 1f)
             Text(
                 old.toString(),
                 style = cardText(fontSize, FontWeight.Bold, tabular = true)
@@ -726,10 +1086,8 @@ private fun RollingDigit(ch: Char, position: Int, fontSize: Float, compact: Bool
                     .graphicsLayer { alpha = exitFade }
             )
         }
-        // Entering digit: from -h/3, fades in (120/80ms).
-        val enterFade = if (compact) {
-            (p * 120f / 80f).coerceIn(0f, 1f)
-        } else p
+        // Entering digit: from -h/2.5, fades in from 20%.
+        val enterFade = ((p - 0.20f) / 0.80f).coerceIn(0f, 1f)
         Text(
             ch.toString(),
             style = cardText(fontSize, FontWeight.Bold, tabular = true)
@@ -742,9 +1100,25 @@ private fun RollingDigit(ch: Char, position: Int, fontSize: Float, compact: Bool
     }
 }
 
-/** Live clock text via ClockTimeLogic; never blank (D1/D2). */
-internal fun liveClockText(card: CardData): String =
-    ClockTimeLogic.display(
+/** Anchor-based displayed ms (FIX424-CLOCK §5.2). Falls back to
+ *  the legacy chronometer derivation for cards without an anchor
+ *  (previews). Never blank, never stuck at 00:00 while running. */
+internal fun liveAnchorMs(card: CardData): Long {
+    val anchorElapsed = card.extra["anchorElapsedMs"]?.toLongOrNull()
+    if (anchorElapsed != null) {
+        return ElapsedAnchorLogic.displayedMs(
+            ElapsedAnchorLogic.Anchor(
+                directionUp = card.extra["anchorUp"] != "false",
+                anchorElapsedMs = anchorElapsed,
+                paused = card.extra["paused"] == "true" ||
+                    card.extra["ending"] == "true",
+                frozenMs = card.extra["frozenMs"]?.toLongOrNull() ?: 0L,
+                source = ElapsedAnchorLogic.Source.NONE
+            ),
+            android.os.SystemClock.elapsedRealtime()
+        )
+    }
+    val text = ClockTimeLogic.display(
         isTimer = card.extra["kind"] == "timer",
         showChronometer = card.extra["showChronometer"] == "true",
         countDown = card.extra["countDown"] == "true",
@@ -753,14 +1127,199 @@ internal fun liveClockText(card: CardData): String =
         fallbackText = card.timeText.ifBlank { card.title },
         nowWallMs = System.currentTimeMillis()
     )
+    return ElapsedAnchorLogic.parseTimeMs(text) ?: 0L
+}
+
+/** Pill clock text: MM:SS under 1h, H:MM:SS over. */
+internal fun liveClockText(card: CardData): String =
+    ElapsedAnchorLogic.formatPill(liveAnchorMs(card))
+
+
+// ---------------- Screen recording ----------------
+/**
+ * Screen-recording card v4.2.8: direct Pause/Resume + End from
+ * the island (proven toolbar nodes), beautiful timer. No
+ * Open-controls / reveal-hide (owner removed it).
+ */
+@Composable
+fun ScreenRecordingCard(card: CardData, condensed: Boolean) {
+    val context = LocalContext.current
+    var tick by remember(card.id) { mutableLongStateOf(0L) }
+    LaunchedEffect(card.id) {
+        while (true) {
+            delay(TickAlign.nextDelayMs(System.currentTimeMillis())); tick++
+        }
+    }
+    val paused = card.extra["paused"] == "true"
+    val displayMs = remember(card, tick) {
+        RecStateLogic.monotonic(
+            card.extra["displayHighWaterMs"]?.toLongOrNull() ?: 0L,
+            liveAnchorMs(card)
+        )
+    }
+
+    val pendingVerb = card.extra["pendingVerb"] ?: ""
+    fun onToggle() {
+        if (card.isPreview) return
+        RecordingControlHub.onControlTap(
+            if (paused) "resume" else "pause"
+        )
+    }
+    fun onEnd() {
+        if (card.isPreview) return
+        RecordingControlHub.onControlTap("end")
+    }
+
+    CardShell(card, condensed) {
+        Box(
+            Modifier.fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF1A0B10), Color(0xFF0C1017))
+                    )
+                )
+                .border(
+                    1.dp, Color.White.copy(alpha = 0.08f),
+                    RoundedCornerShape(Tokens.CARD_RADIUS_DP.dp)
+                )
+        )
+        if (condensed) {
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PulsingDot(
+                    Color(0xFFFF3B30), size = 7.dp, periodMs = 1200,
+                    active = !paused
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Screen recording",
+                        style = cardText(12f, FontWeight.SemiBold, Color(0xFFFF6878)),
+                        maxLines = 1, softWrap = false
+                    )
+                    RollingTimeText(
+                        text = ElapsedAnchorLogic.formatCard(displayMs),
+                        fontSize = 26f
+                    )
+                }
+                CircleButton(
+                    if (paused) Glyph.PLAY else Glyph.PAUSE,
+                    size = 44.dp,
+                    bg = Color(0xFF2C3242),
+                    id = "recording_pause_resume"
+                ) { onToggle() }
+                Spacer(Modifier.width(8.dp))
+                CircleButton(
+                    Glyph.STOP, size = 44.dp,
+                    bg = Color(0xFF5A1620),
+                    id = "recording_end"
+                ) { onEnd() }
+            }
+        } else {
+            Column(
+                Modifier.fillMaxSize()
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PulsingDot(
+                        Color(0xFFFF3B30), size = 7.dp, periodMs = 1200,
+                        active = !paused
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Screen recording",
+                        style = cardText(
+                            13f, FontWeight.SemiBold, Color(0xFFFF6878)
+                        ),
+                        maxLines = 1, softWrap = false
+                    )
+                    if (paused) {
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            Modifier.height(22.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Paused",
+                                style = cardText(
+                                    11f, FontWeight.SemiBold,
+                                    Color(0xFFFFC107)
+                                ),
+                                maxLines = 1, softWrap = false
+                            )
+                        }
+                    }
+                }
+                Box(
+                    Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(
+                        Modifier.graphicsLayer {
+                            alpha = if (paused) 0.65f else 1f
+                        }
+                    ) {
+                        RollingTimeText(
+                            text = ElapsedAnchorLogic.formatCard(displayMs),
+                            fontSize = 38f
+                        )
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    PillActionButton(
+                        if (pendingVerb == "pause" ||
+                            pendingVerb == "resume"
+                        ) "…" else if (paused) "Resume" else "Pause",
+                        Modifier.weight(1f),
+                        glyph = if (paused) Glyph.PLAY else Glyph.PAUSE,
+                        bg = Color(0xFF1E2735), height = 48.dp,
+                        id = "recording_pause_resume"
+                    ) { onToggle() }
+                    PillActionButton(
+                        if (pendingVerb == "end") "…" else "End",
+                        Modifier.weight(1f),
+                        glyph = Glyph.STOP,
+                        bg = Color(0xFF5A1620), height = 48.dp,
+                        id = "recording_end"
+                    ) { onEnd() }
+                }
+            }
+        }
+    }
+}
 
 // ---------------- Voice recording ----------------
 @Composable
 fun VoiceCard(card: CardData, condensed: Boolean) {
     val context = LocalContext.current
-    // reference measurement: NO pause/stop buttons in this card at all; time
-    // left, 31-bar waveform fills the rest. Bg #050505 -> #19110B ->
-    // #4B2D11, 1dp border white alpha 0.10.
+    // Reference copy (2026-12-15 frames): dark-brown gradient
+    // #050505 -> #19110B -> #4B2D11, red dot + "Recording",
+    // huge white digit-rolling timer, animated red (#FD3D55)
+    // sparse-peak waveform full width below it. NO pause/stop
+    // buttons. Timer ticks from the
+    // elapsed anchor (paused/saved freeze), never waits for
+    // the recorder app to repost.
+    var tick by remember(card.id) { mutableLongStateOf(0L) }
+    LaunchedEffect(card.id) {
+        while (true) {
+            delay(TickAlign.nextDelayMs(System.currentTimeMillis())); tick++
+        }
+    }
+    val liveTime = remember(card, tick) {
+        if (card.extra.containsKey("anchorElapsedMs")) {
+            ElapsedAnchorLogic.formatCard(liveAnchorMs(card))
+        } else {
+            card.timeText.ifBlank { card.subtitle }.ifBlank { "00:00" }
+        }
+    }
     CardShell(card, condensed) {
         Box(
             Modifier.fillMaxSize()
@@ -784,217 +1343,531 @@ fun VoiceCard(card: CardData, condensed: Boolean) {
                 }
                 .padding(
                     horizontal = if (condensed) 14.dp else 20.dp,
-                    vertical = if (condensed) 9.dp else 15.dp
+                    vertical = if (condensed) 9.dp else 16.dp
                 )
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(if (condensed) 6.dp else 7.dp)
-                        .clip(CircleShape).background(Color(0xFFFF3B30))
+                PulsingDot(
+                    Color(0xFFFD3D55),
+                    size = if (condensed) 6.dp else 7.dp,
+                    periodMs = 1200, active = card.isOn
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
                     card.title,
                     style = cardText(
                         if (condensed) 11f else 13f,
-                        FontWeight.SemiBold, Color(0xFFFF6878)
+                        FontWeight.SemiBold, Color(0xFFFD3D55)
                     ),
                     maxLines = 1, softWrap = false
                 )
             }
             Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.width(if (condensed) 80.dp else 94.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    RollingTimeText(
-                        text = card.timeText.ifBlank { card.subtitle },
-                        fontSize = if (condensed) 25f else 34f,
-                        compact = condensed
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Box(Modifier.fillMaxWidth(0.62f)) {
-                    RecordingWave(
-                        active = card.isOn,
-                        heightDp = if (condensed) 25f else 30f
-                    )
-                }
-            }
+            // Huge timer, then the waveform full width below it
+            // with sparse peaks (study 2026-12-15).
+            val longTime = liveTime.length > 5
+            RollingTimeText(
+                text = liveTime,
+                fontSize = when {
+                    condensed && longTime -> 22f
+                    condensed -> 27f
+                    longTime -> 28f
+                    else -> 36f
+                },
+                compact = condensed
+            )
+            Spacer(Modifier.height(if (condensed) 4.dp else 8.dp))
+            RecordingWave(
+                modifier = Modifier.fillMaxWidth(),
+                active = card.isOn,
+                heightDp = if (condensed) 24f else 32f
+            )
         }
     }
 }
 
 // ---------------- Navigation ----------------
+/**
+ * Navigation card (FIX425-NAV-REFERENCE §2): 219dp #0C1017,
+ * arrow disc + pin badge (large icon as-is primary), ETA subtitle,
+ * clamped progress, Exit/reroute only with real actions.
+ * Condensed 112dp header + progress. Tap body opens Maps.
+ */
 @Composable
 fun NavigationCard(card: CardData, condensed: Boolean) {
     val context = LocalContext.current
+    // Settings preview cycles built-in nav states (reference).
+    val previewStates = remember {
+        listOf(
+            Triple(
+                NavParseLogic.Maneuver.STRAIGHT,
+                "350 m · Head west", "2 min · 350 m · Arrive 15:53"
+            ),
+            Triple(
+                NavParseLogic.Maneuver.RIGHT,
+                "200 m · Turn right onto MG Road",
+                "6 min · 4.9 km · Arrive 12:12"
+            ),
+            Triple(
+                NavParseLogic.Maneuver.ROUNDABOUT,
+                "350 m · At the roundabout, take the 2nd exit",
+                "6 min · 4.9 km · Arrive 12:12"
+            ),
+            Triple(
+                NavParseLogic.Maneuver.UNKNOWN,
+                "Rerouting…", "6 min · 4.9 km · Arrive 12:12"
+            ),
+            Triple(
+                NavParseLogic.Maneuver.DESTINATION,
+                "Arrived", ""
+            )
+        )
+    }
+    var previewIndex by remember(card.id) {
+        mutableIntStateOf(2)
+    }
+    LaunchedEffect(card.isPreview) {
+        if (!card.isPreview) return@LaunchedEffect
+        while (true) {
+            delay(2_500)
+            previewIndex = (previewIndex + 1) % previewStates.size
+        }
+    }
+    val maneuver = if (card.isPreview) {
+        previewStates[previewIndex].first
+    } else try {
+        NavParseLogic.Maneuver.valueOf(
+            card.extra["maneuver"] ?: "UNKNOWN"
+        )
+    } catch (e: Exception) { NavParseLogic.Maneuver.UNKNOWN }
+    val phase = if (card.isPreview) {
+        when (previewIndex) {
+            3 -> NavParseLogic.Phase.REROUTING
+            4 -> NavParseLogic.Phase.ARRIVED
+            else -> NavParseLogic.Phase.GUIDING
+        }
+    } else try {
+        NavParseLogic.Phase.valueOf(card.extra["phase"] ?: "GUIDING")
+    } catch (e: Exception) { NavParseLogic.Phase.GUIDING }
+    val rawTitle = if (card.isPreview) {
+        previewStates[previewIndex].second
+    } else card.title
+    val subtitle = if (card.isPreview) {
+        previewStates[previewIndex].third
+    } else card.subtitle
+    // Distance crossfade throttled to 1/s; instruction/manoeuvre
+    // changes apply immediately. No shell motion on ticks.
+    var shownTitle by remember(card.id) { mutableStateOf(rawTitle) }
+    var lastTitleAt by remember(card.id) { mutableLongStateOf(0L) }
+    val instructionKey = card.extra["instruction"] ?: rawTitle
+    LaunchedEffect(rawTitle, instructionKey, maneuver) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val wait = 1_000L - (now - lastTitleAt)
+        if (wait > 0 && shownTitle.isNotBlank()) delay(wait)
+        shownTitle = rawTitle
+        lastTitleAt = android.os.SystemClock.elapsedRealtime()
+    }
+    val exit = card.actions.firstOrNull {
+        ActionMatch.classify(it.label, it.semanticAction) ==
+            ActionMatch.Kind.EXIT
+    }
+    val reroute = card.actions.firstOrNull {
+        ActionMatch.classify(it.label, it.semanticAction) ==
+            ActionMatch.Kind.REROUTE
+    }
+    fun openMaps() {
+        if (card.isPreview) {
+            IslandState.removeCard(card.id)
+            return
+        }
+        IslandState.setExpanded(false)
+        Handler(Looper.getMainLooper()).postDelayed({
+            val fired = fireContentIntent(context, card, "nav_open")
+            DiagLog.log(
+                DiagLog.STATE,
+                "navDiag nav_open result=${if (fired) "fired" else "failed"}"
+            )
+        }, 220)
+    }
     CardShell(card, condensed) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (card.iconBitmap != null) {
-                    Image(
-                        card.iconBitmap.asImageBitmap(), null,
-                        Modifier.size(30.dp).clip(CircleShape)
-                            .background(Color.White).padding(3.dp)
-                    )
-                } else {
+        Box(
+            Modifier.fillMaxSize()
+                .background(Color(0xFF0C1017))
+                .border(
+                    1.dp, Color.White.copy(alpha = 0.08f),
+                    RoundedCornerShape(Tokens.CARD_RADIUS_DP.dp)
+                )
+        )
+        Column(
+            Modifier.fillMaxSize().padding(
+                horizontal = 20.dp,
+                vertical = if (condensed) 12.dp else 16.dp
+            )
+        ) {
+            Row(
+                Modifier.height(if (condensed) 48.dp else 56.dp)
+                    .noRippleClick("nav_open") { openMaps() },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Left disc: arrow + pin badge; unknown = pin only.
+                Box(
+                    Modifier.size(if (condensed) 40.dp else 48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Box(
-                        Modifier.size(30.dp).clip(CircleShape).background(Color.White),
+                        Modifier.fillMaxSize().clip(CircleShape)
+                            .background(Color(0xFF131824))
+                            .border(
+                                1.dp,
+                                Color(0xFF3B82F6).copy(alpha = 0.35f),
+                                CircleShape
+                            ),
                         contentAlignment = Alignment.Center
-                    ) { GlyphIcon(Glyph.PIN, Color(0xFFEA4335), 19.dp) }
+                    ) {
+                        val spin = remember { Animatable(0f) }
+                        LaunchedEffect(phase) {
+                            if (phase == NavParseLogic.Phase.REROUTING) {
+                                spin.snapTo(0f)
+                                spin.animateTo(
+                                    360f,
+                                    tween(600, easing = FastOutSlowIn)
+                                )
+                            }
+                        }
+                        Box(
+                            Modifier.graphicsLayer {
+                                rotationZ = spin.value
+                            },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when {
+                                phase == NavParseLogic.Phase.REROUTING ->
+                                    RerouteGlyph(
+                                        Color.White,
+                                        if (condensed) 24.dp else 28.dp
+                                    )
+                                card.artBitmap != null &&
+                                    !card.isPreview -> Image(
+                                    card.artBitmap.asImageBitmap(), null,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.size(
+                                        if (condensed) 24.dp else 28.dp
+                                    )
+                                )
+                                maneuver ==
+                                    NavParseLogic.Maneuver.UNKNOWN ->
+                                    GlyphIcon(
+                                        Glyph.PIN, Color(0xFFEA4335),
+                                        if (condensed) 22.dp else 26.dp
+                                    )
+                                else -> AnimatedContent(
+                                    targetState = maneuver,
+                                    transitionSpec = {
+                                        (fadeIn(tween(240)) +
+                                            scaleIn(
+                                                tween(240),
+                                                initialScale = 0.82f
+                                            )).togetherWith(
+                                            fadeOut(tween(160))
+                                        )
+                                    },
+                                    label = "navManeuver"
+                                ) { m ->
+                                    ManeuverGlyph(
+                                        m, Color.White,
+                                        if (condensed) 24.dp else 28.dp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (maneuver != NavParseLogic.Maneuver.UNKNOWN ||
+                        card.artBitmap != null
+                    ) {
+                        Box(
+                            Modifier.align(Alignment.BottomEnd)
+                                .size(16.dp).clip(CircleShape)
+                                .background(Color.White),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            GlyphIcon(
+                                Glyph.PIN, Color(0xFFEA4335), 11.dp
+                            )
+                        }
+                    }
                 }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f).noRippleClick("nav_open") {
-                    if (card.isPreview) IslandState.removeCard(card.id)
-                    else fireContentIntent(context, card, "nav_open")
-                }) {
-                    Text(
-                        card.title, style = cardText(17f, FontWeight.Bold),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                    if (card.subtitle.isNotBlank()) {
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    // True crossfade keyed on the text actually
+                    // shown: old and new fade together, in sync.
+                    // (The old alpha snap-dip fired on instruction
+                    // change while the throttled title still showed
+                    // the old text, then the text swapped at full
+                    // opacity — a visible dip + snap.)
+                    AnimatedContent(
+                        targetState = shownTitle,
+                        transitionSpec = {
+                            fadeIn(
+                                tween(220, easing = FastOutSlowIn)
+                            ) togetherWith fadeOut(
+                                tween(160, easing = FastOutSlowIn)
+                            )
+                        },
+                        label = "navTitle"
+                    ) { title ->
                         Text(
-                            card.subtitle,
-                            style = cardText(13.5f, FontWeight.SemiBold, Color(0xFF64B5F6)),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                            title,
+                            style = cardText(
+                                if (condensed) 16f else 17f,
+                                FontWeight.SemiBold, tabular = true
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            subtitle,
+                            style = cardText(
+                                if (condensed) 13f else 13.5f,
+                                FontWeight.SemiBold,
+                                Color.White.copy(alpha = 0.70f),
+                                tabular = true
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                Spacer(Modifier.width(12.dp))
-                // Turn-arrow in outlined circle (reference, P0).
-                Box(
-                    Modifier.size(44.dp).clip(CircleShape)
-                        .border(
-                            1.5.dp, Color(0xFF3B82F6).copy(alpha = 0.65f),
-                            CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) { GlyphIcon(Glyph.NAV_ARROW, Color(0xFF64B5F6), 22.dp) }
-            }
-            if (!condensed) {
-                Spacer(Modifier.height(14.dp))
-                // 6dp straight progress with ring thumb (reference).
-                Box(Modifier.fillMaxWidth().height(14.dp)) {
+                if (reroute != null && !condensed) {
+                    Spacer(Modifier.width(12.dp))
                     Box(
-                        Modifier.fillMaxWidth().height(6.dp)
+                        Modifier.size(48.dp).clip(CircleShape)
+                            .background(Color(0xFF131824))
+                            .border(1.5.dp, Color(0xFF3B82F6), CircleShape)
+                            .noRippleClick("nav_reroute") {
+                                fireAction(context, reroute, card.id)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        RerouteGlyph(Color.White, 24.dp)
+                    }
+                }
+            }
+            val hasProgress = card.isPreview || card.progress >= 0f
+            if (hasProgress) {
+                Spacer(Modifier.height(if (condensed) 10.dp else 22.dp))
+                val target = (if (card.isPreview) 0.4f
+                else card.progress).coerceIn(0.08f, 0.98f)
+                val navFraction by animateFloatAsState(
+                    targetValue = target,
+                    animationSpec = tween(600, easing = FastOutSlowIn),
+                    label = "navProgress"
+                )
+                Box(
+                    Modifier.fillMaxWidth()
+                        .height(14.dp)
+                        .graphicsLayer {
+                            alpha = if (phase ==
+                                NavParseLogic.Phase.REROUTING
+                            ) 0.5f else 1f
+                        }
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .height(if (condensed) 5.dp else 6.dp)
                             .align(Alignment.CenterStart)
                             .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.18f))
+                            .background(Color(0xFF1E2735))
                     ) {
-                        val frac = (if (card.progress >= 0f) card.progress
-                            else 0f).coerceIn(0f, 1f)
                         Box(
-                            Modifier.fillMaxWidth(frac).height(6.dp)
+                            Modifier.fillMaxWidth(navFraction)
+                                .height(if (condensed) 5.dp else 6.dp)
                                 .clip(RoundedCornerShape(50))
                                 .background(Color(0xFF3B82F6))
                         )
                     }
-                    val frac = (if (card.progress >= 0f) card.progress
-                        else 0f).coerceIn(0f, 1f)
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                         Box(
-                            Modifier.offset(x = (maxWidth - 14.dp) * frac)
+                            Modifier.offset(
+                                x = (maxWidth - 14.dp) * navFraction
+                            )
                                 .size(14.dp).clip(CircleShape)
-                                .background(Color(0xFF3B82F6))
-                                .border(2.5.dp, Color.White, CircleShape)
+                                .background(Color(0xFF64B5F6))
+                                .border(2.dp, Color.White, CircleShape)
                         )
                     }
                 }
+            }
+            if (!condensed && (exit != null || card.isPreview)) {
                 Spacer(Modifier.weight(1f))
-                val exit = card.actions.firstOrNull {
-                    ActionMatch.classify(it.label, it.semanticAction) ==
-                        ActionMatch.Kind.EXIT
-                }
-                if (exit != null || card.isPreview) {
-                    PillActionButton(
-                        "Exit navigation", Modifier.fillMaxWidth(),
-                        glyph = Glyph.CLOSE, id = "nav_exit", height = 52.dp
-                    ) {
-                        if (card.isPreview) IslandState.removeCard(card.id)
-                        else if (exit != null) {
-                            fireActionConfirmed(context, card, exit)
-                        }
+                PillActionButton(
+                    "Exit navigation", Modifier.fillMaxWidth()
+                        .border(
+                            1.dp, Color.White.copy(alpha = 0.12f),
+                            RoundedCornerShape(50)
+                        ),
+                    glyph = Glyph.CLOSE, id = "nav_exit", height = 52.dp,
+                    bg = Color(0xFF161D2B)
+                ) {
+                    if (card.isPreview) {
+                        IslandState.removeCard(card.id)
+                    } else if (exit != null) {
+                        val sent = fireAction(context, exit, card.id)
+                        IslandState.setExpanded(false)
+                        // Removal event is the truth; never remove
+                        // locally. Log if Maps does not end.
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            val still = IslandState.state.value.cards
+                                .any { it.id == card.id }
+                            DiagLog.log(
+                                DiagLog.STATE,
+                                "navDiag exit-tap sent=$sent " +
+                                    "stillPresent=$still"
+                            )
+                        }, 5_000)
                     }
                 }
+                Spacer(Modifier.height(2.dp))
             }
         }
     }
 }
 
 // ---------------- Progress (upload / download) ----------------
+/**
+ * 166dp brown-gradient card (study): app icon 50dp circle left,
+ * title + MB/ETA subtitle, bar #37A8FE with end dot, curly ring
+ * 54dp right with end dot; complete = green check #00C677.
+ * No percent text anywhere (pill or card).
+ */
 @Composable
 fun ProgressCard(card: CardData, condensed: Boolean) {
-    val animatedPercent by animateIntAsState(
-        targetValue = card.percent.coerceAtLeast(0),
+    val complete = ProgressAnimLogic.isComplete(card.percent)
+    val failed = card.extra["failed"] == "true"
+    val barFraction by animateFloatAsState(
+        targetValue = (if (card.progress >= 0f) card.progress else 0.3f)
+            .coerceIn(0f, 1f),
         animationSpec = tween(600, easing = FastOutSlowIn),
-        label = "progressPercent"
+        label = "progressBar"
     )
+    val ringColour = if (failed) Color(0xFFFF2D55)
+        else Tokens.ProgressCyan
     CardShell(card, condensed) {
-        Box(Modifier.fillMaxSize()) {
-            // Curly wavy ring badge top-right (developer frames V2 0:42)
-            CurlyRing(
-                progress = card.progress,
-                size = 46.dp,
-                strokeDp = 2.5f,
-                active = card.percent in 0..99,
-                modifier = Modifier.align(Alignment.TopEnd)
-                    .padding(end = 20.dp, top = 18.dp)
-            )
-            Row(
-                Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (card.iconBitmap != null) {
-                    Image(
-                        card.iconBitmap.asImageBitmap(), null,
-                        Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xFF050505), Color(0xFF19110B),
+                        Color(0xFF4B2D11)
                     )
-                    Spacer(Modifier.width(13.dp))
+                )
+            )
+        )
+        Row(
+            Modifier.fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // App icon, 50dp circle.
+            if (card.iconBitmap != null) {
+                Image(
+                    card.iconBitmap.asImageBitmap(), null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(50.dp).clip(CircleShape)
+                )
+            } else {
+                Box(
+                    Modifier.size(50.dp).clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.10f)),
+                    contentAlignment = Alignment.Center
+                ) { GlyphIcon(Glyph.DOWNLOAD, Color.White, 22.dp) }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    card.title, style = cardText(15f, FontWeight.Bold),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                val subtitleText = when {
+                    failed -> "Failed"
+                    complete -> card.subtitle.ifBlank { "Complete" }
+                    else -> card.subtitle
                 }
-                Column(Modifier.weight(1f)) {
+                if (subtitleText.isNotBlank()) {
+                    Spacer(Modifier.height(3.dp))
                     Text(
-                        card.title, style = cardText(14f, FontWeight.Bold),
+                        subtitleText,
+                        style = cardText(
+                            12f, FontWeight.Medium,
+                            Color.White.copy(alpha = 0.75f),
+                            tabular = true
+                        ),
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
-                    if (card.subtitle.isNotBlank()) {
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            card.subtitle,
-                            style = cardText(11.5f, FontWeight.Medium, Color.White.copy(alpha = 0.75f)),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                }
+                Spacer(Modifier.height(14.dp))
+                // Bar with end dot riding the front.
+                Box(
+                    Modifier.fillMaxWidth().height(10.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth().height(3.5.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.16f))
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth(barFraction)
+                                .height(3.5.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(ringColour)
                         )
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (card.percent >= 0) {
-                            Text(
-                                "$animatedPercent%",
-                                style = cardText(18f, FontWeight.Bold, tabular = true)
-                            )
-                            Spacer(Modifier.width(14.dp))
-                        }
-                        Box(
-                            Modifier.weight(1f).height(3.5.dp).clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.16f))
-                        ) {
-                            val frac = if (card.progress >= 0f) card.progress else 0.3f
+                    if (!complete && barFraction > 0f) {
+                        BoxWithConstraints(Modifier.fillMaxSize()) {
                             Box(
-                                Modifier.fillMaxWidth(frac.coerceIn(0f, 1f)).height(3.5.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Tokens.ProgressCyan)
+                                Modifier.offset(
+                                    x = (maxWidth - 10.dp) * barFraction
+                                ).size(10.dp).clip(CircleShape)
+                                    .background(ringColour)
+                                    .border(2.dp, Color.White, CircleShape)
                             )
                         }
                     }
                 }
-                Spacer(Modifier.width(58.dp))
+            }
+            Spacer(Modifier.width(14.dp))
+            // Ring 54dp + end dot; green check when complete.
+            Box(contentAlignment = Alignment.Center) {
+                CurlyRing(
+                    progress = card.progress,
+                    size = 54.dp,
+                    strokeDp = 2.8f,
+                    active = card.percent in 0..99,
+                    color = ringColour,
+                    endDot = true
+                )
+                when {
+                    failed -> GlyphIcon(
+                        Glyph.CLOSE, Color(0xFFFF2D55), 20.dp
+                    )
+                    complete -> AnimatedGlyphIcon(
+                        Glyph.CHECK, Tokens.ProgressCheck, 24.dp,
+                        animateIn = true
+                    )
+                }
             }
         }
     }
 }
 
 // ---------------- Sports / cricket ----------------
+/**
+ * Two-column rebuild (study): team columns with flags split by a
+ * divider, lead left-aligned in a 31dp row, 40dp button with a
+ * blue border. Condensed keeps flag + score + LIVE.
+ */
 @Composable
 fun SportsCard(card: CardData, condensed: Boolean) {
     val e = card.extra
@@ -1012,9 +1885,8 @@ fun SportsCard(card: CardData, condensed: Boolean) {
                 FlagCircle(e["flag1"] ?: "", 40.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        e["score"] ?: card.title,
-                        style = cardText(22f, FontWeight.Bold, tabular = true)
+                    RollingTimeText(
+                        text = e["score"] ?: card.title, fontSize = 22f
                     )
                     Text(
                         "${e["team1"] ?: ""} vs ${e["team2"] ?: ""}",
@@ -1025,7 +1897,10 @@ fun SportsCard(card: CardData, condensed: Boolean) {
             }
             return@CardShell
         }
-        Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp)) {
+        Column(
+            Modifier.fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 14.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 GlyphIcon(Glyph.TROPHY, Color(0xFFF5B301), 17.dp)
                 Spacer(Modifier.width(7.dp))
@@ -1043,76 +1918,109 @@ fun SportsCard(card: CardData, condensed: Boolean) {
                     )
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            // Flags at sides, centre score (reference layout)
+            Spacer(Modifier.height(10.dp))
+            // Two team columns, flags, centre divider.
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.width(76.dp)
+                    Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    FlagCircle(e["flag1"] ?: "", 48.dp)
+                    FlagCircle(e["flag1"] ?: "", 44.dp)
                     Spacer(Modifier.height(5.dp))
                     Text(
-                        e["team1"] ?: "", style = cardText(13f, FontWeight.Bold),
+                        e["team1"] ?: "",
+                        style = cardText(13f, FontWeight.Bold),
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
-                }
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f)
-                ) {
+                    RollingTimeText(
+                        text = e["score"] ?: "", fontSize = 27f
+                    )
                     Text(
-                        e["score"] ?: "",
-                        style = cardText(28f, FontWeight.Bold, tabular = true)
-                            .copy(lineHeight = 34.sp),
+                        e["overs"] ?: "",
+                        style = cardText(
+                            11f, FontWeight.Medium,
+                            Color.White.copy(alpha = 0.75f),
+                            tabular = true
+                        ),
                         maxLines = 1
                     )
-                    if (!e["overs"].isNullOrBlank()) {
-                        Text(
-                            e["overs"]!!,
-                            style = cardText(11f, FontWeight.Medium, Color.White.copy(alpha = 0.75f), tabular = true)
-                        )
-                    }
-                    if (!e["score2"].isNullOrBlank()) {
-                        Text(
-                            e["score2"]!!,
-                            style = cardText(12.5f, FontWeight.SemiBold, Color.White.copy(alpha = 0.6f), tabular = true)
-                        )
-                    }
                 }
+                Box(
+                    Modifier.width(1.dp).height(96.dp)
+                        .background(Color.White.copy(alpha = 0.14f))
+                )
                 Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.width(76.dp)
+                    Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    FlagCircle(e["flag2"] ?: "", 48.dp)
+                    FlagCircle(e["flag2"] ?: "", 44.dp)
                     Spacer(Modifier.height(5.dp))
                     Text(
-                        e["team2"] ?: "", style = cardText(13f, FontWeight.Bold),
+                        e["team2"] ?: "",
+                        style = cardText(13f, FontWeight.Bold),
                         maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    RollingTimeText(
+                        text = e["score2"] ?: "", fontSize = 27f
+                    )
+                    Text(
+                        e["session"] ?: "",
+                        style = cardText(
+                            11f, FontWeight.Medium,
+                            Color.White.copy(alpha = 0.75f)
+                        ),
+                        maxLines = 1
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.12f)))
-            Spacer(Modifier.height(10.dp))
-            // BATTERS / BOWLER two columns
+            if (!e["lead"].isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                // Lead, left-aligned, 31dp row.
+                Box(
+                    Modifier.fillMaxWidth().height(31.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Tokens.CricketPanel)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        e["lead"]!!,
+                        style = cardText(
+                            13f, FontWeight.SemiBold,
+                            Tokens.CricketAccent
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Start
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            // BATTERS / BOWLER two columns.
             Row(Modifier.fillMaxWidth()) {
                 Column(Modifier.weight(1.3f)) {
                     Text(
                         "BATTERS",
                         style = cardText(10f, FontWeight.Bold, Color.White.copy(alpha = 0.55f))
                     )
-                    Spacer(Modifier.height(4.dp))
-                    (e["batters"] ?: "").lines().filter { it.isNotBlank() }.take(2).forEach {
-                        Text(it, style = cardText(12.5f, FontWeight.Medium, tabular = true), maxLines = 1)
-                    }
+                    Spacer(Modifier.height(3.dp))
+                    (e["batters"] ?: "").lines()
+                        .filter { it.isNotBlank() }.take(2).forEach {
+                            Text(
+                                it,
+                                style = cardText(
+                                    12.5f, FontWeight.Medium,
+                                    tabular = true
+                                ),
+                                maxLines = 1
+                            )
+                        }
                 }
                 Box(
-                    Modifier.width(1.dp).height(52.dp)
+                    Modifier.width(1.dp).height(48.dp)
                         .background(Color.White.copy(alpha = 0.12f))
                 )
                 Spacer(Modifier.width(14.dp))
@@ -1121,45 +2029,44 @@ fun SportsCard(card: CardData, condensed: Boolean) {
                         "BOWLER",
                         style = cardText(10f, FontWeight.Bold, Color.White.copy(alpha = 0.55f))
                     )
-                    Spacer(Modifier.height(4.dp))
-                    (e["bowler"] ?: "").lines().filter { it.isNotBlank() }.take(2).forEach {
-                        Text(it, style = cardText(12.5f, FontWeight.Medium, tabular = true), maxLines = 1)
-                    }
+                    Spacer(Modifier.height(3.dp))
+                    (e["bowler"] ?: "").lines()
+                        .filter { it.isNotBlank() }.take(2).forEach {
+                            Text(
+                                it,
+                                style = cardText(
+                                    12.5f, FontWeight.Medium,
+                                    tabular = true
+                                ),
+                                maxLines = 1
+                            )
+                        }
                 }
             }
-            if (!e["lead"].isNullOrBlank()) {
-                Spacer(Modifier.height(12.dp))
-                Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(50))
-                        .background(Tokens.CricketPanel)
-                        .padding(horizontal = 18.dp, vertical = 11.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        e["lead"]!!,
-                        style = cardText(13f, FontWeight.SemiBold, Tokens.CricketAccent),
-                        maxLines = 1, textAlign = TextAlign.Center
-                    )
-                }
-            }
-            val timeline = (e["timeline"] ?: "").split("|").filter { it.isNotBlank() }
+            val timeline = (e["timeline"] ?: "").split("|")
+                .filter { it.isNotBlank() }
             if (timeline.size > 1) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 val pos = (e["timelinePos"]?.toIntOrNull() ?: 0)
                     .coerceIn(0, timeline.lastIndex)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     timeline.forEachIndexed { i, label ->
                         Text(
                             label,
                             style = cardText(
                                 10.5f,
-                                if (i == pos) FontWeight.Bold else FontWeight.Medium,
-                                if (i == pos) Color.White else Color.White.copy(alpha = 0.55f)
+                                if (i == pos) FontWeight.Bold
+                                else FontWeight.Medium,
+                                if (i == pos) Color.White
+                                else Color.White.copy(alpha = 0.55f)
                             )
                         )
                     }
                 }
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(4.dp))
                 Canvas(Modifier.fillMaxWidth().height(14.dp)) {
                     val step = size.width / (timeline.size - 1)
                     drawLine(
@@ -1190,19 +2097,17 @@ fun SportsCard(card: CardData, condensed: Boolean) {
                         }
                     }
                 }
-                if (!e["timelineLabel"].isNullOrBlank()) {
-                    Text(
-                        e["timelineLabel"]!!,
-                        style = cardText(10f, FontWeight.Medium, Color.White.copy(alpha = 0.65f)),
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                    )
-                }
             }
             Spacer(Modifier.weight(1f))
             val sportsContext = LocalContext.current
+            // 40dp button, blue border.
             PillActionButton(
-                "Open match", Modifier.fillMaxWidth(),
-                glyph = Glyph.NORTH_EAST, id = "sports_open", height = 50.dp
+                "Open match",
+                Modifier.fillMaxWidth().border(
+                    1.5.dp, Color(0xFF168BFF), RoundedCornerShape(50)
+                ),
+                glyph = Glyph.NORTH_EAST, id = "sports_open",
+                height = 40.dp, bg = Color(0xFF0A1A30)
             ) {
                 if (card.isPreview) IslandState.setExpanded(false)
                 else {
@@ -1222,7 +2127,7 @@ private fun LiveChip(status: String) {
             .padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(6.dp).clip(CircleShape).background(Tokens.CricketAccent))
+        PulsingDot(Tokens.CricketAccent, size = 6.dp, periodMs = 1600)
         Spacer(Modifier.width(5.dp))
         Text(status, style = cardText(10.5f, FontWeight.Bold, Tokens.CricketAccent))
     }
@@ -1249,11 +2154,15 @@ private fun FlagCircle(code: String, size: androidx.compose.ui.unit.Dp) {
 fun VolumeCard(card: CardData) {
     val context = LocalContext.current
     val ringer = card.extra["ringer"]?.toIntOrNull() ?: 2
-    val accent = when (ringer) {
+    val accentTarget = when (ringer) {
         android.media.AudioManager.RINGER_MODE_VIBRATE -> Tokens.VibrateAmber
         android.media.AudioManager.RINGER_MODE_SILENT -> Tokens.SilentRed
         else -> Tokens.SoundBlue
     }
+    // Mode recolour: slider + cluster tween together 240ms (§8).
+    val accent by animateColorAsState(
+        accentTarget, tween(240, easing = FastOutSlowIn), label = "volumeAccent"
+    )
     CardShell(card, condensed = false) {
         Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1304,6 +2213,7 @@ fun VolumeCard(card: CardData) {
                 fraction = card.progress.coerceIn(0f, 1f),
                 active = false,
                 color = accent,
+                sliderId = card.id,
                 onSeek = { f ->
                     VolumeSource.setPercent(context, (f * 100).toInt())
                     IslandState.upsertCard(VolumeSource.card(context))
@@ -1320,11 +2230,14 @@ private fun ClusterButton(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val clusterBg by animateColorAsState(
+        targetValue = if (selected) accent else Color(0xFF1C2534),
+        animationSpec = tween(240, easing = FastOutSlowIn),
+        label = "clusterBg"
+    )
     Box(
         Modifier.size(32.dp).clip(CircleShape)
-            .background(
-                if (selected) accent else Color(0xFF1C2534)
-            )
+            .background(clusterBg)
             .then(
                 if (enabled) Modifier.noRippleClick(
                     id.ifBlank { "cluster_${glyph.name}" }
@@ -1344,7 +2257,7 @@ private fun ClusterButton(
             ),
         contentAlignment = Alignment.Center
     ) {
-        GlyphIcon(
+        AnimatedGlyphIcon(
             glyph,
             if (enabled) Color.White else Color.White.copy(alpha = 0.35f),
             17.dp
@@ -1413,162 +2326,929 @@ fun BrightnessCard(card: CardData) {
     }
 }
 
-// ---------------- Notification + inline reply ----------------
+// ---------------- Gravl rest timer ----------------
+/**
+ * Pure-black rest card (study): lime hourglass disc, big live
+ * countdown (00:45 preview), "Rest time" label, lime progress
+ * bar. Tap opens the source app (preview: collapse to pill).
+ */
 @Composable
-fun NotificationCard(card: CardData, condensed: Boolean) {
+fun RestTimerCard(card: CardData, condensed: Boolean) {
     val context = LocalContext.current
-    val replyAction = card.actions.firstOrNull { it.remoteInputKey != null }
-    val otherActions = card.actions.filter { it.remoteInputKey == null }.take(3)
-    Box(
-        Modifier.fillMaxWidth().height(cardHeightDp(card, condensed).dp)
-            .clip(RoundedCornerShape(Tokens.CARD_RADIUS_DP.dp))
-            .background(Tokens.CardBg)
-    ) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    Modifier.clip(RoundedCornerShape(50))
-                        .background(Color(0xFF1E2634))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (card.iconBitmap != null) {
-                        Image(
-                            card.iconBitmap.asImageBitmap(), null,
-                            Modifier.size(16.dp).clip(CircleShape)
-                        )
+    var tick by remember(card.id) { mutableLongStateOf(0L) }
+    LaunchedEffect(card.id) {
+        while (true) {
+            delay(TickAlign.nextDelayMs(System.currentTimeMillis())); tick++
+        }
+    }
+    val remainingMs = remember(card, tick) { liveAnchorMs(card) }
+    val totalMs = card.extra["totalMs"]?.toLongOrNull()
+        ?: (RestTimerLogic.PREVIEW_SECONDS * 1000)
+    val fraction = if (totalMs > 0) {
+        (remainingMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    CardShell(card, condensed, bg = Color.Black) {
+        Row(
+            Modifier.fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 14.dp)
+                .noRippleClick("gravl_rest_open") {
+                    if (card.isPreview) {
+                        IslandState.setExpanded(false)
                     } else {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(card.accent))
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        card.appName.ifBlank { "Notification" },
-                        style = cardText(12f, FontWeight.SemiBold)
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    card.extra["time"] ?: "now",
-                    style = cardText(12f, FontWeight.Medium, Color.White.copy(alpha = 0.75f))
-                )
-                Spacer(Modifier.width(8.dp))
-                CircleButton(
-                    Glyph.CHEVRON_DOWN, size = 28.dp, id = "notif_collapse",
-                    bg = Color(0xFF232D3D), glyphSize = 15.dp
-                ) { IslandState.setExpanded(false) }
-            }
-            Spacer(Modifier.height(12.dp))
-            // Avatar left, sender + message stacked right (reference layout)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.noRippleClick("notif_open") {
-                    if (card.isPreview) IslandState.setExpanded(false)
-                    else {
-                        fireContentIntent(context, card, "notif_open")
+                        fireContentIntent(context, card, "gravl_rest_open")
                         IslandState.setExpanded(false)
                     }
-                }
+                },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(if (condensed) 44.dp else 52.dp)
+                    .clip(CircleShape)
+                    .background(Tokens.WorkoutLime.copy(alpha = 0.16f))
+                    .border(
+                        1.5.dp, Tokens.WorkoutLime.copy(alpha = 0.55f),
+                        CircleShape
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                if (card.iconBitmap != null) {
-                    Image(
-                        card.iconBitmap.asImageBitmap(), null,
-                        Modifier.size(40.dp).clip(CircleShape)
-                    )
-                } else {
+                GlyphIcon(
+                    Glyph.HOURGLASS, Tokens.WorkoutLime,
+                    if (condensed) 22.dp else 26.dp
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                RollingTimeText(
+                    text = RestTimerLogic.format(remainingMs),
+                    fontSize = if (condensed) 28f else 36f
+                )
+                Text(
+                    card.labelText.ifBlank { RestTimerLogic.LABEL },
+                    style = cardText(
+                        13f, FontWeight.SemiBold, Tokens.WorkoutLime
+                    ),
+                    maxLines = 1, softWrap = false
+                )
+                if (!condensed) {
+                    Spacer(Modifier.height(10.dp))
                     Box(
-                        Modifier.size(40.dp).clip(CircleShape).background(card.accent),
-                        contentAlignment = Alignment.Center
+                        Modifier.fillMaxWidth().height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.14f))
                     ) {
-                        Text(
-                            card.title.take(1).uppercase(), color = Color.White,
-                            fontFamily = IslandFont, fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+                        Box(
+                            Modifier.fillMaxWidth(fraction).height(4.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Tokens.WorkoutLime)
                         )
                     }
                 }
-                Spacer(Modifier.width(10.dp))
+            }
+        }
+    }
+}
+
+// ---------------- Notification + inline reply ----------------
+// ---------------- Message / generic / call ----------------
+/**
+ * Pure-black message + call card (FIX425-MESSAGE-CALL §3-§6,
+ * pure black per study 2026-12-15).
+ * Real photo avatar + app badge, no chip row, full-width bubble,
+ * dynamic height, real actions only. Call states incoming /
+ * outgoing / ongoing / screening with live duration.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun NotificationCard(cardIn: CardData, condensed: Boolean) {
+    val context = LocalContext.current
+    // Preview cycle for owner QA without real calls/messages.
+    var previewIndex by remember(cardIn.id) { mutableIntStateOf(0) }
+    LaunchedEffect(cardIn.isPreview) {
+        if (!cardIn.isPreview ||
+            cardIn.extra["previewCycle"] != "true"
+        ) return@LaunchedEffect
+        while (true) {
+            delay(2_800)
+            previewIndex = (previewIndex + 1) % 8
+        }
+    }
+    val card = if (cardIn.isPreview &&
+        cardIn.extra["previewCycle"] == "true"
+    ) {
+        when (previewIndex) {
+            1 -> cardIn.copy(
+                title = "Family", subtitle = "Bhaiya: haan, aa raha hu",
+                body = "", extra = cardIn.extra + mapOf(
+                    "msgCount" to "3",
+                    "msgLines" to "Mummy: khana kha liya?\n" +
+                        "Bhaiya: haan, aa raha hu",
+                    "call" to "false"
+                )
+            )
+            2 -> cardIn.copy(
+                title = "Sam Beckman", subtitle = "",
+                extra = cardIn.extra + mapOf(
+                    "call" to "true", "callState" to "incoming",
+                    "msgCount" to "0", "msgLines" to ""
+                )
+            )
+            3 -> cardIn.copy(
+                title = "Sam Beckman", subtitle = "Calling…",
+                extra = cardIn.extra + mapOf(
+                    "call" to "true", "callState" to "outgoing",
+                    "msgCount" to "0", "msgLines" to ""
+                )
+            )
+            4 -> cardIn.copy(
+                title = "Sam Beckman", subtitle = "",
+                extra = cardIn.extra + mapOf(
+                    "call" to "true", "callState" to "ongoing",
+                    "callStartElapsedMs" to
+                        (android.os.SystemClock.elapsedRealtime() - 267_000)
+                            .toString(),
+                    "msgCount" to "0", "msgLines" to ""
+                )
+            )
+            5 -> cardIn.copy(
+                // Group with reply: both rows, 260dp cap.
+                title = "Family", subtitle = "",
+                body = "",
+                extra = cardIn.extra + mapOf(
+                    "msgCount" to "7",
+                    "msgLines" to "Mummy: khana kha liya beta, " +
+                        "ghar kab aa raha hai tu\n" +
+                        "Bhaiya: haan, aa raha hu, thodi der me " +
+                        "pahunch jaunga pakka",
+                    "call" to "false"
+                )
+            )
+            6 -> cardIn.copy(
+                // Business, actions only: consistent action row,
+                // no fake reply field.
+                title = "Store Updates",
+                subtitle = "Your order is out for delivery",
+                body = "Your order is out for delivery and will " +
+                    "arrive today. Track it in the app.",
+                actions = listOf(CardAction("read", "Mark as read")),
+                extra = cardIn.extra + mapOf(
+                    "msgCount" to "1", "msgLines" to "",
+                    "call" to "false"
+                )
+            )
+            7 -> cardIn.copy(
+                // Long bubble, both rows: bubble caps, bar full.
+                title = "Sam Beckman",
+                subtitle = "",
+                body = "This is a very long message that keeps " +
+                    "going and going so the bubble must cap at two " +
+                    "lines while the reply bar stays full height " +
+                    "and never clips to a sliver again.",
+                extra = cardIn.extra + mapOf(
+                    "msgCount" to "1", "msgLines" to "",
+                    "call" to "false"
+                )
+            )
+            else -> cardIn
+        }
+    } else cardIn
+
+    val isCall = card.extra["call"] == "true"
+    val callState = card.extra["callState"] ?: "ongoing"
+    val accent = card.accent
+    val accentLight = accentLightOf(accent)
+    // One layout plan for height + render (FIX426-A §4.1).
+    val selection = replySelectionFor(card)
+    val plan = replyPlanFor(card, condensed)
+    val replyAction = selection.replyIndex?.let { card.actions[it] }
+    val otherActions = selection.secondaryIndices.map { card.actions[it] }
+    fun actionOf(kind: ActionMatch.Kind): CardAction? =
+        card.actions.firstOrNull {
+            ActionMatch.classify(it.label, it.semanticAction, it.iconName) ==
+                kind
+        }
+    val callUi by CallControlHub.state.collectAsState()
+    // 30s time tick + 500ms call duration tick.
+    var tick by remember(card.id) { mutableLongStateOf(0L) }
+    LaunchedEffect(card.id, isCall, callState) {
+        while (true) {
+            delay(
+                if (isCall) {
+                    TickAlign.nextDelayMs(System.currentTimeMillis())
+                } else 30_000
+            )
+            tick++
+        }
+    }
+    // Gate and display share one event clock (FIX426-A §5.2).
+    val eventMs = card.extra["eventTimeMs"]?.toLongOrNull()
+        ?.takeIf { it > 0 }
+        ?: card.extra["whenMs"]?.toLongOrNull()?.takeIf { it > 0 }
+        ?: card.extra["postTime"]?.toLongOrNull() ?: 0L
+    val timeLabel = remember(eventMs, tick) {
+        MessageCallLogic.timeLabel(eventMs, System.currentTimeMillis())
+    }
+    val msgCount = card.extra["msgCount"]?.toIntOrNull() ?: 0
+    val meta = when {
+        isCall -> when (callState) {
+            "incoming" -> "Incoming call · ${card.appName}"
+            "screening" -> "Screening call · ${card.appName}"
+            "outgoing" -> card.subtitle.ifBlank { "Calling…" }
+            else -> card.appName +
+                (if (callUi.routeLabel.isNotBlank()) {
+                    " · ${callUi.routeLabel}"
+                } else "") +
+                (if (callUi.companionHolding) " · On hold" else "") +
+                (if (callUi.micMuted) " · Muted" else "")
+        }
+        msgCount >= 2 ->
+            "${card.appName} · $msgCount new · $timeLabel"
+        else -> "${card.appName} · $timeLabel"
+    }
+    fun openApp() {
+        if (card.isPreview) IslandState.setExpanded(false)
+        else {
+            fireContentIntent(context, card, "notif_open")
+            IslandState.setExpanded(false)
+        }
+    }
+
+    // Pure black shell (study): no tint/glow gradient.
+    Box(
+        Modifier.fillMaxWidth()
+            .height(cardHeightDp(card, condensed).dp)
+            .clip(RoundedCornerShape(Tokens.CARD_RADIUS_DP.dp))
+            .background(Color.Black)
+            .border(
+                1.dp, Color.White.copy(alpha = 0.09f),
+                RoundedCornerShape(Tokens.CARD_RADIUS_DP.dp)
+            )
+    ) {
+        if (condensed) {
+            Row(
+                Modifier.fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .noRippleClick("notif_open") { openApp() },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AvatarBadge(card, 44.dp)
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        card.title, style = cardText(15.5f, FontWeight.Bold),
+                        card.title,
+                        style = cardText(15f, FontWeight.Bold),
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
-                    if (card.subtitle.isNotBlank()) {
+                    val preview = when {
+                        isCall && callState == "ongoing" -> {
+                            val anchor = card.extra["callStartElapsedMs"]
+                                ?.toLongOrNull()
+                                ?: android.os.SystemClock.elapsedRealtime()
+                            ElapsedAnchorLogic.formatCard(
+                                (android.os.SystemClock.elapsedRealtime() -
+                                    anchor).coerceAtLeast(0)
+                            ) + (if (callUi.micMuted) " · Muted" else "") +
+                                (if (callUi.companionHolding) {
+                                    " · On hold"
+                                } else "")
+                        }
+                        isCall -> meta
+                        else -> card.body.ifBlank { card.subtitle }
+                    }
+                    if (preview.isNotBlank()) {
                         Text(
-                            card.subtitle,
+                            preview,
                             style = cardText(
-                                13.5f, FontWeight.Medium,
-                                Color.White.copy(alpha = 0.92f)
+                                13f, FontWeight.Medium,
+                                Color.White.copy(alpha = 0.80f)
                             ),
-                            maxLines = if (condensed) 1 else 2,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Text(
+                    timeLabel,
+                    style = cardText(
+                        11.5f, FontWeight.Medium,
+                        Color.White.copy(alpha = 0.55f), tabular = true
+                    )
+                )
+            }
+            return@Box
+        }
+
+        Column(
+            Modifier.fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 14.dp)
+        ) {
+            // Header: avatar + name/meta, ghost chevron top-right.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.weight(1f)
+                        .noRippleClick("notif_open") { openApp() },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AvatarBadge(
+                        card,
+                        size = when {
+                            isCall && callState == "incoming" -> 64.dp
+                            isCall && callState == "ongoing" -> 56.dp
+                            isCall -> 52.dp
+                            else -> 48.dp
+                        },
+                        pulseRing = isCall && callState == "incoming"
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            card.title,
+                            style = cardText(
+                                if (isCall) 20f else 17f,
+                                FontWeight.Bold
+                            ).copy(letterSpacing = (-0.2).sp),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isCall && callState in
+                                setOf("incoming", "ongoing", "screening")
+                            ) {
+                                PulsingDot(
+                                    Color(0xFF34C759), size = 7.dp,
+                                    periodMs = 1_600,
+                                    active = callState == "incoming"
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            if (isCall && callState == "ongoing") {
+                                val anchor = card.extra[
+                                    "callStartElapsedMs"
+                                ]?.toLongOrNull()
+                                    ?: android.os.SystemClock
+                                        .elapsedRealtime()
+                                val duration = remember(anchor, tick) {
+                                    ElapsedAnchorLogic.formatCard(
+                                        (android.os.SystemClock
+                                            .elapsedRealtime() - anchor)
+                                            .coerceAtLeast(0)
+                                    )
+                                }
+                                RollingTimeText(duration, fontSize = 15f)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "· ${card.appName}",
+                                    style = cardText(
+                                        12f, FontWeight.Medium, accentLight
+                                    ),
+                                    maxLines = 1
+                                )
+                            } else if (isCall && callState == "outgoing") {
+                                val dots = ".".repeat(
+                                    ((tick % 3) + 1).toInt()
+                                )
+                                Text(
+                                    if (meta.contains("Dialling") ||
+                                        meta.contains("Dialing")
+                                    ) meta else "Calling$dots",
+                                    style = cardText(
+                                        12f, FontWeight.Medium, accentLight
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                Text(
+                                    meta,
+                                    style = cardText(
+                                        12f, FontWeight.Medium, accentLight
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+                Box(
+                    Modifier.size(28.dp).clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .noRippleClick("notif_collapse") {
+                            IslandState.setExpanded(false)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    ChevronUpGlyph(Color.White.copy(alpha = 0.8f), 15.dp)
+                }
+            }
+
+            if (isCall) {
+                Spacer(Modifier.height(14.dp))
+                // Call controls (FIX426-B §5): real routes only,
+                // state read back, pending freezes the circle.
+                val pkgClass = CallControlLogic.pkgClass(card.packageName)
+                val modeInCall = callUi.mode ==
+                    android.media.AudioManager.MODE_IN_CALL ||
+                    callUi.mode ==
+                    android.media.AudioManager.MODE_IN_COMMUNICATION
+                fun routesFor(
+                    control: CallControlLogic.Control,
+                    kinds: Set<ActionMatch.Kind>
+                ): List<String> = CallControlLogic.routes(
+                    control = control, pkgClass = pkgClass,
+                    state = callState,
+                    hasNotifAction = card.actions.any {
+                        ActionMatch.classify(
+                            it.label, it.semanticAction, it.iconName
+                        ) in kinds
+                    },
+                    companionBound = callUi.companionBound,
+                    companionCapHold = callUi.companionCapHold,
+                    answerPermGranted = callUi.answerPermGranted,
+                    shizukuReady = callUi.shizukuReady,
+                    audioModeInCall = modeInCall || card.isPreview,
+                    audioMode = callUi.mode,
+                    a11yBound = ExpressiveIslandAccessibilityService
+                        .isBound() || card.isPreview
+                )
+                fun visible(control: CallControlLogic.Control,
+                    kinds: Set<ActionMatch.Kind>): Boolean =
+                    control !in callUi.dead &&
+                        (card.isPreview || routesFor(control, kinds)
+                            .isNotEmpty())
+                when (callState) {
+                    "incoming", "screening" -> {
+                        val preMute = actionOf(ActionMatch.Kind.MUTE)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement =
+                                Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (preMute != null) {
+                                CallControlCircle(
+                                    label = "Mute", active = false,
+                                    pending = CallControlLogic.Control.MUTE in
+                                        callUi.pending,
+                                    size = 48.dp, showLabel = false
+                                ) {
+                                    CallControlHub.tap(
+                                        context, card,
+                                        CallControlLogic.Control.MUTE
+                                    )
+                                }
+                            }
+                            CallGradientButton(
+                                "Decline", Modifier.weight(1f),
+                                MsgTokens.Decline,
+                                MsgTokens.DeclineDark, endGlyph = true
+                            ) {
+                                CallControlHub.tap(
+                                    context, card,
+                                    CallControlLogic.Control.DECLINE
+                                )
+                            }
+                            if (actionOf(ActionMatch.Kind.VIDEO) != null) {
+                                val videoInteraction = remember {
+                                    MutableInteractionSource()
+                                }
+                                Box(
+                                    Modifier.size(58.dp)
+                                        .pressScale(videoInteraction)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Color.White.copy(alpha = 0.10f)
+                                        )
+                                        .border(
+                                            1.dp,
+                                            Color.White.copy(alpha = 0.14f),
+                                            CircleShape
+                                        )
+                                        .noRippleClick(
+                                            "call_video", videoInteraction
+                                        ) {
+                                            CallControlHub.tap(
+                                                context, card,
+                                                CallControlLogic.Control.VIDEO
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    VideoGlyph(Color.White, 24.dp)
+                                }
+                            }
+                            CallGradientButton(
+                                "Answer", Modifier.weight(1f),
+                                MsgTokens.Answer,
+                                MsgTokens.AnswerDark, endGlyph = false
+                            ) {
+                                CallControlHub.tap(
+                                    context, card,
+                                    CallControlLogic.Control.ANSWER
+                                )
+                            }
+                        }
+                    }
+                    "outgoing" -> {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement =
+                                Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (visible(
+                                    CallControlLogic.Control.MUTE,
+                                    setOf(
+                                        ActionMatch.Kind.MUTE,
+                                        ActionMatch.Kind.UNMUTE
+                                    )
+                                )
+                            ) {
+                                CallControlCircle(
+                                    label = if (callUi.micMuted) {
+                                        "Muted"
+                                    } else "Mute",
+                                    active = callUi.micMuted,
+                                    pending = CallControlLogic.Control.MUTE in
+                                        callUi.pending,
+                                    size = 48.dp, showLabel = false
+                                ) {
+                                    CallControlHub.tap(
+                                        context, card,
+                                        CallControlLogic.Control.MUTE
+                                    )
+                                }
+                            }
+                            if (visible(
+                                    CallControlLogic.Control.SPEAKER,
+                                    setOf(ActionMatch.Kind.SPEAKER)
+                                )
+                            ) {
+                                CallControlCircle(
+                                    label = "Speaker",
+                                    active = callUi.speakerOn,
+                                    pending =
+                                        CallControlLogic.Control.SPEAKER in
+                                            callUi.pending,
+                                    size = 48.dp, showLabel = false
+                                ) {
+                                    CallControlHub.tap(
+                                        context, card,
+                                        CallControlLogic.Control.SPEAKER
+                                    )
+                                }
+                            }
+                            CallGradientButton(
+                                "End", Modifier.weight(1f),
+                                MsgTokens.Decline,
+                                MsgTokens.DeclineDark,
+                                endGlyph = true, height = 52.dp
+                            ) {
+                                CallControlHub.tap(
+                                    context, card,
+                                    CallControlLogic.Control.END
+                                )
+                            }
+                        }
+                    }
+                    else -> { // ongoing: Mute, Speaker, Hold?, End
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement =
+                                Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (visible(
+                                    CallControlLogic.Control.MUTE,
+                                    setOf(
+                                        ActionMatch.Kind.MUTE,
+                                        ActionMatch.Kind.UNMUTE
+                                    )
+                                )
+                            ) {
+                                CallControlCircle(
+                                    label = if (callUi.micMuted) {
+                                        "Muted"
+                                    } else "Mute",
+                                    active = callUi.micMuted,
+                                    pending = CallControlLogic.Control.MUTE in
+                                        callUi.pending
+                                ) {
+                                    CallControlHub.tap(
+                                        context, card,
+                                        CallControlLogic.Control.MUTE
+                                    )
+                                }
+                            }
+                            if (visible(
+                                    CallControlLogic.Control.SPEAKER,
+                                    setOf(ActionMatch.Kind.SPEAKER)
+                                )
+                            ) {
+                                CallControlCircle(
+                                    label = "Speaker",
+                                    active = callUi.speakerOn,
+                                    pending =
+                                        CallControlLogic.Control.SPEAKER in
+                                            callUi.pending
+                                ) {
+                                    CallControlHub.tap(
+                                        context, card,
+                                        CallControlLogic.Control.SPEAKER
+                                    )
+                                }
+                            }
+                            if (visible(
+                                    CallControlLogic.Control.HOLD,
+                                    setOf(ActionMatch.Kind.HOLD)
+                                ) && (card.isPreview ||
+                                    CallControlLogic.holdVisible(
+                                        pkgClass, callState,
+                                        callUi.companionCapHold,
+                                        actionOf(ActionMatch.Kind.HOLD) !=
+                                            null
+                                    ))
+                            ) {
+                                CallControlCircle(
+                                    label = if (callUi.companionHolding ||
+                                        card.extra["notifHolding"] ==
+                                        "true"
+                                    ) {
+                                        "Resume"
+                                    } else "Hold",
+                                    active = callUi.companionHolding ||
+                                        card.extra["notifHolding"] ==
+                                        "true",
+                                    pending = CallControlLogic.Control.HOLD in
+                                        callUi.pending
+                                ) {
+                                    CallControlHub.tap(
+                                        context, card,
+                                        CallControlLogic.Control.HOLD
+                                    )
+                                }
+                            }
+                            CallGradientButton(
+                                "End", Modifier.weight(1f),
+                                MsgTokens.Decline,
+                                MsgTokens.DeclineDark,
+                                endGlyph = true, height = 56.dp
+                            ) {
+                                CallControlHub.tap(
+                                    context, card,
+                                    CallControlLogic.Control.END
+                                )
+                            }
+                        }
+                    }
+                }
+                return@Column
+            }
+
+            // Message bubble: weight-shrink so bottom rows can
+            // never clip (FIX426-A §4.1 anti-clip invariant).
+            val grouped = card.extra["msgLines"]
+                ?.takeIf { it.isNotBlank() }
+            val bubbleText = grouped ?: card.body.ifBlank { card.subtitle }
+            if (bubbleText.isNotBlank() && plan.bubbleMaxLines > 0) {
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    Modifier.fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color.White.copy(alpha = 0.065f))
+                        .border(
+                            1.dp, Color.White.copy(alpha = 0.09f),
+                            RoundedCornerShape(18.dp)
+                        )
+                        .combinedClickable(
+                            onClick = { openApp() },
+                            onLongClick = {
+                                val clipboard = context.getSystemService(
+                                    android.content.ClipboardManager::class.java
+                                )
+                                clipboard?.setPrimaryClip(
+                                    android.content.ClipData.newPlainText(
+                                        "message", bubbleText
+                                    )
+                                )
+                                Toast.makeText(
+                                    context, "Copied", Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        )
+                        .padding(horizontal = 14.dp, vertical = 11.dp)
+                ) {
+                    if (grouped != null) {
+                        Column {
+                            grouped.split("\n").forEach { line ->
+                                val sender = line.substringBefore(
+                                    ": ", ""
+                                )
+                                val rest = if (sender.isNotBlank()) {
+                                    line.substringAfter(": ")
+                                } else line
+                                Text(
+                                    buildAnnotatedString {
+                                        if (sender.isNotBlank()) {
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = accentLight,
+                                                    fontWeight =
+                                                        FontWeight.SemiBold
+                                                )
+                                            ) { append("$sender: ") }
+                                        }
+                                        append(rest)
+                                    },
+                                    style = cardText(
+                                        15f, FontWeight.Medium,
+                                        Color.White.copy(alpha = 0.96f)
+                                    ).copy(lineHeight = 20.sp),
+                                    maxLines = plan.bubbleEntryMaxLines,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            bubbleText,
+                            style = cardText(
+                                15f, FontWeight.Medium,
+                                Color.White.copy(alpha = 0.96f)
+                            ).copy(lineHeight = 20.sp),
+                            maxLines = plan.bubbleMaxLines,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+            } else if (bubbleText.isNotBlank()) {
+                Spacer(Modifier.weight(1f))
             }
-            val isCall = card.extra["call"] == "true"
-            if (isCall) {
-                // Dedicated answer/decline, semantic-matched, shown
-                // even condensed; never removed before confirmation.
-                val answer = card.actions.firstOrNull {
-                    ActionMatch.classify(it.label, it.semanticAction) ==
-                        ActionMatch.Kind.ANSWER
-                }
-                val decline = card.actions.firstOrNull {
-                    ActionMatch.classify(it.label, it.semanticAction) ==
-                        ActionMatch.Kind.DECLINE
-                }
-                if (answer != null || decline != null) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        if (decline != null) {
-                            PillActionButton(
-                                "Decline", Modifier.weight(1f),
-                                glyph = Glyph.CLOSE,
-                                bg = Color(0xFFD93025), id = "call_decline", height = 48.dp
-                            ) { fireActionConfirmed(context, card, decline) }
-                        }
-                        if (answer != null) {
-                            PillActionButton(
-                                "Answer", Modifier.weight(1f),
-                                glyph = Glyph.CALL,
-                                bg = Color(0xFF1D873B), id = "call_answer", height = 48.dp
-                            ) { fireActionConfirmed(context, card, answer) }
-                        }
-                    }
-                }
-            } else if (!condensed && otherActions.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+
+            if (plan.showActionRow && otherActions.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     otherActions.forEach { action ->
+                        val kind = ActionMatch.classify(
+                            action.label, action.semanticAction,
+                            action.iconName
+                        )
+                        val danger = kind == ActionMatch.Kind.DELETE
+                        val pillAccent = if (danger) {
+                            Color(0xFFFF6B61)
+                        } else accentLight
+                        val actionInteraction = remember(action.label) {
+                            MutableInteractionSource()
+                        }
+                        val actionBg by animateColorAsState(
+                            (if (danger) Color(0xFFD93025)
+                            else accent).copy(alpha = 0.15f),
+                            tween(240, easing = FastOutSlowIn),
+                            label = "actionPillBg"
+                        )
+                        val actionBorder by animateColorAsState(
+                            (if (danger) Color(0xFFD93025)
+                            else accent).copy(alpha = 0.35f),
+                            tween(240, easing = FastOutSlowIn),
+                            label = "actionPillBorder"
+                        )
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.noRippleClick("notif_action") {
-                                if (card.isPreview) {
-                                    IslandState.removeCard(card.id)
-                                } else {
-                                    // No remove-before-confirm: the
-                                    // listener removes the card when
-                                    // the notification actually goes.
-                                    fireAction(context, action, card.id)
+                            Modifier.height(44.dp)
+                                .then(
+                                    if (otherActions.size == 1) {
+                                        Modifier.widthIn(min = 132.dp)
+                                    } else Modifier.weight(1f)
+                                )
+                                .pressScale(actionInteraction)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(actionBg)
+                                .border(
+                                    1.dp, actionBorder,
+                                    RoundedCornerShape(22.dp)
+                                )
+                                .noRippleClick(
+                                    "notif_action", actionInteraction
+                                ) {
+                                    if (card.isPreview) {
+                                        IslandState.removeCard(card.id)
+                                    } else {
+                                        fireAction(
+                                            context, action, card.id
+                                        )
+                                    }
                                 }
-                            }
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
+                            when (kind) {
+                                ActionMatch.Kind.READ -> {
+                                    GlyphIcon(Glyph.CHECK, pillAccent, 15.dp)
+                                    Spacer(Modifier.width(5.dp))
+                                }
+                                ActionMatch.Kind.MUTE,
+                                ActionMatch.Kind.UNMUTE -> {
+                                    GlyphIcon(Glyph.MUTE, pillAccent, 15.dp)
+                                    Spacer(Modifier.width(5.dp))
+                                }
+                                ActionMatch.Kind.REPLY -> {
+                                    GlyphIcon(Glyph.REPLY, pillAccent, 15.dp)
+                                    Spacer(Modifier.width(5.dp))
+                                }
+                                ActionMatch.Kind.ARCHIVE -> {
+                                    ArchiveGlyph(pillAccent, 15.dp)
+                                    Spacer(Modifier.width(5.dp))
+                                }
+                                ActionMatch.Kind.DELETE -> {
+                                    GlyphIcon(Glyph.CLOSE, pillAccent, 14.dp)
+                                    Spacer(Modifier.width(5.dp))
+                                }
+                                else -> Unit
+                            }
                             Text(
                                 action.label,
-                                style = cardText(13.5f, FontWeight.SemiBold, card.accent)
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            GlyphIcon(
-                                if (action.label.contains("mute", true)) Glyph.MUTE
-                                else Glyph.READ,
-                                card.accent, 14.dp
+                                style = cardText(
+                                    13.5f, FontWeight.SemiBold, pillAccent
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
             }
-            if (!condensed && replyAction != null) {
-                Spacer(Modifier.weight(1f))
+
+            if (plan.showChoiceRow && replyAction != null) {
+                // Choice-only RemoteInput: real choice pills,
+                // never a fake typing field (FIX426-A §4.4).
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    replyAction.remoteInputChoices.take(3)
+                        .forEach { choice ->
+                            val choiceInteraction = remember(choice) {
+                                MutableInteractionSource()
+                            }
+                            val choiceBg by animateColorAsState(
+                                accent.copy(alpha = 0.15f),
+                                tween(240, easing = FastOutSlowIn),
+                                label = "choicePillBg"
+                            )
+                            val choiceBorder by animateColorAsState(
+                                accent.copy(alpha = 0.35f),
+                                tween(240, easing = FastOutSlowIn),
+                                label = "choicePillBorder"
+                            )
+                            Row(
+                                Modifier.height(44.dp).weight(1f)
+                                    .pressScale(choiceInteraction)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(choiceBg)
+                                    .border(
+                                        1.dp, choiceBorder,
+                                        RoundedCornerShape(22.dp)
+                                    )
+                                    .noRippleClick(
+                                        "reply_choice", choiceInteraction
+                                    ) {
+                                        if (card.isPreview) {
+                                            IslandState.removeCard(card.id)
+                                        } else if (!sendReply(
+                                                context, replyAction,
+                                                choice, card.id
+                                            )
+                                        ) {
+                                            Toast.makeText(
+                                                context,
+                                                "Reply could not be sent",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    choice,
+                                    style = cardText(
+                                        13.5f, FontWeight.SemiBold,
+                                        accentLight
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                }
+            }
+
+            if (plan.showReplyBar && replyAction != null) {
+                Spacer(Modifier.height(8.dp))
                 InlineReplyField(card, replyAction)
             }
         }
@@ -1576,62 +3256,236 @@ fun NotificationCard(card: CardData, condensed: Boolean) {
 }
 
 @Composable
+private fun CallGradientButton(
+    label: String,
+    modifier: Modifier,
+    top: Color,
+    bottom: Color,
+    endGlyph: Boolean,
+    height: androidx.compose.ui.unit.Dp = 58.dp,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val topColour by animateColorAsState(
+        top, tween(240, easing = FastOutSlowIn), label = "callBtnTop"
+    )
+    val bottomColour by animateColorAsState(
+        bottom, tween(240, easing = FastOutSlowIn),
+        label = "callBtnBottom"
+    )
+    Box(
+        modifier.height(height)
+            .pressScale(interaction, pressedScale = 0.97f)
+            .clip(RoundedCornerShape(50))
+            .background(
+                Brush.verticalGradient(listOf(topColour, bottomColour))
+            )
+            .noRippleClick(
+                "call_${label.lowercase()}", interaction
+            ) { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        AnimatedContent(
+            targetState = label to endGlyph,
+            transitionSpec = {
+                fadeIn(tween(180, easing = FastOutSlowIn)) togetherWith
+                    fadeOut(tween(120, easing = FastOutSlowIn))
+            },
+            label = "callBtnContent"
+        ) { (text, end) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (end) CallEndGlyph(Color.White, 20.dp)
+                else GlyphIcon(Glyph.CALL, Color.White, 20.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text,
+                    style = cardText(16f, FontWeight.SemiBold),
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallControlCircle(
+    label: String,
+    active: Boolean = false,
+    pending: Boolean = false,
+    size: androidx.compose.ui.unit.Dp = 56.dp,
+    showLabel: Boolean = true,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val bgColour by animateColorAsState(
+        targetValue = if (active) Color(0xFF34C759)
+        else Color.White.copy(alpha = 0.10f),
+        animationSpec = tween(240, easing = FastOutSlowIn),
+        label = "callCircleBg"
+    )
+    val borderColour by animateColorAsState(
+        targetValue = if (pending) Color.White.copy(alpha = 0.70f)
+        else Color.White.copy(alpha = 0.14f),
+        animationSpec = tween(200, easing = FastOutSlowIn),
+        label = "callCircleBorder"
+    )
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(size)
+                .pressScale(interaction)
+                .clip(CircleShape)
+                .background(bgColour)
+                .border(
+                    if (pending) 2.dp else 1.dp,
+                    borderColour,
+                    CircleShape
+                )
+                .noRippleClick(
+                    "call_${label.lowercase()}", interaction
+                ) {
+                    if (!pending) onClick()
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedContent(
+                targetState = label,
+                transitionSpec = {
+                    fadeIn(
+                        tween(180, easing = FastOutSlowIn)
+                    ) togetherWith fadeOut(
+                        tween(120, easing = FastOutSlowIn)
+                    )
+                },
+                label = "callCircleGlyph"
+            ) { current ->
+                when (current) {
+                    "Speaker" -> SpeakerGlyph(Color.White, 24.dp)
+                    "Hold", "Resume" ->
+                        GlyphIcon(Glyph.PAUSE, Color.White, 22.dp)
+                    "Muted" -> GlyphIcon(Glyph.MUTE, Color.White, 22.dp)
+                    else -> GlyphIcon(Glyph.MIC, Color.White, 22.dp)
+                }
+            }
+        }
+        if (showLabel) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                label,
+                style = cardText(
+                    10f, FontWeight.Medium, Color.White.copy(alpha = 0.75f)
+                )
+            )
+        }
+    }
+}
+
+@Composable
 private fun InlineReplyField(card: CardData, action: CardAction) {
     val context = LocalContext.current
-    var text by remember { mutableStateOf("") }
+    var text by remember(card.id, action.id, action.remoteInputKey) {
+        mutableStateOf("")
+    }
     val focusRequester = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    val borderColour by animateColorAsState(
+        targetValue = if (focused) card.accent.copy(alpha = 0.70f)
+        else Color.White.copy(alpha = 0.12f),
+        animationSpec = tween(200, easing = FastOutSlowIn),
+        label = "replyBorder"
+    )
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
-            Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFF1A2436))
-                .padding(horizontal = 14.dp)
+            Modifier.weight(1f).height(52.dp)
+                .clip(RoundedCornerShape(26.dp))
+                .background(Color.White.copy(alpha = 0.08f))
+                .border(1.dp, borderColour, RoundedCornerShape(26.dp))
+                .padding(horizontal = 18.dp)
                 .noRippleClick("reply_field") {
-                    // Tapping the field enters reply mode (focusable window
-                    // + keyboard relocation), then requests focus.
                     IslandState.setReplyCard(card.id)
-                    try { focusRequester.requestFocus() } catch (e: Exception) { /* ignore */ }
+                    try { focusRequester.requestFocus() }
+                    catch (e: Exception) { /* ignore */ }
                 },
             contentAlignment = Alignment.CenterStart
         ) {
-            if (text.isEmpty()) {
-                Text(
-                    action.remoteInputLabel?.takeIf { it.isNotBlank() } ?: "Message…",
-                    style = cardText(14f, FontWeight.Medium, Color.White.copy(alpha = 0.45f))
-                )
-            }
-            BasicTextField(
-                value = text,
-                onValueChange = { text = it },
-                textStyle = cardText(14f, FontWeight.Medium),
-                cursorBrush = SolidColor(card.accent),
-                modifier = Modifier.fillMaxWidth()
-                    .focusRequester(focusRequester)
-                    .onFocusChanged {
-                        if (it.isFocused) IslandState.setReplyCard(card.id)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GlyphIcon(Glyph.REPLY, accentLightOf(card.accent), 16.dp)
+                Spacer(Modifier.width(10.dp))
+                Box(Modifier.weight(1f)) {
+                    if (text.isEmpty()) {
+                        Text(
+                            action.remoteInputLabel
+                                ?.takeIf { it.isNotBlank() } ?: "Message…",
+                            style = cardText(
+                                14.5f, FontWeight.Medium,
+                                Color.White.copy(alpha = 0.45f)
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-            )
-        }
-        Spacer(Modifier.width(9.dp))
-        CircleButton(
-            Glyph.SEND, size = 40.dp,
-            bg = if (text.isNotBlank()) card.accent else Color(0xFF2A3446),
-            glyphSize = 17.dp, id = "reply_send"
-        ) {
-            if (text.isNotBlank()) {
-                if (card.isPreview) {
-                    IslandState.setReplyCard(null)
-                    IslandState.removeCard(card.id)
-                } else if (sendReply(context, action, text, card.id)) {
-                    text = ""
-                    IslandState.setReplyCard(null)
-                    // Card leaves when the notification updates/is
-                    // removed — not on our say-so.
-                } else {
-                    Toast.makeText(
-                        context, "Reply could not be sent", Toast.LENGTH_SHORT
-                    ).show()
+                    BasicTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        textStyle = cardText(
+                            15f, FontWeight.Medium,
+                            Color.White.copy(alpha = 0.96f)
+                        ),
+                cursorBrush = SolidColor(card.accent),
+                        modifier = Modifier.fillMaxWidth()
+                            .focusRequester(focusRequester)
+                            .onFocusChanged {
+                                focused = it.isFocused
+                                if (it.isFocused) {
+                                    IslandState.setReplyCard(card.id)
+                                }
+                            }
+                    )
                 }
             }
+        }
+        Spacer(Modifier.width(9.dp))
+        val sendBg by animateColorAsState(
+            targetValue = if (text.isNotBlank()) card.accent
+            else Color.White.copy(alpha = 0.10f),
+            animationSpec = tween(200, easing = FastOutSlowIn),
+            label = "replySend"
+        )
+        val sendInteraction = remember { MutableInteractionSource() }
+        Box(
+            Modifier.size(52.dp)
+                .pressScale(sendInteraction)
+                .clip(CircleShape)
+                .background(
+                    if (text.isNotBlank()) {
+                        Brush.verticalGradient(
+                            listOf(sendBg, accentDarkOf(card.accent))
+                        )
+                    } else Brush.verticalGradient(listOf(sendBg, sendBg))
+                )
+                .noRippleClick("reply_send", sendInteraction) {
+                    if (text.isNotBlank()) {
+                        if (card.isPreview) {
+                            IslandState.setReplyCard(null)
+                            IslandState.removeCard(card.id)
+                        } else if (sendReply(context, action, text, card.id)) {
+                            text = ""
+                            IslandState.setReplyCard(null)
+                        } else {
+                            Toast.makeText(
+                                context, "Reply could not be sent",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            GlyphIcon(
+                Glyph.SEND,
+                if (text.isNotBlank()) Color(0xFF06281A)
+                else Color.White.copy(alpha = 0.40f),
+                20.dp
+            )
         }
     }
 }
@@ -1652,8 +3506,16 @@ fun sendReply(
         val intent = Intent()
         val bundle = Bundle()
         bundle.putCharSequence(key, text)
+        val builder = RemoteInput.Builder(key)
+            .setLabel(action.remoteInputLabel)
+            .setAllowFreeFormInput(action.remoteInputAllowFreeForm)
+        if (action.remoteInputChoices.isNotEmpty()) {
+            builder.setChoices(
+                action.remoteInputChoices.toTypedArray()
+            )
+        }
         RemoteInput.addResultsToIntent(
-            arrayOf(RemoteInput.Builder(key).build()), intent, bundle
+            arrayOf(builder.build()), intent, bundle
         )
         pending.send(
             context, 0, intent,
@@ -1674,7 +3536,7 @@ fun sendReply(
     } catch (e: Exception) {
         DiagLog.log(
             DiagLog.STATE,
-            "reply send FAILED ${e.javaClass.simpleName}: ${e.message}"
+            "reply send FAILED ${e.javaClass.simpleName}"
         )
         false
     }
@@ -1703,7 +3565,7 @@ fun fireAction(
     if (pending == null) {
         DiagLog.log(
             DiagLog.STATE,
-            "fireAction FAILED null pendingIntent label=${action.label} " +
+            "fireAction FAILED null pendingIntent kind=${ActionMatch.classify(action.label, action.semanticAction, action.iconName)} " +
                 "card=${DiagLog.idHash(cardId)}"
         )
         return false
@@ -1714,7 +3576,7 @@ fun fireAction(
             { _, _, resultCode, _, _ ->
                 DiagLog.log(
                     DiagLog.STATE,
-                    "fireAction result=$resultCode label=${action.label} " +
+                    "fireAction result=$resultCode kind=${ActionMatch.classify(action.label, action.semanticAction, action.iconName)} " +
                         "card=${DiagLog.idHash(cardId)}"
                 )
             },
@@ -1723,15 +3585,15 @@ fun fireAction(
         )
         DiagLog.log(
             DiagLog.STATE,
-            "fireAction fired label=${action.label} " +
+            "fireAction fired kind=${ActionMatch.classify(action.label, action.semanticAction, action.iconName)} " +
                 "semantic=${action.semanticAction} card=${DiagLog.idHash(cardId)}"
         )
         true
     } catch (e: Exception) {
         DiagLog.log(
             DiagLog.STATE,
-            "fireAction FAILED label=${action.label} " +
-                "${e.javaClass.simpleName}: ${e.message}"
+            "fireAction FAILED kind=${ActionMatch.classify(action.label, action.semanticAction, action.iconName)} " +
+                "${e.javaClass.simpleName}"
         )
         false
     }
@@ -1769,7 +3631,7 @@ fun fireContentIntent(context: Context, card: CardData, id: String): Boolean {
     } catch (e: Exception) {
         DiagLog.log(
             DiagLog.STATE,
-            "contentIntent FAILED id=$id ${e.javaClass.simpleName}: ${e.message}"
+            "contentIntent FAILED id=$id ${e.javaClass.simpleName}"
         )
         false
     }
@@ -1777,12 +3639,15 @@ fun fireContentIntent(context: Context, card: CardData, id: String): Boolean {
 
 /**
  * Fire + confirmation watchdog: expect the listener repost/removal
- * within 1.5s. If the card is unchanged, log it, tell the user
+ * within 1.5s. If the card is unchanged, log it, tell the owner
  * honestly and open the app — never pretend it worked, never
  * remove the card ourselves.
  */
 fun fireActionConfirmed(context: Context, card: CardData, action: CardAction) {
-    val before = card.actions.map { it.label } to card.extra["paused"]
+    val before = Triple(
+        card.actions.map { it.label }, card.extra["paused"],
+        card.extra["anchorElapsedMs"]
+    )
     val sent = fireAction(context, action, card.id)
     if (!sent) {
         Toast.makeText(
@@ -1793,12 +3658,15 @@ fun fireActionConfirmed(context: Context, card: CardData, action: CardAction) {
     }
     Handler(Looper.getMainLooper()).postDelayed({
         val now = IslandState.state.value.cards.firstOrNull { it.id == card.id }
-        val unchanged = now != null &&
-            (now.actions.map { it.label } to now.extra["paused"]) == before &&
-            now.updatedAt == card.updatedAt
+        // updatedAt is NOT compared: every repost bumps it, which
+        // false-confirmed dead buttons (FIX424-CLOCK §5.5).
+        val unchanged = now != null && Triple(
+            now.actions.map { it.label }, now.extra["paused"],
+            now.extra["anchorElapsedMs"]
+        ) == before
         DiagLog.log(
             DiagLog.STATE,
-            "fireAction confirm label=${action.label} " +
+            "fireAction confirm kind=${ActionMatch.classify(action.label, action.semanticAction, action.iconName)} " +
                 "card=${DiagLog.idHash(card.id)} unchanged=$unchanged " +
                 "present=${now != null}"
         )

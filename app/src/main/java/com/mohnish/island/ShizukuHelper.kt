@@ -13,15 +13,45 @@ import java.util.concurrent.TimeUnit
  * Shizuku (uid 2000 shell identity) for: true Silent mode, adaptive
  * brightness override, hide-banners settings write, v4.2.2 torch
  * strength ladder + notification-channel downgrade.
- * UserService version 2 (v4.2.2 AIDL methods) so a stale v1 shell
+ * UserService version 3 (v4.2.6 callControl AIDL) so a stale shell
  * process is never reused.
  */
 object ShizukuHelper {
-    fun isRunning(): Boolean = try { Shizuku.pingBinder() } catch (e: Exception) { false }
+    /** v4.2.8: serialize ALL one-shot shell use. Concurrent binds
+     *  to the one shared shell process, each unbinding
+     *  remove=true, killed each other -> bind timeout +
+     *  DeadObjectException on the owner phone. */
+    val shellLock = Any()
+    @Volatile private var lastBindPhaseFailure = false
+    @Volatile private var deadListenerInstalled = false
+    private val deadHooks = mutableListOf<() -> Unit>()
+
+    fun addBinderDeadHook(hook: () -> Unit) {
+        synchronized(deadHooks) {
+            deadHooks.clear(); deadHooks += hook
+        }
+        if (deadListenerInstalled) return
+        deadListenerInstalled = true
+        try {
+            Shizuku.addBinderDeadListener {
+                DiagLog.log(DiagLog.SOURCE, "shizuku binder dead")
+                val hooks = synchronized(deadHooks) { deadHooks.toList() }
+                hooks.forEach { try { it() } catch (t: Throwable) { } }
+            }
+        } catch (t: Throwable) {
+            deadListenerInstalled = false
+            DiagLog.log(
+                DiagLog.SOURCE,
+                "shizuku dead listener FAILED ${t.javaClass.simpleName}"
+            )
+        }
+    }
+
+    fun isRunning(): Boolean = try { Shizuku.pingBinder() } catch (t: Throwable) { false }
 
     fun isGranted(): Boolean = try {
         Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-    } catch (e: Exception) { false }
+    } catch (t: Throwable) { false }
 
     fun isReady(): Boolean = isRunning() && isGranted()
 
@@ -32,7 +62,7 @@ object ShizukuHelper {
     private fun userServiceArgs(context: Context) = Shizuku.UserServiceArgs(
         ComponentName(context.applicationContext, ShellService::class.java)
     ).daemon(false).processNameSuffix("shell").debuggable(false)
-        .version(2).tag("mohnish-island-shell")
+        .version(3).tag("mohnish-island-shell")
 
     /**
      * Blocking one-shot service call; call off main thread.
@@ -43,37 +73,79 @@ object ShizukuHelper {
     fun <T> withService(
         context: Context, timeoutMs: Long = 4_000,
         block: (IShellService) -> T
-    ): T? {
-        if (!isReady()) return null
+    ): T? = synchronized(shellLock) {
+        // One retry on dead-object / bind timeout (v4.2.8).
+        var result: T? = null
+        var attempt = 0
+        while (attempt < 2) {
+            attempt++
+            val outcome = withServiceOnce(context, timeoutMs, block)
+            if (outcome.first) { result = outcome.second; break }
+            // Never re-run block after it may have partially run:
+            // only bind-phase failures are retryable.
+            if (!lastBindPhaseFailure) break
+            if (attempt < 2 && isReady()) {
+                DiagLog.log(
+                    DiagLog.SOURCE,
+                    "shizuku withService retry attempt=$attempt"
+                )
+                try { Thread.sleep(400) } catch (e: Exception) { }
+            } else break
+        }
+        result
+    }
+
+    /** Returns (success, value). Failure = timeout/dead/not-ready. */
+    private fun <T> withServiceOnce(
+        context: Context, timeoutMs: Long,
+        block: (IShellService) -> T
+    ): Pair<Boolean, T?> {
+        lastBindPhaseFailure = true
+        if (!isReady()) return false to null
         val latch = CountDownLatch(1)
-        var service: IShellService? = null
+        val serviceRef = java.util.concurrent.atomic.AtomicReference<IShellService?>(null)
+        val bindFailedRef = java.util.concurrent.atomic.AtomicBoolean(false)
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                service = IShellService.Stub.asInterface(binder)
+                serviceRef.set(IShellService.Stub.asInterface(binder))
                 latch.countDown()
             }
-            override fun onServiceDisconnected(name: ComponentName?) { service = null }
+            override fun onServiceDisconnected(name: ComponentName?) {
+                serviceRef.set(null); bindFailedRef.set(true); latch.countDown()
+            }
+            override fun onBindingDied(name: ComponentName?) {
+                bindFailedRef.set(true); latch.countDown()
+            }
+            override fun onNullBinding(name: ComponentName?) {
+                bindFailedRef.set(true); latch.countDown()
+            }
         }
         val args = userServiceArgs(context)
         return try {
             Shizuku.bindUserService(args, connection)
-            if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+            if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS) ||
+                bindFailedRef.get()
+            ) {
                 try { Shizuku.unbindUserService(args, connection, true) } catch (e: Exception) {}
-                DiagLog.log(DiagLog.SOURCE, "shizuku bind timeout ${timeoutMs}ms")
-                return null
+                DiagLog.log(
+                    DiagLog.SOURCE,
+                    "shizuku bind ${if (bindFailedRef.get()) "died" else "timeout ${timeoutMs}ms"}"
+                )
+                return false to null
             }
-            val svc = service ?: return null
+            val svc = serviceRef.get() ?: return false to null
+            lastBindPhaseFailure = false
             try {
-                block(svc)
+                true to block(svc)
             } finally {
                 try { Shizuku.unbindUserService(args, connection, true) } catch (e: Exception) {}
             }
         } catch (e: Exception) {
             DiagLog.log(
                 DiagLog.SOURCE,
-                "shizuku withService FAILED ${e.javaClass.simpleName}: ${e.message}"
+                "shizuku withService FAILED ${e.javaClass.simpleName}"
             )
-            null
+            false to null
         }
     }
 
@@ -81,28 +153,41 @@ object ShizukuHelper {
     fun exec(context: Context, command: String, timeoutMs: Long = 4_000): String? =
         withService(context, timeoutMs) { it.exec(command) }
 
-    private var binderListenerRegistered = false
-
-    /** Reconcile hook: Shizuku starting after our process must
-     *  re-apply desired state (banner hole 1, v4.2.2). */
-    fun addBinderReceivedHook(context: Context, onReceived: () -> Unit) {
-        if (binderListenerRegistered) return
-        binderListenerRegistered = true
-        val app = context.applicationContext
-        try {
-            Shizuku.addBinderReceivedListenerSticky {
-                DiagLog.log(DiagLog.SOURCE, "shizuku binder received")
-                try { onReceived() } catch (e: Exception) { /* ignore */ }
-            }
-            DiagLog.log(DiagLog.SOURCE, "shizuku binder listener registered")
-        } catch (e: Exception) {
-            binderListenerRegistered = false
+    /**
+     * Reconcile hooks: Shizuku starting after our process must
+     * re-apply desired state (banner + call companion).
+     *
+     * v4.2.7: keyed + idempotent (see BinderHookRegistry). The
+     * v4.2.6 unkeyed version appended on every call and fired a
+     * late registrant synchronously, which made the
+     * self-re-registering HeadsUp hook recurse to
+     * StackOverflowError on launch whenever Shizuku was running.
+     * An already-registered key now returns immediately and
+     * fires nothing; sticky fire happens only on the first
+     * registration of a key ("headsup" / "companion").
+     */
+    private val binderHooks = BinderHookRegistry(
+        isRunning = { isRunning() },
+        onError = { t ->
             DiagLog.log(
                 DiagLog.SOURCE,
-                "shizuku binder listener FAILED ${e.javaClass.simpleName}"
+                "shizuku binder hook FAILED ${t.javaClass.simpleName}: " +
+                    "(anchor skipped, safe mode)"
             )
         }
-        @Suppress("UNUSED_EXPRESSION") app
+    )
+
+    fun addBinderReceivedHook(
+        context: Context, key: String, onReceived: () -> Unit
+    ) {
+        @Suppress("UNUSED_EXPRESSION") context.applicationContext
+        binderHooks.register(key, onReceived) { fireAll ->
+            Shizuku.addBinderReceivedListenerSticky {
+                DiagLog.log(DiagLog.SOURCE, "shizuku binder received")
+                fireAll()
+            }
+            DiagLog.log(DiagLog.SOURCE, "shizuku binder listener registered")
+        }
     }
 
     fun setSilent(context: Context) {
@@ -154,13 +239,13 @@ object TorchShellClient {
             }
             val a = Shizuku.UserServiceArgs(
                 ComponentName(context.applicationContext, ShellService::class.java)
-            ).daemon(false).processNameSuffix("shell").debuggable(false)
-                .version(2).tag("mohnish-island-shell")
+            ).daemon(false).processNameSuffix("torch").debuggable(false)
+                .version(3).tag("mohnish-island-torch")
             return try {
                 val t0 = System.currentTimeMillis()
                 Shizuku.bindUserService(a, conn)
                 if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-                    DiagLog.log(DiagLog.TORCH, "torchprobe shell bind timeout")
+                    DiagLog.log(DiagLog.TORCH, "probe422 shell bind timeout")
                     try { Shizuku.unbindUserService(a, conn, true) } catch (e: Exception) {}
                     null
                 } else {
@@ -168,14 +253,14 @@ object TorchShellClient {
                     args = a
                     DiagLog.log(
                         DiagLog.TORCH,
-                        "torchprobe shell bound ms=${System.currentTimeMillis() - t0}"
+                        "probe422 shell bound ms=${System.currentTimeMillis() - t0}"
                     )
                     service
                 }
             } catch (e: Exception) {
                 DiagLog.log(
                     DiagLog.TORCH,
-                    "torchprobe shell bind FAILED ${e.javaClass.simpleName}: ${e.message}"
+                    "probe422 shell bind FAILED ${e.javaClass.simpleName}"
                 )
                 null
             }

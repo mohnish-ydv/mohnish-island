@@ -5,21 +5,64 @@ import android.content.SharedPreferences
 
 /** All preferences, keys/defaults transcribed from the feature spec. */
 object Prefs {
-    private lateinit var sp: SharedPreferences
+    @Volatile private var spRef: SharedPreferences? = null
+
+    // Null-safe: before init (or if init failed under LaunchGuard)
+    // every read returns its default and writes land in memory,
+    // instead of UninitializedPropertyAccessException crash-looping
+    // a listener/a11y bind. init() swaps in the real store.
+    private val fallback = InMemorySharedPreferences()
+    private val sp: SharedPreferences get() = spRef ?: fallback
 
     fun init(context: Context) {
-        if (!::sp.isInitialized) {
-            sp = context.applicationContext.getSharedPreferences(
-                "expressive_island_preferences", Context.MODE_PRIVATE
-            )
-            migrateCalibration()
+        if (spRef != null) return
+        synchronized(this) {
+            if (spRef != null) return
+            try {
+                val real = context.applicationContext
+                    .getSharedPreferences(
+                        "expressive_island_preferences",
+                        Context.MODE_PRIVATE
+                    )
+                // Writes made against the in-memory fallback
+                // before init landed are newer than disk; carry
+                // them over instead of silently reverting them
+                // (QA v4.2.10).
+                val pending = fallback.all
+                if (pending.isNotEmpty()) {
+                    val editor = real.edit()
+                    for ((k, v) in pending) when (v) {
+                        is Boolean -> editor.putBoolean(k, v)
+                        is Int -> editor.putInt(k, v)
+                        is Long -> editor.putLong(k, v)
+                        is Float -> editor.putFloat(k, v)
+                        is String -> editor.putString(k, v)
+                        is Set<*> -> editor.putStringSet(
+                            k, v.filterIsInstance<String>().toSet()
+                        )
+                    }
+                    editor.apply()
+                }
+                spRef = real
+                migrateCalibration()
+                migrateThemeMode()
+            } catch (t: Throwable) {
+                spRef = null // stay on in-memory defaults
+                try {
+                    DiagLog.log(
+                        DiagLog.STATE,
+                        "prefs init FAILED ${t.javaClass.simpleName} " +
+                            "(in-memory defaults)"
+                    )
+                } catch (ignored: Throwable) { }
+            }
         }
     }
 
     /**
      * v4.1 calibration model change: base pill geometry is baked in
      * (136 x 41dp, uniform v4.2.2) and calibration values are pure deltas from 0.
-     * Stored v4.0.x values (which shrank the user's pill to ~100x32dp
+     * Stored v4.0.x values (which shrank the owner's pill to ~100x32dp
      * and pushed cards over the status bar) are reset once.
      */
     private fun migrateCalibration() {
@@ -35,6 +78,27 @@ object Prefs {
                 .remove("calibration_${profile}_expanded_below_status")
         }
         e.putInt("calibration_version", 2).apply()
+    }
+
+    /**
+     * v4.2.11: the Appearance Theme row was dead before (written,
+     * never read), so any stored Light/Dark was not a real choice.
+     * Reset to System once so system dark/light drives every
+     * settings screen; choices made after this are kept.
+     */
+    private fun migrateThemeMode() {
+        val version = sp.getInt("theme_mode_migration_v4211", 0)
+        if (version >= 1) return
+        sp.edit()
+            .putString(
+                "theme_mode",
+                SettingsThemeLogic.migratedMode(
+                    sp.getString("theme_mode", "System") ?: "System",
+                    version
+                )
+            )
+            .putInt("theme_mode_migration_v4211", 1)
+            .apply()
     }
 
     // ---- ColorOS keep-alive checklist (user-confirmed where no API) ----
@@ -54,6 +118,24 @@ object Prefs {
         set(v) = sp.edit().putBoolean("master_enabled", v).apply()
 
     fun integrationEnabled(key: String): Boolean = sp.getBoolean("${key}_enabled", true)
+
+    /** Message alerts used to share the "gravl" key (that key is
+     *  now the Gravl rest timer). Until the owner touches the new
+     *  Message alerts switch, respect their old Gravl toggle so an
+     *  upgrade never silently re-enables message cards. */
+    fun messageAlertsEnabled(): Boolean =
+        if (sp.contains("message_alerts_enabled")) {
+            sp.getBoolean("message_alerts_enabled", true)
+        } else {
+            sp.getBoolean("gravl_enabled", true)
+        }
+
+    /** A nav candidate was seen while Directions was off (v4.2.5):
+     *  surfaced in Live activities so the off switch is never a
+     *  silent cliff. */
+    var navSeenWhileOff: Boolean
+        get() = sp.getBoolean("nav_seen_while_off", false)
+        set(v) = sp.edit().putBoolean("nav_seen_while_off", v).apply()
     fun setIntegrationEnabled(key: String, v: Boolean) =
         sp.edit().putBoolean("${key}_enabled", v).apply()
 
@@ -98,7 +180,7 @@ object Prefs {
         get() = sp.getString("adaptive_burn_in_level", "Balanced") ?: "Balanced"
         set(v) = sp.edit().putString("adaptive_burn_in_level", v).apply()
 
-    // v4.2.1 user order: ON unless explicitly turned off. contains()
+    // v4.2.1 owner order: ON unless explicitly turned off. contains()
     // distinguishes never-chosen (absent -> ON/all apps) from an
     // explicit stored choice, which is respected exactly on upgrade.
     var notificationsEnabled: Boolean
@@ -242,6 +324,33 @@ object Prefs {
         get() = sp.getStringSet("bluetooth_excluded_device_names", emptySet()) ?: emptySet()
         set(v) = sp.edit().putStringSet("bluetooth_excluded_device_names", v).apply()
 
+    /** Per-device Bluetooth type override (address -> BtKind
+     *  name). Internal key only; never displayed or logged. */
+    fun btTypeOverride(address: String): BtKind? {
+        val stored = sp.getString("bt_type_overrides", "") ?: ""
+        return stored.split(";").firstNotNullOfOrNull { entry ->
+            val parts = entry.split("=", limit = 2)
+            if (parts.size == 2 && parts[0] == address) {
+                BtKind.entries.firstOrNull { it.name == parts[1] }
+            } else null
+        }
+    }
+
+    fun setBtTypeOverride(address: String, kind: BtKind?) {
+        val kept = (sp.getString("bt_type_overrides", "") ?: "")
+            .split(";").filter {
+                it.isNotBlank() && !it.startsWith("$address=")
+            }.toMutableList()
+        if (kind != null) kept.add("$address=${kind.name}")
+        sp.edit().putString(
+            "bt_type_overrides", kept.joinToString(";")
+        ).apply()
+    }
+
+    var hideBtNames: Boolean
+        get() = sp.getBoolean("hide_bt_names", false)
+        set(v) = sp.edit().putBoolean("hide_bt_names", v).apply()
+
     // ---- Calibration profiles ----
     /** Pure deltas from the baked-in base geometry (v4.1 model). */
     data class Calibration(
@@ -277,18 +386,20 @@ object Prefs {
     }
 
     val DEFAULT_ORDER = listOf(
-        "media", "gravl", "navigation", "flashlight", "clock",
-        "charging", "sports_score", "voice_recorder", "progress_indication",
+        "media", "gravl", "message_alerts", "navigation", "flashlight", "clock",
+        "screen_recording", "charging", "sports_score", "voice_recorder", "progress_indication",
         "volume", "widget"
     )
 
     /** Integration display rows: key to display name. */
     val INTEGRATIONS = listOf(
         "media" to "Music",
-        "gravl" to "Message alerts",
+        "gravl" to "Gravl",
+        "message_alerts" to "Message alerts",
         "navigation" to "Directions",
         "flashlight" to "Torch",
         "clock" to "Timer & stopwatch",
+        "screen_recording" to "Screen recording",
         "charging" to "Charging",
         "sports_score" to "Live score",
         "voice_recorder" to "Voice recorder",
@@ -296,4 +407,59 @@ object Prefs {
         "volume" to "Volume",
         "widget" to "Widget"
     )
+}
+
+/** Map-backed SharedPreferences used only until real init lands. */
+internal class InMemorySharedPreferences : SharedPreferences {
+    private val map = mutableMapOf<String, Any?>()
+    override fun getAll(): MutableMap<String, *> =
+        synchronized(map) { HashMap(map) }
+    override fun getString(key: String, defValue: String?): String? =
+        map[key] as? String ?: defValue
+    @Suppress("UNCHECKED_CAST")
+    override fun getStringSet(
+        key: String, defValues: MutableSet<String>?
+    ): MutableSet<String>? =
+        (map[key] as? Set<String>)?.toMutableSet() ?: defValues
+    override fun getInt(key: String, defValue: Int): Int =
+        map[key] as? Int ?: defValue
+    override fun getLong(key: String, defValue: Long): Long =
+        map[key] as? Long ?: defValue
+    override fun getFloat(key: String, defValue: Float): Float =
+        map[key] as? Float ?: defValue
+    override fun getBoolean(key: String, defValue: Boolean): Boolean =
+        map[key] as? Boolean ?: defValue
+    override fun contains(key: String): Boolean = map.containsKey(key)
+    override fun edit(): SharedPreferences.Editor = Editor()
+    override fun registerOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener?
+    ) { }
+    override fun unregisterOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener?
+    ) { }
+
+    private inner class Editor : SharedPreferences.Editor {
+        private val pending = mutableMapOf<String, Any?>()
+        private var clearAll = false
+        override fun putString(k: String, v: String?) = apply { pending[k] = v }
+        override fun putStringSet(k: String, v: MutableSet<String>?) =
+            apply { pending[k] = v?.toSet() }
+        override fun putInt(k: String, v: Int) = apply { pending[k] = v }
+        override fun putLong(k: String, v: Long) = apply { pending[k] = v }
+        override fun putFloat(k: String, v: Float) = apply { pending[k] = v }
+        override fun putBoolean(k: String, v: Boolean) =
+            apply { pending[k] = v }
+        override fun remove(k: String) = apply { pending[k] = null }
+        override fun clear() = apply { clearAll = true }
+        override fun commit(): Boolean { applyChanges(); return true }
+        override fun apply() { applyChanges() }
+        private fun applyChanges() {
+            synchronized(map) {
+                if (clearAll) map.clear()
+                for ((k, v) in pending) {
+                    if (v == null) map.remove(k) else map[k] = v
+                }
+            }
+        }
+    }
 }

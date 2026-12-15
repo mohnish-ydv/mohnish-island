@@ -12,19 +12,30 @@ android {
         applicationId = "com.mohnish.island"
         minSdk = 28
         targetSdk = 35
-        versionCode = 414
-        versionName = "4.2.2"
+        versionCode = 423
+        versionName = "4.2.11"
     }
 
+    // Release signing is optional and read from the environment so no
+    // keystore or password ever lives in this repository:
+    //   KEYSTORE_PATH, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
+    val keystorePath = System.getenv("KEYSTORE_PATH")
+    signingConfigs {
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
 
     buildTypes {
-        debug {
-        }
         release {
-            // No release signing config is committed. Add your own
-            // keystore locally (see README) before distributing.
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -53,7 +64,6 @@ android {
         }
     }
 }
-
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2025.01.00")

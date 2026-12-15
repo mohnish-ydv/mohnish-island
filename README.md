@@ -1,148 +1,142 @@
 # Mohnish Island
 
-A Dynamic Island–style live activity pill for Android. A small black pill
-sits at the top of your screen and shows what is happening right now —
-music, charging, calls, timers, downloads and more. Tap it and it opens
-into a card with controls. Swipe to move between activities.
+A Dynamic Island-style live activity pill for Android. A small black pill
+sits at the top of your screen and shows what is happening right now -
+music, charging, calls, timers, navigation, downloads and more. Tap it
+and it opens into a card with real controls. Swipe to move between
+activities, swipe a card away to dismiss it.
 
-Built with Kotlin and Jetpack Compose. Personal project, still in
-active development.
+Built with Kotlin and Jetpack Compose. Free and open source - every
+feature unlocked, no ads, no account, no tracking.
 
-<!-- TODO(owner): add screenshots, then uncomment
+<!-- Screenshots: add PNGs under docs/screenshots/ and uncomment.
 <p align="center">
   <img src="docs/screenshots/pill-music.png" width="240" alt="Music pill">
   <img src="docs/screenshots/card-charging.png" width="240" alt="Charging card">
-  <img src="docs/screenshots/card-notifications.png" width="240" alt="Notification cards">
+  <img src="docs/screenshots/settings.png" width="240" alt="Settings">
 </p>
 -->
-_Screenshots coming soon — see `docs/screenshots/`._
 
 ## Features
 
 **Live cards** (tap the pill to open, swipe to switch):
 
-- Music — album art, play/pause, next/previous, seek bar
-- Charging — battery level, charging speed, time to full
-- Notifications — read, reply inline, swipe away; optionally hide the
-  phone's own banner so only the island shows
-- Calls, navigation, sports scores, voice recorder
-- Timer and stopwatch — pause, resume and lap from the island
-- Flashlight — on/off and brightness where the phone supports levels
-- Volume and brightness sliders
-- Downloads, uploads and other progress (orders, file transfers)
-- A home-screen widget, shown as an island card
+- **Music** - album art, play/pause, next/previous, wavy seek bar
+- **Charging** - battery level with perimeter arc, real watts/volts,
+  temperature, time to full
+- **Notifications** - read and reply inline, swipe away; optionally hide
+  the phone's own banner so only the island shows. Only fresh messages
+  appear; old unread ones are never resurfaced
+- **Calls** - answer/decline, end, speaker, mute and hold where the
+  phone allows it
+- **Navigation** - turn arrow, distance, ETA (Google Maps)
+- **Screen recording** - elapsed time with working pause/resume/end
+- **Voice recording** - red waveform pill and card
+- **Timer & stopwatch** - pause, resume and lap from the island
+- **Flashlight** - on/off and brightness levels where supported
+- **Bluetooth** - buds, headphones, speaker, watch, keyboard, mouse,
+  gamepad and more animate in when they connect
+- Volume/brightness, downloads/uploads and other progress, sports
+  scores, and a home-screen widget shown as an island card
 
-**Small alerts** (brief pill, then gone): low battery, Wi-Fi and
-Bluetooth connect/disconnect, headphones, airplane mode, hotspot, VPN,
-Do Not Disturb, dark theme, auto-rotate, silent/vibrate/sound profile,
-USB connected, phone unlocked, app updated.
+**Quick alerts** - a brief animated pill, then gone: low battery (the
+battery drains inside the pill), Wi-Fi, Bluetooth, airplane mode,
+hotspot, VPN, Do Not Disturb, silent/vibrate, unlock, app updated (the
+arrow becomes a tick), and more. A new alert replaces the current one
+instantly.
 
 **Behaviour:**
 
-- Status pills (music, charging, downloads) stay until the task ends.
-  Notification pills go away after the display time you choose.
-- Built to survive: restarts itself after reboot and after being
-  swiped from Recents, as far as your phone's battery manager allows.
+- Every collapsed pill is exactly the same size, whatever it shows.
+- Status pills (music, charging, recording) stay until the task ends;
+  notification pills leave after the display time you choose.
+- Live cards dismiss in two steps (swipe, then tap Dismiss) so you
+  never lose one by accident. Notification cards swipe away directly.
+- Settings follow your phone's light/dark theme on every screen.
+- Built to survive reboot and Recents swipe as far as your phone's
+  battery manager allows; the app walks you through the settings.
 
 ## Install
 
-There is no Play Store release yet. Build it yourself (below) or install
-an APK from the project's releases page when one is published.
-
-Requirements: Android 9 (API 28) or newer. Developed and tested mainly
-on an OPPO phone running ColorOS; other brands should work but are
-less tested, and aggressive battery managers may need the in-app
+Requirements: **Android 9 (API 28) or newer.** Developed and tested
+mainly on an OPPO phone running ColorOS; other brands should work but
+are less tested, and aggressive battery managers may need the in-app
 "Keep island running" steps.
+
+There is no Play Store release yet. Install an APK from this project's
+Releases page when one is published, or build it yourself below.
 
 ## Permissions, in simple words
 
-The app only works if it can see what is happening on your phone and
-draw the pill over other apps. Nothing you do leaves your phone — the
-app makes no network calls.
+The island only works if it can see what is happening on your phone and
+draw the pill over other apps:
 
-| Permission | Why it is needed |
+| Permission | Why |
 |---|---|
-| Display over other apps | Draws the pill on top of other apps. |
-| Notification access | Reads notifications so they can show in the island, and powers call, navigation, sports and progress cards. |
-| Accessibility service | Draws the island smoothly, keeps the timer card in sync, and takes screenshots only when you tap that button. It does not read your screen content for anything else. |
-| Notifications (post) | Shows its own small "island is running" notification, which Android requires for a foreground service. |
-| Ignore battery optimisation | Stops the phone from killing the island in the background. |
-| Start on boot | Brings the island back after you restart your phone. |
-| Bluetooth | Shows headphone/device connected alerts. |
-| Wi-Fi / network state | Shows Wi-Fi and VPN connected alerts. |
-| Modify system settings | Lets the volume and brightness sliders actually change volume and brightness. |
-| Exact alarms | Wakes the island at the right moment for timers. |
-| Vibrate | Small haptic feedback when you tap the pill. |
-| Query all packages | Shows the correct app name and icon on notification cards. |
-| Internet | Declared but not used to send or receive data; the app has no network code. |
+| Display over other apps | Draws the pill |
+| Notification access | Shows notifications, music, calls, navigation in the island |
+| Accessibility service | Detects torch/recording state, taps recorder controls, keeps the pill alive |
+| Bluetooth | Connect/disconnect alerts |
+| Modify system settings (optional) | Hides the phone's banner so only the island shows |
 
-**Optional, for two extra features:**
+**Shizuku (optional, recommended):** a few things Android does not let
+normal apps do - hiding phone banners permanently, silent-mode and
+brightness overrides, call hold. If you run
+[Shizuku](https://shizuku.rikka.app/), grant it once and the app uses it
+quietly; everything else works without it, and the app tells you
+honestly when a control is unavailable instead of showing a dead button.
 
-- **Hide phone banners** needs one extra grant so the island can turn
-  off Android's heads-up banners (and turn them back on when you
-  switch the feature off). Either connect [Shizuku](https://shizuku.rikka.app/)
-  once, or run this one ADB command from a computer:
+## Privacy
 
-  ```
-  adb shell pm grant com.mohnish.island android.permission.WRITE_SECURE_SETTINGS
-  ```
-
-- **Shizuku** (optional) also enables true silent mode and a couple of
-  brightness/flashlight controls that normal apps cannot reach.
-  Everything else works without it.
+Nothing leaves your phone. The app has **no internet permission**, no
+analytics and no account. Notification text is shown on your screen and
+never logged; the built-in "Share diagnostics" report contains only
+structure (counts, states, timings), never message content, names or
+numbers.
 
 ## Build from source
 
-You need JDK 17 and the Android SDK (platform 35). Android Studio
-works, or use the command line:
+You need JDK 17 and the Android SDK (API 35).
 
 ```bash
-git clone <this-repo-url>
+git clone https://github.com/<owner>/mohnish-island.git
 cd mohnish-island
-./gradlew assembleDebug
+./gradlew testDebugUnitTest   # unit tests
+./gradlew assembleDebug       # debug APK
 ```
 
-The APK is created at `app/build/outputs/apk/debug/`.
-Install it with `./gradlew installDebug` or `adb install <apk>`.
+The debug APK lands in `app/build/outputs/apk/debug/`.
 
-Run the unit tests with:
+Release builds are unsigned unless you provide your own keystore via
+environment variables (nothing secret belongs in this repo):
 
 ```bash
-./gradlew testDebugUnitTest
+KEYSTORE_PATH=/path/to/keystore.jks \
+KEYSTORE_PASSWORD=... KEY_ALIAS=... KEY_PASSWORD=... \
+./gradlew assembleRelease
 ```
 
-Release builds (`./gradlew assembleRelease`) are minified but **not
-signed** — no signing key is committed to this repo. Add your own
-keystore and signing config locally before distributing a release APK.
+Note: a self-built APK is signed with your key, so it will not install
+over an official release APK - uninstall first, or stick to one source.
 
-## Project layout
+## Roadmap
 
-Single-module Android app (`app/`), package `com.mohnish.island`.
+- More OEM testing (Samsung, Pixel, Xiaomi)
+- Play Store release
+- Per-app pill styles and more quick-alert animations
 
-- `OverlayController.kt` — the two overlay windows and all gestures
-- `IslandState.kt` / `Logic.kt` — card stack, ordering and pure logic
-  (unit-tested in `app/src/test/`)
-- `IslandCards.kt` / `IslandPill.kt` — card and pill UI
-- `Sources.kt` / `CapsuleHub.kt` / `MediaSource.kt` — live data sources
-  (charging, flashlight, volume, music, system events)
-- `GravlNotificationListenerService.kt` — notification cards
-- `SettingsUi.kt` — the settings app
-- `DiagLog.kt` — on-device diagnostic log ("Share diagnostics" in
-  settings). It records event types and counts only — never message
-  content — and stays on your phone unless you share it yourself.
+## Contributing
 
-## Status
-
-Honest status: this is a personal project under active development,
-currently around version 4.2.x. It is used daily on the developer's
-phone, but it is not finished or polished for every device. Expect
-rough edges on brands other than OPPO/ColorOS, and expect some
-features (flashlight levels, banner hiding) to depend on what your
-phone allows. Bug reports with the in-app diagnostics attached help a
-lot.
+Issues and pull requests are welcome - see
+[CONTRIBUTING.md](CONTRIBUTING.md). Please keep UI text simple and
+minimal, and never add a button that does not truly work.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Third-party components (Plus Jakarta
-Sans font, Material Symbols icons, Shizuku API, AndroidX/Compose) keep
-their own licenses; see [NOTICE](NOTICE).
+[MIT](LICENSE) (c) 2026 Mohnish. Third-party components keep their own
+licenses - see [NOTICE](NOTICE).
+
+Mohnish Island is an original, independent project. It is not
+affiliated with, endorsed by, or derived from the source code of
+Expressive Island, Apple Inc., or any other Dynamic Island product;
+"Dynamic Island" is a trademark of Apple Inc.

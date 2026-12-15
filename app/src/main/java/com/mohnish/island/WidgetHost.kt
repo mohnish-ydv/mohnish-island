@@ -31,7 +31,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -76,19 +75,29 @@ class WidgetConfigActivity : ComponentActivity() {
         manager = AppWidgetManager.getInstance(this)
         val providers = manager.installedProviders
             .sortedBy { it.loadLabel(packageManager).lowercase() }
+        SettingsThemeState.sync()
         setContent {
+          MohnishIslandTheme {
+            val palette = LocalSettingsPalette.current
             var query by remember { mutableStateOf("") }
             Column(
-                Modifier.fillMaxSize().background(Color(0xFFF7F8FA)).padding(20.dp)
+                Modifier.fillMaxSize().background(palette.bg)
+                    .padding(
+                        start = 20.dp, end = 20.dp,
+                        top = 48.dp, bottom = 20.dp
+                    )
             ) {
-                Text("Choose widget", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "Choose widget", fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold, color = palette.text
+                )
                 Spacer(Modifier.height(14.dp))
                 SettingsSearchField(query, "Search widgets") { query = it }
                 Spacer(Modifier.height(10.dp))
                 if (Prefs.selectedWidgetId != 0) {
                     Row(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                            .background(Color.White)
+                            .background(palette.card)
                             .clickable {
                                 try { host.deleteAppWidgetId(Prefs.selectedWidgetId) }
                                 catch (e: Exception) { /* ignore */ }
@@ -97,7 +106,10 @@ class WidgetConfigActivity : ComponentActivity() {
                             }
                             .padding(16.dp)
                     ) {
-                        Text("No widget", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "No widget", color = palette.text,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                     Spacer(Modifier.height(10.dp))
                 }
@@ -109,18 +121,21 @@ class WidgetConfigActivity : ComponentActivity() {
                     }) { info ->
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                                .clip(RoundedCornerShape(18.dp)).background(Color.White)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(palette.card)
                                 .clickable { bindWidget(info) }
                                 .padding(16.dp)
                         ) {
                             Text(
                                 info.loadLabel(packageManager),
+                                color = palette.text,
                                 fontWeight = FontWeight.Medium, fontSize = 16.sp
                             )
                         }
                     }
                 }
             }
+          }
         }
     }
 

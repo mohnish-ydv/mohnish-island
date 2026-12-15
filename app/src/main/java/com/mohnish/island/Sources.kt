@@ -27,9 +27,56 @@ object BatterySource {
     @Volatile var wattsText = ""; private set
     @Volatile var tempText = ""; private set
     @Volatile var remainText = ""; private set
+    // v4.2.3 live charging stats (FIX423-SWIPE §7).
+    private var appContext: Context? = null
+    @Volatile private var statsVisible = false
+    private var emaCurrentA: Float? = null
+    private var energyStartNwh: Long? = null
+    private var energyStartMs = 0L
+    private var lastStatsLogMs = 0L
+    private var lastScaleKey = ""
+    private var unavailableLogged = false
+    private var dumpsysVoltageV: Float? = null
+    private var lastDumpsysMs = 0L
+    private var dumpsysInFlight = false
+    private var lastPublishedStatsKey = ""
+    private var plugAtMs = 0L
+
+    private val statsPoll = object : Runnable {
+        override fun run() {
+            if (!statsVisible) return
+            val app = appContext ?: return
+            // Watchdog: never poll collapsed / unplugged / master off.
+            if (!charging || !Prefs.masterEnabled ||
+                !Prefs.integrationEnabled("charging")
+            ) {
+                statsVisible = false
+                DiagLog.log(
+                    DiagLog.SOURCE,
+                    "chargeStats poll stop reason=watchdog charging=$charging"
+                )
+                return
+            }
+            update(app)
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    /** Expanded stack contains the charging card (condensed counts). */
+    fun setStatsVisible(visible: Boolean, reason: String) {
+        if (visible == statsVisible) return
+        statsVisible = visible
+        DiagLog.log(
+            DiagLog.SOURCE,
+            "chargeStats poll ${if (visible) "start" else "stop"} reason=$reason"
+        )
+        handler.removeCallbacks(statsPoll)
+        if (visible) handler.post(statsPoll)
+    }
 
     fun start(context: Context) {
         val app = context.applicationContext
+        appContext = app
         Prefs.init(app)
         if (receiver != null) {
             // Already registered: still re-query, so integration
@@ -43,7 +90,9 @@ object BatterySource {
             return
         }
         val newReceiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, intent: Intent) {
+            override fun onReceive(c: Context, intent: Intent) =
+                safeCallback("batteryReceiver") { onReceiveInner(c, intent) }
+            private fun onReceiveInner(c: Context, intent: Intent) {
                 when (intent.action) {
                     Intent.ACTION_POWER_CONNECTED -> {
                         OverlayController.attach(app)
@@ -75,7 +124,7 @@ object BatterySource {
         } catch (e: Exception) {
             DiagLog.log(
                 DiagLog.SOURCE,
-                "battery register FAILED ${e.javaClass.simpleName}: ${e.message} " +
+                "battery register FAILED ${e.javaClass.simpleName} " +
                     "(will retry on next start)"
             )
         }
@@ -91,6 +140,7 @@ object BatterySource {
         forceUnplug: Boolean = false
     ) {
         Prefs.init(context)
+        appContext = context.applicationContext
         val intent = batteryIntent
             ?: context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             ?: return
@@ -99,7 +149,7 @@ object BatterySource {
         val rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
         level = if (rawLevel >= 0 && scale > 0) (rawLevel * 100 / scale).coerceIn(0, 100) else 0
-        val voltageV = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) / 1000f
+        val rawVoltageExtra = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
         val tempC = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f
 
         val decision = BatteryGate.decide(
@@ -128,6 +178,32 @@ object BatterySource {
             )
         }
 
+        // Plug epoch (FIX424-LIVE-DISMISS §5.3): first observation
+        // already charging seeds without increment; plug-type
+        // change while charging counts as a replug.
+        LiveHide.init(context)
+        if (decision.isCharging) {
+            val lastPlug = SuppressionStore.lastPlugType()
+            if (prevCharging == null) {
+                SuppressionStore.setLastPlugType(plugged)
+            } else if (prevCharging == false) {
+                SuppressionStore.bumpEpoch("charging")
+                SuppressionStore.setLastPlugType(plugged)
+                LiveHide.clear("charging", "replug")
+            } else if (plugged != 0 && lastPlug != 0 &&
+                plugged != lastPlug
+            ) {
+                SuppressionStore.bumpEpoch("charging")
+                SuppressionStore.setLastPlugType(plugged)
+                LiveHide.clear("charging", "plugTypeChange")
+            } else if (plugged != 0) {
+                SuppressionStore.setLastPlugType(plugged)
+            }
+        } else if (prevCharging == true) {
+            LiveHide.clear("charging", "unplug")
+            SuppressionStore.setLastPlugType(0)
+        }
+
         if (level > 20) lowLatch = 0
         if (!decision.isCharging) {
             val threshold = when {
@@ -148,12 +224,89 @@ object BatterySource {
         }
 
         val bm = context.getSystemService(BatteryManager::class.java)
-        val currentUa = try {
-            bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
-        } catch (e: Exception) { 0 }
-        val watts = voltageV * (kotlin.math.abs(currentUa) / 1_000_000f)
-        voltageText = if (voltageV > 0f) String.format(Locale.US, "%.1f V", voltageV) else ""
-        wattsText = if (watts in 0.05f..120f) String.format(Locale.US, "%.1f W", watts) else ""
+        val nowMs = System.currentTimeMillis()
+        if (prevCharging != true && decision.isCharging) {
+            plugAtMs = nowMs
+            unavailableLogged = false
+            emaCurrentA = null
+            energyStartNwh = null
+        }
+        if (!decision.isCharging) {
+            emaCurrentA = null
+            energyStartNwh = null
+            if (statsVisible) setStatsVisible(false, "unplug")
+        }
+        // Voltage: magnitude-normalised intent extra, dumpsys fallback.
+        val voltage = ChargingStatsLogic.voltage(rawVoltageExtra)
+        var voltageSource = if (voltage.volts != null) "intent" else "none"
+        var displayVoltage = voltage
+        if (voltage.volts == null && decision.isCharging) {
+            val cached = dumpsysVoltageV
+            if (cached != null) {
+                displayVoltage = ChargingStatsLogic.Voltage(cached, "mV", 2)
+                voltageSource = "dumpsys"
+            } else if (ShizukuHelper.isReady() && !dumpsysInFlight &&
+                nowMs - lastDumpsysMs > 5000
+            ) {
+                dumpsysInFlight = true
+                lastDumpsysMs = nowMs
+                val app = context.applicationContext
+                Thread {
+                    val out = ShizukuHelper.exec(app, "dumpsys battery", 3000)
+                    val mv = out?.let { ChargingStatsLogic.dumpsysVoltageMv(it) }
+                    dumpsysInFlight = false
+                    if (mv != null) {
+                        dumpsysVoltageV = ChargingStatsLogic.voltage(mv).volts
+                        handler.post { update(app) }
+                    }
+                    DiagLog.log(
+                        DiagLog.SOURCE,
+                        "chargeStats dumpsys voltageMv=${mv ?: -1}"
+                    )
+                }.start()
+            }
+        }
+        // Current ladder: NOW -> AVERAGE -> energy-counter delta.
+        val rawCurrentNow = try {
+            bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                ?: Int.MIN_VALUE
+        } catch (e: Exception) { Int.MIN_VALUE }
+        val rawCurrentAvg = try {
+            bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
+                ?: Int.MIN_VALUE
+        } catch (e: Exception) { Int.MIN_VALUE }
+        val current = ChargingStatsLogic.current(rawCurrentNow, rawCurrentAvg)
+        var currentSource = current.source
+        var currentScale = current.scale
+        val amps = current.amps?.let { raw ->
+            val smoothed = ChargingStatsLogic.ema(emaCurrentA, raw)
+            emaCurrentA = smoothed
+            smoothed
+        }
+        var watts = ChargingStatsLogic.watts(displayVoltage.volts, amps)
+        if (watts == null && decision.isCharging && current.amps == null) {
+            val energy = try {
+                bm?.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER)
+                    ?: Long.MIN_VALUE
+            } catch (e: Exception) { Long.MIN_VALUE }
+            if (energy != Long.MIN_VALUE && energy != 0L) {
+                val startE = energyStartNwh
+                if (startE == null) {
+                    energyStartNwh = energy
+                    energyStartMs = nowMs
+                } else {
+                    watts = ChargingStatsLogic.energyWatts(
+                        kotlin.math.abs(energy - startE), nowMs - energyStartMs
+                    )
+                    if (watts != null) {
+                        currentSource = "energy"
+                        currentScale = "nWh"
+                    }
+                }
+            }
+        }
+        voltageText = ChargingStatsLogic.formatVoltage(displayVoltage)
+        wattsText = ChargingStatsLogic.formatWatts(watts)
         tempText = if (tempC in -50f..100f) String.format(Locale.US, "%.1f\u00B0C", tempC) else ""
         val remainMs = try { bm?.computeChargeTimeRemaining() ?: -1L } catch (e: Exception) { -1L }
         remainText = if (remainMs in 1..86_400_000L) {
@@ -161,13 +314,75 @@ object BatterySource {
             if (mins >= 60) "${mins / 60} h ${mins % 60} m until full" else "$mins m until full"
         } else ""
 
+        // Raw-value proof (FIX423-SWIPE §7.4): plug, scale/source
+        // change, then every 10s while polling. Never per-tick spam.
+        val scaleKey = "${displayVoltage.scale}|$voltageSource|" +
+            "$currentSource|$currentScale"
+        if (decision.isCharging &&
+            (prevCharging != decision.isCharging || scaleKey != lastScaleKey ||
+                lastStatsLogMs == 0L ||
+                (statsVisible && nowMs - lastStatsLogMs >= 10_000))
+        ) {
+            lastScaleKey = scaleKey
+            lastStatsLogMs = nowMs
+            DiagLog.log(
+                DiagLog.SOURCE,
+                "chargeStats rawVoltageExtra=$rawVoltageExtra " +
+                    "voltageScale=${displayVoltage.scale} " +
+                    "voltageV=${displayVoltage.volts?.let {
+                        String.format(Locale.US, "%.2f", it)
+                    } ?: "none"} voltageSource=$voltageSource " +
+                    "rawCurrentNow=$rawCurrentNow rawCurrentAvg=$rawCurrentAvg " +
+                    "currentSource=$currentSource currentScale=$currentScale " +
+                    "currentA=${amps?.let {
+                        String.format(Locale.US, "%.3f", it)
+                    } ?: "none"} watts=${watts?.let {
+                        String.format(Locale.US, "%.1f", it)
+                    } ?: "none"} level=$level plugged=$plugged " +
+                    "status=$status tempC=${String.format(Locale.US, "%.1f", tempC)}"
+            )
+        }
+        if (decision.isCharging && !unavailableLogged &&
+            (displayVoltage.volts == null || watts == null) &&
+            nowMs - plugAtMs > 6000
+        ) {
+            // Only after the ladder had a chance; still logged with
+            // raw values so a blank is proven, never asserted.
+            unavailableLogged = true
+            DiagLog.log(
+                DiagLog.SOURCE,
+                "chargeStats unavailable reason=" +
+                    when {
+                        displayVoltage.volts == null ->
+                            "voltage_raw_$rawVoltageExtra"
+                        current.amps == null -> "current_sentinel"
+                        else -> "watts_out_of_range"
+                    } + " rawVoltageExtra=$rawVoltageExtra " +
+                    "rawCurrentNow=$rawCurrentNow rawCurrentAvg=$rawCurrentAvg"
+            )
+        }
+
         // Never publish over / delete a charging preview.
         if (IslandState.hasPreview(CardType.CHARGING)) return
 
         if (!decision.showCard) {
+            lastPublishedStatsKey = ""
             IslandState.removeType(CardType.CHARGING)
             return
         }
+        val chargingSession = LiveHideLogic.sessionHash(
+            "charging:${LiveHide.bootCount()}:" +
+                SuppressionStore.epoch("charging")
+        )
+        if (!LiveHide.epochGate("charging", chargingSession)) {
+            lastPublishedStatsKey = ""
+            return
+        }
+        val statsKey = "$level|$voltageText|$wattsText|$tempText|$remainText"
+        if (statsKey == lastPublishedStatsKey &&
+            IslandState.cardOf(CardType.CHARGING) != null
+        ) return
+        lastPublishedStatsKey = statsKey
         IslandState.upsertCard(
             CardData(
                 type = CardType.CHARGING,
@@ -180,7 +395,9 @@ object BatterySource {
                     "voltage" to voltageText,
                     "watts" to wattsText,
                     "temp" to tempText,
-                    "remain" to remainText
+                    "remain" to remainText,
+                    "liveSession" to chargingSession,
+                    "liveState" to when { level < 20 -> "low"; level <= 50 -> "mid"; else -> "high" }
                 )
             )
         )
@@ -189,16 +406,16 @@ object BatterySource {
 
 /**
  * Torch source with self-proving route ladder (v4.2.2,
- * FIX422-TORCH). The the test device HAL advertises strength max=1 yet the
- * ColorOS panel has levels (user: 5, OPPO material: 4 modes —
+ * FIX422-TORCH). The K12x HAL advertises strength max=1 yet the
+ * ColorOS panel has levels (owner: 5, OPPO material: 4 modes —
  * N parameterised, phone test settles it). No documented vendor
  * API exists, so the slider stays interactive while UNPROBED and
- * the user's own drag runs the ladder: (1) app-identity
+ * the owner's own drag runs the ladder: (1) app-identity
  * turnOnTorchWithStrengthLevel despite max=1, (2) same call from
  * Shizuku shell identity via persistent bound service. Each is
  * verified by readback/callback, the winner is cached, percent is
  * shown only once verified, and total failure is honest NONE.
- * torchprobe DiagLog lines (P0 characteristics incl. Android-15
+ * probe422 DiagLog lines (P0 characteristics incl. Android-15
  * FLASH_TORCH_STRENGTH_MAX_LEVEL, P1 panel readback, P2 ladder
  * attempts, P3 settings snapshot, P4 sysfs/props/services,
  * P5 dumpsys grep) prove the route on-device.
@@ -234,6 +451,11 @@ object FlashlightSource {
     private var pendingLevel: Int? = null
     private var lastApplyMs = 0L
     private var trailing: Runnable? = null
+    // v4.2.3 (FIX423-TORCH §2.3-§2.4): drag lifetime + hardware truth.
+    @Volatile private var dragging = false
+    @Volatile private var lastAppliedLevel = 0
+    private var lastLoggedSkipLevel = -1
+    private var lastDragSegmentLevel = -1
 
     private fun sdk33() = android.os.Build.VERSION.SDK_INT >= 33
 
@@ -309,11 +531,13 @@ object FlashlightSource {
         val cached = try {
             TorchRouteLogic.Route.valueOf(Prefs.torchRoute)
         } catch (e: Exception) { TorchRouteLogic.Route.UNPROBED }
+        // 414 = route-cache schema (not app version); bumping it would
+        // discard the proven APP_UNADVERTISED route on upgrade.
         val versionOk = try { Prefs.torchRouteVersion == 414 } catch (e: Exception) { false }
         route = TorchRouteLogic.initialRoute(advertisedMax, cached, versionOk)
         DiagLog.log(
             DiagLog.TORCH,
-            "torchprobe route loaded=$route advertisedMax=$advertisedMax " +
+            "probe422 route loaded=$route advertisedMax=$advertisedMax " +
                 "cached=$cached versionOk=$versionOk N=${effectiveMaxLevel}"
         )
     }
@@ -329,12 +553,16 @@ object FlashlightSource {
         } catch (e: Exception) {}
         DiagLog.log(
             DiagLog.TORCH,
-            "torchprobe route verified=$newRoute N=${effectiveMaxLevel}"
+            "probe422 route verified=$newRoute N=${effectiveMaxLevel}"
         )
     }
 
     private val torchCallback = object : CameraManager.TorchCallback() {
-        override fun onTorchModeChanged(id: String, enabled: Boolean) {
+        override fun onTorchModeChanged(id: String, enabled: Boolean) =
+            safeCallback("torchModeChanged") {
+                onTorchModeChangedInner(id, enabled)
+            }
+        private fun onTorchModeChangedInner(id: String, enabled: Boolean) {
             val initial = System.currentTimeMillis() - registeredAtMs < 1000
             if (discoveryDone && backFlashIds.isNotEmpty() && id !in backFlashIds) {
                 DiagLog.log(
@@ -344,15 +572,28 @@ object FlashlightSource {
                 )
                 return
             }
+            val wasOn = isOn
             if (enabled) onIds.add(id) else onIds.remove(id)
             isOn = onIds.isNotEmpty()
+            // On-epoch (FIX424-LIVE-DISMISS §5.4): initial callback
+            // seeds; off clears the hide; next on is a new session.
+            appContext?.let { LiveHide.init(it) }
+            if (isOn && !wasOn && !initial) {
+                SuppressionStore.bumpEpoch("flashlight")
+            }
+            if (!isOn && wasOn) {
+                LiveHide.clear("flashlight", "torchOff")
+            }
             val readback = if (enabled) readbackLevel(id) else null
-            if (readback != null) currentLevel = readback
+            if (readback != null) {
+                currentLevel = readback
+                if (!dragging) lastAppliedLevel = readback
+            }
             // P1: panel readback separator — does readback track
             // ColorOS panel min/max?
             DiagLog.log(
                 DiagLog.TORCH,
-                "torchprobe P1 readback id=${DiagLog.idHash(id)} " +
+                "probe422 P1 readback id=${DiagLog.idHash(id)} " +
                     "level=${readback ?: -1} isOn=$enabled from=mode"
             )
             DiagLog.log(
@@ -369,18 +610,29 @@ object FlashlightSource {
             publish()
         }
 
-        override fun onTorchModeUnavailable(id: String) {
+        override fun onTorchModeUnavailable(id: String) =
+            safeCallback("torchUnavailable") {
+                onTorchModeUnavailableInner(id)
+            }
+        private fun onTorchModeUnavailableInner(id: String) {
             onIds.remove(id)
             isOn = onIds.isNotEmpty()
             DiagLog.log(
                 DiagLog.SOURCE,
                 "torch onTorchModeUnavailable id=${DiagLog.idHash(id)} -> isOn=$isOn"
             )
-            if (!isOn) TorchShellClient.release()
+            if (!isOn) {
+                TorchShellClient.release()
+                LiveHide.clear("flashlight", "torchOff")
+            }
             publish()
         }
 
-        override fun onTorchStrengthLevelChanged(id: String, level: Int) {
+        override fun onTorchStrengthLevelChanged(id: String, level: Int) =
+            safeCallback("torchStrength") {
+                onTorchStrengthInner(id, level)
+            }
+        private fun onTorchStrengthInner(id: String, level: Int) {
             if (discoveryDone && backFlashIds.isNotEmpty() && id !in backFlashIds) {
                 return
             }
@@ -388,13 +640,20 @@ object FlashlightSource {
             lastCallbackLevel = level
             lastCallbackMs = System.currentTimeMillis()
             if (strengthSupported) storeLevel(level)
-            dragPercent = null; dragFraction = null
+            if (!dragging) {
+                // Panel/callback is hardware truth when not dragging.
+                lastAppliedLevel = level
+                dragPercent = null; dragFraction = null
+            }
             DiagLog.log(
                 DiagLog.TORCH,
-                "torchprobe P1 readback id=${DiagLog.idHash(id)} level=$level " +
-                    "isOn=$isOn from=callback"
+                "probe422 P1 readback id=${DiagLog.idHash(id)} level=$level " +
+                    "isOn=$isOn from=callback dragging=$dragging"
             )
-            publish()
+            // During a drag, publish only on segment change.
+            if (!dragging ||
+                TorchLevels.percentForLevel(level, effectiveMaxLevel) != dragPercent
+            ) publish()
         }
     }
 
@@ -408,7 +667,7 @@ object FlashlightSource {
             DiagLog.log(
                 DiagLog.TORCH,
                 "readback id=${DiagLog.idHash(id)} FAILED " +
-                    "${e.javaClass.simpleName}: ${e.message}"
+                    "${e.javaClass.simpleName}"
             )
             null
         }
@@ -452,7 +711,7 @@ object FlashlightSource {
         } catch (e: Exception) {
             DiagLog.log(
                 DiagLog.SOURCE,
-                "torch register FAILED ${e.javaClass.simpleName}: ${e.message} " +
+                "torch register FAILED ${e.javaClass.simpleName} " +
                     "(will retry on next start)"
             )
         }
@@ -530,7 +789,7 @@ object FlashlightSource {
                         facing == android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
                     DiagLog.log(
                         DiagLog.TORCH,
-                        "torchprobe P0 id=${DiagLog.idHash(id)} facing=$facing " +
+                        "probe422 P0 id=${DiagLog.idHash(id)} facing=$facing " +
                             "flash=$flash maxOld=$maxOld defOld=$defOld " +
                             "maxTorch35=$maxTorch35 defTorch35=$defTorch35 " +
                             "maxSingle35=$maxSingle35 logical=$logical " +
@@ -547,7 +806,7 @@ object FlashlightSource {
                             val v = try { chars.get(key) } catch (e: Exception) { null }
                             DiagLog.log(
                                 DiagLog.TORCH,
-                                "torchprobe P0 key id=${DiagLog.idHash(id)} " +
+                                "probe422 P0 key id=${DiagLog.idHash(id)} " +
                                     "name=${key.name} value=$v"
                             )
                         }
@@ -562,7 +821,7 @@ object FlashlightSource {
                     DiagLog.log(
                         DiagLog.TORCH,
                         "discovery id=${DiagLog.idHash(id)} FAILED " +
-                            "${e.javaClass.simpleName}: ${e.message}"
+                            "${e.javaClass.simpleName}"
                     )
                 }
             }
@@ -572,7 +831,7 @@ object FlashlightSource {
                 lastDiscoveryFailLogMs = now
                 DiagLog.log(
                     DiagLog.TORCH,
-                    "discovery FAILED ${e.javaClass.simpleName}: ${e.message} " +
+                    "discovery FAILED ${e.javaClass.simpleName} " +
                         "(will retry on next start)"
                 )
             }
@@ -594,7 +853,7 @@ object FlashlightSource {
         discoveryDone = true
         DiagLog.log(
             DiagLog.TORCH,
-            "torchprobe P0 chosen=${DiagLog.idHash(chosen.id)} " +
+            "probe422 P0 chosen=${DiagLog.idHash(chosen.id)} " +
                 "advertisedMax=$advertisedMax candidates=${candidates.size} " +
                 "sdk=${android.os.Build.VERSION.SDK_INT}"
         )
@@ -609,7 +868,7 @@ object FlashlightSource {
         if (!ShizukuHelper.isReady()) {
             DiagLog.log(
                 DiagLog.TORCH,
-                "torchprobe P3/P4 skipped from=$from shizuku not ready"
+                "probe422 P3/P4 skipped from=$from shizuku not ready"
             )
             return
         }
@@ -624,7 +883,7 @@ object FlashlightSource {
                 )
                 settings?.lineSequence()?.drop(1)?.filter { it.isNotBlank() }
                     ?.take(40)?.forEach { line ->
-                        DiagLog.log(DiagLog.TORCH, "torchprobe P3 settings $line")
+                        DiagLog.log(DiagLog.TORCH, "probe422 P3 settings $line")
                     }
                 val sysfs = ShizukuHelper.exec(
                     ctx,
@@ -638,7 +897,7 @@ object FlashlightSource {
                 )
                 sysfs?.lineSequence()?.drop(1)?.filter { it.isNotBlank() }
                     ?.take(60)?.forEach { line ->
-                        DiagLog.log(DiagLog.TORCH, "torchprobe P4 $line")
+                        DiagLog.log(DiagLog.TORCH, "probe422 P4 $line")
                     }
                 if (!p5Done) {
                     p5Done = true
@@ -651,25 +910,32 @@ object FlashlightSource {
                         ?.take(100)?.forEach { line ->
                             DiagLog.log(
                                 DiagLog.TORCH,
-                                "torchprobe P5 ${line.trim().take(200)}"
+                                "probe422 P5 ${line.trim().take(200)}"
                             )
                         }
                 }
             } catch (e: Exception) {
                 DiagLog.log(
                     DiagLog.TORCH,
-                    "torchprobe snapshot FAILED ${e.javaClass.simpleName}"
+                    "probe422 snapshot FAILED ${e.javaClass.simpleName}"
                 )
             }
         }.start()
     }
+
+    private fun torchSession(): String = LiveHideLogic.sessionHash(
+        "flashlight:${LiveHide.bootCount()}:" +
+            SuppressionStore.epoch("flashlight")
+    )
 
     private fun cardExtra(): Map<String, String> = mapOf(
         "strengthSupported" to strengthSupported.toString(),
         "sliderInteractive" to sliderInteractive.toString(),
         "route" to route.name,
         "level" to currentLevel.toString(),
-        "maxLevel" to effectiveMaxLevel.toString()
+        "maxLevel" to effectiveMaxLevel.toString(),
+        "liveSession" to torchSession(),
+        "liveState" to "on"
     )
 
     fun publish() {
@@ -678,6 +944,7 @@ object FlashlightSource {
             IslandState.removeType(CardType.FLASHLIGHT); return
         }
         if (isOn) {
+            if (!LiveHide.epochGate("flashlight", torchSession())) return
             IslandState.upsertCard(
                 CardData(
                     type = CardType.FLASHLIGHT,
@@ -707,6 +974,8 @@ object FlashlightSource {
     }
 
     fun showCard() {
+        // Explicit summon clears a live hide (owner asked for it).
+        LiveHide.clear("flashlight", "showCard")
         // P1 card-open readback.
         val id = activeId() ?: cameraId
         if (id != null) {
@@ -714,7 +983,7 @@ object FlashlightSource {
             if (rb != null && isOn) currentLevel = rb
             DiagLog.log(
                 DiagLog.TORCH,
-                "torchprobe P1 readback id=${DiagLog.idHash(id)} " +
+                "probe422 P1 readback id=${DiagLog.idHash(id)} " +
                     "level=${rb ?: -1} isOn=$isOn from=cardOpen route=$route"
             )
         }
@@ -774,7 +1043,7 @@ object FlashlightSource {
                     DiagLog.log(
                         DiagLog.TORCH,
                         "apply mode=off id=${DiagLog.idHash(id)} " +
-                            "result=error:${e.javaClass.simpleName}:${e.message}"
+                            "result=error:${e.javaClass.simpleName}"
                     )
                 }
             }
@@ -797,7 +1066,7 @@ object FlashlightSource {
             DiagLog.log(
                 DiagLog.TORCH,
                 "apply mode=on id=${DiagLog.idHash(id)} " +
-                    "result=error:${e.javaClass.simpleName}:${e.message}"
+                    "result=error:${e.javaClass.simpleName}"
             )
         }
     }
@@ -813,8 +1082,14 @@ object FlashlightSource {
     ): Boolean {
         val target = level.coerceIn(1, effectiveMaxLevel.coerceAtLeast(1))
         if (!sdk33() || !strengthSupported) return false
-        if (isOn && !turningOn && target == currentLevel) {
-            DiagLog.log(DiagLog.TORCH, "apply level=$target skipped (already current)")
+        if (isOn && !turningOn && target == lastAppliedLevel) {
+            if (lastLoggedSkipLevel != target) {
+                lastLoggedSkipLevel = target
+                DiagLog.log(
+                    DiagLog.TORCH,
+                    "apply level=$target skipped (already applied)"
+                )
+            }
             return true
         }
         if (route == TorchRouteLogic.Route.SHELL_API) {
@@ -824,15 +1099,16 @@ object FlashlightSource {
                 val result = try {
                     svc?.setTorchStrength(id, target) ?: "error:BindFailed"
                 } catch (e: Exception) {
-                    "error:${e.javaClass.simpleName}:${e.message}"
+                    "error:${e.javaClass.simpleName}"
                 }
                 val readback = readbackLevel(id)
                 DiagLog.log(
                     DiagLog.TORCH,
-                    "torchprobe P2 route=shell level=$target result=$result " +
+                    "probe422 P2 route=shell level=$target result=$result " +
                         "readback=${readback ?: -1} ms=${System.currentTimeMillis() - t0}"
                 )
                 if (result.startsWith("ok")) {
+                    lastAppliedLevel = target
                     currentLevel = readback?.takeIf { it > 0 } ?: target
                     onIds.add(id); isOn = true
                     storeLevel(target)
@@ -842,6 +1118,7 @@ object FlashlightSource {
             }.start()
             // Optimistic local level so drag display tracks finger;
             // corrected by readback publish above.
+            lastAppliedLevel = target
             currentLevel = target
             onIds.add(id); isOn = true
             storeLevel(target)
@@ -851,6 +1128,8 @@ object FlashlightSource {
         val cm = app.getSystemService(CameraManager::class.java) ?: return false
         return try {
             cm.turnOnTorchWithStrengthLevel(id, target)
+            lastAppliedLevel = target
+            lastLoggedSkipLevel = -1
             currentLevel = target
             onIds.add(id); isOn = true
             storeLevel(target)
@@ -864,7 +1143,7 @@ object FlashlightSource {
             DiagLog.log(
                 DiagLog.TORCH,
                 "apply level=$target id=${DiagLog.idHash(id)} " +
-                    "result=error:${e.javaClass.simpleName}:${e.message}"
+                    "result=error:${e.javaClass.simpleName}"
             )
             readbackLevel(id)?.let { currentLevel = it }
             dragPercent = null; dragFraction = null
@@ -877,7 +1156,7 @@ object FlashlightSource {
      * Route ladder (background): app identity first, then shell.
      * Verified = no throw AND (readback == level OR strength
      * callback == level within 300ms). Readback can echo a level
-     * the HAL clamps internally — user visual check is the real
+     * the HAL clamps internally — owner visual check is the real
      * pass, readback is necessary not sufficient.
      */
     private fun runLadder(app: Context, targetLevel: Int) {
@@ -911,7 +1190,7 @@ object FlashlightSource {
                             appVerified = readback == level || callback == level
                             DiagLog.log(
                                 DiagLog.TORCH,
-                                "torchprobe P2 route=app level=$level result=ok " +
+                                "probe422 P2 route=app level=$level result=ok " +
                                     "readback=${readback ?: -1} callback=$callback " +
                                     "verified=$appVerified ms=${System.currentTimeMillis() - t0}"
                             )
@@ -926,8 +1205,8 @@ object FlashlightSource {
                             failures += "app:${e.javaClass.simpleName}"
                             DiagLog.log(
                                 DiagLog.TORCH,
-                                "torchprobe P2 route=app level=$level " +
-                                    "result=error:${e.javaClass.simpleName}:${e.message} " +
+                                "probe422 P2 route=app level=$level " +
+                                    "result=error:${e.javaClass.simpleName} " +
                                     "readback=-1 callback=-1"
                             )
                         }
@@ -943,7 +1222,7 @@ object FlashlightSource {
                         val result = try {
                             svc?.setTorchStrength(id, level) ?: "error:BindFailed"
                         } catch (e: Exception) {
-                            "error:${e.javaClass.simpleName}:${e.message}"
+                            "error:${e.javaClass.simpleName}"
                         }
                         var readback = readbackLevel(id)
                         if (readback != level && result.startsWith("ok")) {
@@ -958,7 +1237,7 @@ object FlashlightSource {
                             (readback == level || callback == level)
                         DiagLog.log(
                             DiagLog.TORCH,
-                            "torchprobe P2 route=shell level=$level result=$result " +
+                            "probe422 P2 route=shell level=$level result=$result " +
                                 "readback=${readback ?: -1} callback=$callback " +
                                 "verified=$shellVerified ms=${System.currentTimeMillis() - t0}"
                         )
@@ -979,7 +1258,7 @@ object FlashlightSource {
                 if (newRoute == TorchRouteLogic.Route.NONE) {
                     DiagLog.log(
                         DiagLog.TORCH,
-                        "torchprobe route NONE failures=$failures"
+                        "probe422 route NONE failures=$failures"
                     )
                     cacheRoute(newRoute)
                     dragPercent = null; dragFraction = null
@@ -1000,7 +1279,7 @@ object FlashlightSource {
                 } else {
                     DiagLog.log(
                         DiagLog.TORCH,
-                        "torchprobe route still UNPROBED failures=$failures " +
+                        "probe422 route still UNPROBED failures=$failures " +
                             "(shizuku off — not caching NONE)"
                     )
                     dragPercent = null; dragFraction = null
@@ -1009,7 +1288,7 @@ object FlashlightSource {
             } catch (e: Exception) {
                 DiagLog.log(
                     DiagLog.TORCH,
-                    "torchprobe ladder FAILED ${e.javaClass.simpleName}: ${e.message}"
+                    "probe422 ladder FAILED ${e.javaClass.simpleName}"
                 )
             } finally {
                 ladderRunning = false
@@ -1018,6 +1297,7 @@ object FlashlightSource {
     }
 
     fun setBrightness(context: Context, fraction: Float) {
+        prevDragPercent = dragPercent
         start(context, from = "setBrightness", publishAfter = false, logStart = false)
         if (route == TorchRouteLogic.Route.NONE || !sdk33()) {
             // Honest NONE: slider disabled in UI, never fake percent.
@@ -1046,38 +1326,136 @@ object FlashlightSource {
             return
         }
         if (!strengthSupported) {
-            // UNPROBED + torch on: user's drag runs the ladder.
+            // UNPROBED + torch on: owner's drag runs the ladder.
             runLadder(app, level)
             publish()
             return
         }
         val throttleMs = if (route == TorchRouteLogic.Route.SHELL_API) 150L else 55L
         val now = System.currentTimeMillis()
-        if (now - lastApplyMs >= throttleMs && pendingLevel == null) {
-            val id = activeId() ?: cameraId
-            if (id != null) applyLevel(app, id, level)
-            scheduleTrailing(app)
-        } else {
-            pendingLevel = level
-            scheduleTrailing(app)
+        val decision = TorchApplyGate.decide(
+            nowMs = now, lastApplyMs = lastApplyMs, throttleMs = throttleMs,
+            level = level, lastAppliedLevel = lastAppliedLevel,
+            pendingLevel = pendingLevel
+        )
+        if (level != lastDragSegmentLevel) {
+            val firstSegment = lastDragSegmentLevel == -1
+            lastDragSegmentLevel = level
+            if (dragging && !firstSegment) {
+                // Detent tick per segment (pref-gated haptic).
+                appContext?.let { Actions.haptic(it) }
+            }
+            DiagLog.log(
+                DiagLog.TORCH,
+                "torch slider segment level=$level applied=" +
+                    when (decision) {
+                        TorchApplyGate.Decision.APPLY -> "now"
+                        TorchApplyGate.Decision.QUEUE -> "queued"
+                        TorchApplyGate.Decision.SKIP -> "skip"
+                    }
+            )
         }
+        when (decision) {
+            TorchApplyGate.Decision.APPLY -> {
+                pendingLevel = null
+                trailing?.let { handler.removeCallbacks(it) }
+                trailing = null
+                val id = activeId() ?: cameraId
+                if (id != null) applyLevel(app, id, level)
+            }
+            TorchApplyGate.Decision.QUEUE -> {
+                pendingLevel = level
+                scheduleTrailing(app, throttleMs)
+            }
+            TorchApplyGate.Decision.SKIP -> { /* already at level */ }
+        }
+        // Publish only when the displayed percent/segment changes
+        // during a drag (thumb itself is local widget state).
+        if (!dragging || dragPercent != prevDragPercent) publish()
+    }
+
+    private var prevDragPercent: Int? = null
+
+    /** Finger down on the slider zone (claim-on-down). */
+    fun onSliderDragStart() {
+        dragging = true
+        lastDragSegmentLevel = -1
+        DiagLog.log(
+            DiagLog.TORCH,
+            "torch slider grab frac=${displayFraction()} " +
+                "level=${if (isOn) currentLevel else storedLevel()} isOn=$isOn"
+        )
+    }
+
+    /** Release/cancel: flush the final level now, then clear drag. */
+    fun onSliderDragEnd(context: Context, fraction: Float) {
+        val app = context.applicationContext
+        dragging = false
+        trailing?.let { handler.removeCallbacks(it) }
+        trailing = null
+        pendingLevel = null
+        var applied = "skip"
+        if (isOn && strengthSupported) {
+            val level = TorchLevels.levelForFraction(
+                fraction, effectiveMaxLevel
+            )
+            val decision = TorchApplyGate.decide(
+                nowMs = System.currentTimeMillis(),
+                lastApplyMs = lastApplyMs, throttleMs = 0L,
+                level = level, lastAppliedLevel = lastAppliedLevel,
+                pendingLevel = null, release = true
+            )
+            if (decision == TorchApplyGate.Decision.APPLY) {
+                val id = activeId() ?: cameraId
+                if (id != null && applyLevel(app, id, level)) {
+                    applied = "now"
+                } else applied = "failed"
+            }
+            DiagLog.log(
+                DiagLog.TORCH,
+                "torch slider release level=$level applied=$applied"
+            )
+        } else {
+            DiagLog.log(
+                DiagLog.TORCH,
+                "torch slider release frac=$fraction applied=stored isOn=$isOn"
+            )
+        }
+        dragPercent = null; dragFraction = null
+        lastDragSegmentLevel = -1
         publish()
     }
 
-    private fun scheduleTrailing(app: Context) {
-        trailing?.let { handler.removeCallbacks(it) }
+    /** Direction-lock abort: no seek; clear drag state only. */
+    fun onSliderDragAbort(dyDp: Float) {
+        dragging = false
+        dragPercent = null; dragFraction = null
+        lastDragSegmentLevel = -1
+        DiagLog.log(DiagLog.TORCH, "torch slider abort dy=$dyDp")
+        publish()
+    }
+
+    private fun scheduleTrailing(app: Context, throttleMs: Long) {
+        if (trailing != null) return // scheduled once, never pushed out
+        val dueIn = (TorchApplyGate.trailingDueAt(lastApplyMs, throttleMs) -
+            System.currentTimeMillis()).coerceAtLeast(0L)
         val r = Runnable {
+            trailing = null
             val pending = pendingLevel
             pendingLevel = null
-            if (pending != null && isOn && strengthSupported) {
+            if (pending != null && pending != lastAppliedLevel &&
+                isOn && strengthSupported
+            ) {
                 val id = activeId() ?: cameraId
                 if (id != null) applyLevel(app, id, pending)
             }
-            dragPercent = null; dragFraction = null
+            if (!dragging) {
+                dragPercent = null; dragFraction = null
+            }
             publish()
         }
         trailing = r
-        handler.postDelayed(r, 160)
+        handler.postDelayed(r, dueIn)
     }
 }
 
