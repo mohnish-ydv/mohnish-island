@@ -9,13 +9,19 @@ activities, swipe a card away to dismiss it.
 Built with Kotlin and Jetpack Compose. Free and open source - every
 feature unlocked, no ads, no account, no tracking.
 
-<!-- Screenshots: add PNGs under docs/screenshots/ and uncomment.
 <p align="center">
-  <img src="docs/screenshots/pill-music.png" width="240" alt="Music pill">
-  <img src="docs/screenshots/card-charging.png" width="240" alt="Charging card">
-  <img src="docs/screenshots/settings.png" width="240" alt="Settings">
+  <img src="docs/demo.gif" width="270" alt="Mohnish Island demo">
 </p>
--->
+
+<p align="center">
+  <img src="docs/screenshots/1.png" width="200" alt="Music, charging and recording cards">
+  <img src="docs/screenshots/2.png" width="200" alt="Live activities stacked">
+  <img src="docs/screenshots/4.png" width="200" alt="Settings home">
+  <img src="docs/screenshots/6.png" width="200" alt="Animated quick alerts">
+</p>
+
+<p align="center"><a href="docs/demo.mp4">Watch the demo video</a></p>
+
 
 ## Features
 
