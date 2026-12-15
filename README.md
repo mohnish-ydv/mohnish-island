@@ -56,15 +56,41 @@ instantly.
 - Built to survive reboot and Recents swipe as far as your phone's
   battery manager allows; the app walks you through the settings.
 
-## Install
+## Download
 
 Requirements: **Android 9 (API 28) or newer.** Developed and tested
 mainly on an OPPO phone running ColorOS; other brands should work but
 are less tested, and aggressive battery managers may need the in-app
 "Keep island running" steps.
 
-There is no Play Store release yet. Install an APK from this project's
-Releases page when one is published, or build it yourself below.
+There is no Play Store release yet. Download the latest APK from the
+[**Releases page**](https://github.com/mohnish-ydv/mohnish-island/releases/latest)
+and install it, or build it yourself below.
+
+> **Upgrading from an older build?** From **v4.2.12** onward, official
+> releases are signed with the project's release key. If you installed
+> an older debug-signed build (v4.2.11 or earlier), Android will not
+> install the new release over it: **uninstall the old app once**, then
+> install v4.2.12. After that, updates install normally.
+
+### Auto-updates with Obtainium
+
+[Obtainium](https://github.com/ImranR98/Obtainium) can watch this
+repository and notify you (or update automatically) whenever a new
+release is published:
+
+[![Add to Obtainium](https://img.shields.io/badge/Add_to_Obtainium-6750A3?style=for-the-badge)](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/mohnish-ydv/mohnish-island)
+
+Or add it manually:
+
+1. Install Obtainium, then open **Add App**.
+2. Paste this repository URL:
+   `https://github.com/mohnish-ydv/mohnish-island`
+3. Tap **Add**, then install Mohnish Island from Obtainium.
+
+Obtainium then checks GitHub Releases for new versions. The same
+one-time uninstall note above applies if you are coming from an older
+debug-signed build.
 
 ## Permissions, in simple words
 
@@ -99,7 +125,7 @@ numbers.
 You need JDK 17 and the Android SDK (API 35).
 
 ```bash
-git clone https://github.com/<owner>/mohnish-island.git
+git clone https://github.com/mohnish-ydv/mohnish-island.git
 cd mohnish-island
 ./gradlew testDebugUnitTest   # unit tests
 ./gradlew assembleDebug       # debug APK
@@ -107,8 +133,10 @@ cd mohnish-island
 
 The debug APK lands in `app/build/outputs/apk/debug/`.
 
-Release builds are unsigned unless you provide your own keystore via
-environment variables (nothing secret belongs in this repo):
+Official releases from v4.2.12 onward are signed with the project's
+release key. A release build you make yourself is unsigned unless you
+provide your own keystore via environment variables (nothing secret
+belongs in this repo):
 
 ```bash
 KEYSTORE_PATH=/path/to/keystore.jks \
