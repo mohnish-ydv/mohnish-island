@@ -643,6 +643,34 @@ fun SetupPage(
         }
         SectionHeader("Keep island running")
         SettingsCard {
+            var protectText by remember {
+                mutableStateOf(
+                    if (ShizukuHelper.isReady())
+                        "Tap to protect from Recents kill"
+                    else "Needs Shizuku running"
+                )
+            }
+            var protectOn by remember { mutableStateOf(false) }
+            SettingsRow(
+                "Protect with Shizuku",
+                protectText,
+                trailing = { StatusChip(protectOn) }
+            ) {
+                if (!ShizukuHelper.isRunning()) {
+                    protectText = "Start Shizuku first"
+                } else if (!ShizukuHelper.isGranted()) {
+                    ShizukuHelper.requestPermission()
+                    protectText = "Allow Shizuku, then tap again"
+                } else {
+                    protectText = "Applying…"
+                    Thread {
+                        val r = ShizukuProtect.apply(context)
+                        protectOn = r?.protected == true
+                        protectText = r?.summary()
+                            ?: "Shizuku did not answer · retry"
+                    }.start()
+                }
+            }
             val batteryUnrestricted = remember(refresh) {
                 val pm = context.getSystemService(android.os.PowerManager::class.java)
                 pm?.isIgnoringBatteryOptimizations(context.packageName) == true

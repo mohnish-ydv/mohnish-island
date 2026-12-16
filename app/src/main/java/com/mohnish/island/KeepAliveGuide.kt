@@ -124,3 +124,81 @@ object KeepAliveGuide {
         return tryStart(context, intent) || openAppDetails(context)
     }
 }
+
+/**
+ * v4.2.18 one-tap Shizuku protection: deviceidle whitelist +
+ * background appops, applied and READ BACK in one shell script.
+ * Status is only ever what the readback proved.
+ */
+object ShizukuProtect {
+    data class Result(
+        val whitelist: Boolean,
+        val runInBackground: Boolean,
+        val runAnyInBackground: Boolean,
+        val startForeground: Boolean?
+    ) {
+        val protected: Boolean
+            get() = whitelist && runInBackground && runAnyInBackground
+        fun summary(): String = when {
+            protected -> "Protected · verified"
+            whitelist || runInBackground || runAnyInBackground ->
+                "Partly protected · tap to retry"
+            else -> "Not protected · tap to apply"
+        }
+    }
+
+    fun script(pkg: String): String = listOf(
+        "dumpsys deviceidle whitelist +$pkg",
+        "cmd appops set $pkg RUN_IN_BACKGROUND allow",
+        "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow",
+        "cmd appops set $pkg START_FOREGROUND allow",
+        "echo ==WL==",
+        "dumpsys deviceidle whitelist",
+        "echo ==OPS==",
+        "cmd appops get $pkg RUN_IN_BACKGROUND",
+        "cmd appops get $pkg RUN_ANY_IN_BACKGROUND",
+        "cmd appops get $pkg START_FOREGROUND"
+    ).joinToString("; ")
+
+    fun parse(output: String?, pkg: String): Result? {
+        if (output == null) return null
+        val wl = output.substringAfter("==WL==", "")
+            .substringBefore("==OPS==")
+        val ops = output.substringAfter("==OPS==", "")
+        fun opAllow(op: String): Boolean? {
+            val line = ops.lineSequence()
+                .firstOrNull { it.contains(op) } ?: return null
+            return when {
+                line.contains("allow", ignoreCase = true) &&
+                    !line.contains("ignore", ignoreCase = true) -> true
+                line.contains("ignore", true) ||
+                    line.contains("deny", true) ||
+                    line.contains("default", true) -> false
+                else -> null
+            }
+        }
+        return Result(
+            whitelist = wl.contains(pkg),
+            runInBackground = opAllow("RUN_IN_BACKGROUND") == true,
+            runAnyInBackground =
+                opAllow("RUN_ANY_IN_BACKGROUND") == true,
+            startForeground = opAllow("START_FOREGROUND")
+        )
+    }
+
+    /** Blocking; call off main thread. Null = Shizuku unavailable. */
+    fun apply(context: Context): Result? {
+        if (!ShizukuHelper.isReady()) return null
+        val pkg = context.packageName
+        val out = ShizukuHelper.exec(context, script(pkg), 10_000)
+        val result = parse(out, pkg)
+        DiagLog.log(
+            DiagLog.SOURCE,
+            "shizukuProtect wl=${result?.whitelist} " +
+                "rib=${result?.runInBackground} " +
+                "raib=${result?.runAnyInBackground} " +
+                "sf=${result?.startForeground}"
+        )
+        return result
+    }
+}

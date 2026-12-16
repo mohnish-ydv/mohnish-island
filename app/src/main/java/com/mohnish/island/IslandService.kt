@@ -114,6 +114,11 @@ class IslandService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        DiagLog.log(
+            DiagLog.SOURCE,
+            "taskRemoved master=${Prefs.masterEnabled} " +
+                "intentional=$intentionalStop"
+        )
         // Recents swipe: direct restart while still foreground (legal),
         // immediate exact-alarm net as backup. Distinct PI from heartbeat.
         if (Prefs.masterEnabled && !intentionalStop) {
@@ -344,6 +349,7 @@ class IslandWatchdogJobService : JobService() {
 
 class RestartReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        DiagLog.log(DiagLog.SOURCE, "restartReceiver fired")
         LaunchGuard.run("restart-prefs") { Prefs.init(context) }
         val master = try { Prefs.masterEnabled } catch (t: Throwable) {
             LaunchGuard.run("restart-masterRead") { throw t }; false
