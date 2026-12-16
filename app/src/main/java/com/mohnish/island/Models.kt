@@ -16,6 +16,7 @@ enum class CardType(val key: String, val heightDp: Int, val condensedDp: Int) {
     SPORTS("sports_score", 336, 112),
     VOICE("voice_recorder", 135, 112),
     PROGRESS("progress_indication", 166, 118),
+    UNINSTALL("app_uninstalled", 148, 112),
     VOLUME("volume", 132, 132),
     BRIGHTNESS("brightness", 132, 132),
     WIDGET("widget", 183, 183);

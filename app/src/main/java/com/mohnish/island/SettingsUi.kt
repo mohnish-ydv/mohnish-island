@@ -643,14 +643,34 @@ fun SetupPage(
         }
         SectionHeader("Keep island running")
         SettingsCard {
+            // Persisted verified state shows at once on reopen;
+            // entry readback below re-measures and corrects it
+            // either way — never a false Protected (v4.2.19).
+            var protectOn by remember {
+                mutableStateOf(Prefs.shizukuProtectedVerified)
+            }
             var protectText by remember {
                 mutableStateOf(
-                    if (ShizukuHelper.isReady())
-                        "Tap to protect from Recents kill"
-                    else "Needs Shizuku running"
+                    when {
+                        Prefs.shizukuProtectedVerified ->
+                            "Protected · verified"
+                        ShizukuHelper.isReady() ->
+                            "Tap to protect from Recents kill"
+                        else -> "Needs Shizuku running"
+                    }
                 )
             }
-            var protectOn by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                if (ShizukuHelper.isReady()) {
+                    Thread {
+                        val r = ShizukuProtect.measure(context)
+                        if (r != null) {
+                            protectOn = r.protected
+                            protectText = r.summary()
+                        }
+                    }.start()
+                }
+            }
             SettingsRow(
                 "Protect with Shizuku",
                 protectText,
@@ -1284,15 +1304,6 @@ fun AdvancedPage(refresh: Int, onBack: () -> Unit, onHelp: () -> Unit) {
     }
 }
 
-fun collapseDelayLabel(seconds: Int): String = when (seconds) {
-    0 -> "Instantly"
-    -1 -> "Never"
-    60 -> "1 minute"
-    120 -> "2 minutes"
-    300 -> "5 minutes"
-    else -> "${seconds}s"
-}
-
 @Composable
 fun DurationChips(selected: Int, onSelect: (Int) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1476,6 +1487,7 @@ private fun IntegrationIcon(key: String) {
         "sports_score" -> Glyph.TROPHY to SettingsGlyphSports
         "voice_recorder" -> Glyph.MIC to Color(0xFFFF3B5C)
         "progress_indication" -> Glyph.DOWNLOAD to Color(0xFF37A8FE)
+        "app_uninstalled" -> Glyph.APPS to Color(0xFFFF453A)
         "volume" -> Glyph.VOLUME to Color(0xFF3B82F6)
         else -> Glyph.WIDGETS to SettingsGlyphNeutral
     }
@@ -1872,7 +1884,6 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
 fun CapsulePage(refresh: Int, onBack: () -> Unit, onBluetooth: () -> Unit) {
     var tick by remember { mutableIntStateOf(0) }
     @Suppress("UNUSED_EXPRESSION") tick
-    var collapseDelay by remember(refresh) { mutableIntStateOf(Prefs.collapseDelaySeconds) }
     var duration by remember(refresh) { mutableIntStateOf(Prefs.capsuleDurationSeconds) }
     val allOn = CAPSULE_ROWS.all { row ->
         row.keys.all { Prefs.capsuleEventEnabled(it) }
@@ -1899,19 +1910,8 @@ fun CapsulePage(refresh: Int, onBack: () -> Unit, onBluetooth: () -> Unit) {
                             Prefs.capsuleDurationSeconds = it
                         }
                     }
-                    SettingsRow(
-                        "Shrink after", null,
-                        trailing = {
-                            Text(
-                                collapseDelayLabel(collapseDelay),
-                                color = SettingsMuted, fontSize = 13.5.sp
-                            )
-                        }
-                    ) {
-                        val options = listOf(0, 5, 15, 30, 60, 120, 300, -1)
-                        collapseDelay = options[(options.indexOf(collapseDelay) + 1) % options.size]
-                        Prefs.collapseDelaySeconds = collapseDelay
-                    }
+                    // Paused media never auto-hides (locked rule):
+                    // no shrink/hide timer setting exists anymore.
                     SettingsRow(
                         "All quick alerts", null,
                         trailing = {

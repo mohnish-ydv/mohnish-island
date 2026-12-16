@@ -39,6 +39,13 @@ class IslandApplication : Application() {
         LaunchGuard.run("app-callControl") {
             CallControlHub.onAppStart(this)
         }
+        // Shizuku protection persists: re-apply on every binder
+        // (re)bind if it was verified before (v4.2.19).
+        LaunchGuard.run("app-shizukuProtect") {
+            ShizukuHelper.addBinderReceivedHook(this, "protect") {
+                ShizukuProtect.autoReapplyIfProtected(this)
+            }
+        }
         val master = try {
             Prefs.masterEnabled
         } catch (t: Throwable) {
@@ -54,6 +61,9 @@ class IslandApplication : Application() {
             LaunchGuard.run("app-battery") { BatterySource.start(this) }
             LaunchGuard.run("app-capsule") { CapsuleHub.start(this) }
             LaunchGuard.run("app-media") { MediaSource.start(this) }
+            LaunchGuard.run("app-uninstall") {
+                UninstallSource.start(this)
+            }
             LaunchGuard.run("app-heartbeat") {
                 IslandService.armHeartbeat(this)
             }

@@ -162,10 +162,27 @@ object Prefs {
         get() = sp.getBoolean("show_on_lock_screen", false)
         set(v) = sp.edit().putBoolean("show_on_lock_screen", v).apply()
 
-    /** Inactive media pill seconds: -1 never, 0 instantly, else seconds. */
-    var collapseDelaySeconds: Int
-        get() = sp.getInt("media_inactive_pill_duration_seconds", 30)
-        set(v) = sp.edit().putInt("media_inactive_pill_duration_seconds", v).apply()
+    // v4.2.19: paused media never auto-hides (locked rule); the old
+    // media_inactive_pill_duration_seconds setting is retired.
+
+    /** Shizuku protection last VERIFIED by readback (v4.2.19).
+     *  Persisted so reopening Setup shows Protected without a
+     *  re-tap; re-measured on screen entry, never assumed. */
+    var shizukuProtectedVerified: Boolean
+        get() = sp.getBoolean("shizuku_protected_verified", false)
+        set(v) = sp.edit().putBoolean("shizuku_protected_verified", v).apply()
+
+    var shizukuProtectedAtMs: Long
+        get() = sp.getLong("shizuku_protected_at_ms", 0L)
+        set(v) = sp.edit().putLong("shizuku_protected_at_ms", v).apply()
+
+    /** Revival stamp: wall ms of last onTaskRemoved, committed
+     *  synchronously so it survives the kill it precedes. */
+    var revivalStampMs: Long
+        get() = sp.getLong("revival_task_removed_ms", 0L)
+        set(v) {
+            sp.edit().putLong("revival_task_removed_ms", v).commit()
+        }
 
     /** Capsule display time chips: 2/5/10/20/30. */
     var capsuleDurationSeconds: Int
@@ -388,7 +405,7 @@ object Prefs {
     val DEFAULT_ORDER = listOf(
         "media", "gravl", "message_alerts", "navigation", "flashlight", "clock",
         "screen_recording", "charging", "sports_score", "voice_recorder", "progress_indication",
-        "volume", "widget"
+        "app_uninstalled", "volume", "widget"
     )
 
     /** Integration display rows: key to display name. */
@@ -404,6 +421,7 @@ object Prefs {
         "sports_score" to "Live score",
         "voice_recorder" to "Voice recorder",
         "progress_indication" to "Downloads & progress",
+        "app_uninstalled" to "App uninstall",
         "volume" to "Volume",
         "widget" to "Widget"
     )

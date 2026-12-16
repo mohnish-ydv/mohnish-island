@@ -153,6 +153,7 @@ fun IslandCard(card: CardData, condensed: Boolean, isTop: Boolean) {
         CardType.VOICE -> VoiceCard(card, condensed)
         CardType.NAVIGATION -> NavigationCard(card, condensed)
         CardType.PROGRESS -> ProgressCard(card, condensed)
+        CardType.UNINSTALL -> UninstallCard(card, condensed)
         CardType.SPORTS -> SportsCard(card, condensed)
         CardType.VOLUME -> VolumeCard(card)
         CardType.BRIGHTNESS -> BrightnessCard(card)
@@ -178,6 +179,10 @@ fun IslandCard(card: CardData, condensed: Boolean, isTop: Boolean) {
 @Composable
 fun MediaCard(card: CardData, condensed: Boolean) {
     val context = LocalContext.current
+    // YouTube presentation (v4.2.19): 16:9 thumbnail, dark rich
+    // tint from the thumbnail, 2-line title, channel, red seek.
+    val isYouTube = MediaCardLogic.isYouTube(card.packageName)
+    val accentRed = Color(0xFFFF2B2B)
     var rippleKey by remember { mutableLongStateOf(0L) }
     // One-way ripple: expand + fade out, then snap back to 0
     // invisibly. (The old animateFloatAsState 1->0 leg played the
@@ -227,19 +232,34 @@ fun MediaCard(card: CardData, condensed: Boolean) {
     val shownPositionMs = scrubFraction?.let {
         (it * card.durationMs).toLong().coerceIn(0L, card.durationMs)
     } ?: card.positionMs
-    val rawBandColours = remember(card.artBitmap, card.isPlaying) {
+    val rawBandColours = remember(
+        card.artBitmap, card.isPlaying, isYouTube
+    ) {
         val art = card.artBitmap
+        val fallback = if (isYouTube) {
+            MediaArtLogic.youtubeGradient
+        } else {
+            MediaArtLogic.slateGradient
+        }
         if (art == null) {
-            MediaArtLogic.slateGradient.map { Color(it) }
+            fallback.map { Color(it) }
         } else {
             try {
                 val small = android.graphics.Bitmap.createScaledBitmap(art, 12, 12, true)
                 val pixels = IntArray(12 * 12)
                 small.getPixels(pixels, 0, 12, 0, 0, 12, 12)
-                MediaArtLogic.bandColours(pixels, playing = card.isPlaying)
-                    .map { Color(it) }
+                val bands = if (isYouTube) {
+                    MediaArtLogic.darkBandColours(
+                        pixels, playing = card.isPlaying
+                    )
+                } else {
+                    MediaArtLogic.bandColours(
+                        pixels, playing = card.isPlaying
+                    )
+                }
+                bands.map { Color(it) }
             } catch (e: Exception) {
-                MediaArtLogic.slateGradient.map { Color(it) }
+                fallback.map { Color(it) }
             }
         }
     }
@@ -267,18 +287,33 @@ fun MediaCard(card: CardData, condensed: Boolean) {
         Box(
             Modifier.fillMaxSize().background(Brush.verticalGradient(bandColours))
         )
-        // REA white overlay 12% -> 4.5% -> 2.5%
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.12f),
-                        Color.White.copy(alpha = 0.045f),
-                        Color.White.copy(alpha = 0.025f)
+        // REA white overlay 12% -> 4.5% -> 2.5% (music only;
+        // YouTube keeps its dark cinematic tint).
+        if (!isYouTube) {
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.12f),
+                            Color.White.copy(alpha = 0.045f),
+                            Color.White.copy(alpha = 0.025f)
+                        )
                     )
                 )
             )
-        )
+        } else {
+            // Soft red glow top-left, tasteful accent.
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.radialGradient(
+                        listOf(
+                            accentRed.copy(alpha = 0.16f),
+                            Color.Transparent
+                        )
+                    )
+                )
+            )
+        }
         if (rippleAnim.value > 0f) {
             Canvas(Modifier.fillMaxSize()) {
                 val centre = Offset(size.width / 2, size.height - 42.dp.toPx())
@@ -318,6 +353,12 @@ fun MediaCard(card: CardData, condensed: Boolean) {
                         )
                     }
                 }
+                val artW = MediaCardLogic.artWidthDp(
+                    card.packageName, condensed
+                ).dp
+                val artH = MediaCardLogic.artHeightDp(
+                    card.packageName, condensed
+                ).dp
                 if (card.artBitmap != null) {
                     Image(
                         bitmap = card.artBitmap.asImageBitmap(),
@@ -330,17 +371,67 @@ fun MediaCard(card: CardData, condensed: Boolean) {
                                 }
                             ),
                         modifier = Modifier
-                            .size(if (condensed) 48.dp else 66.dp)
+                            .width(artW).height(artH)
                             .graphicsLayer { alpha = artAlpha.value }
-                            .clip(RoundedCornerShape(if (condensed) 13.dp else 16.dp))
+                            .clip(
+                                RoundedCornerShape(
+                                    if (isYouTube) 12.dp
+                                    else if (condensed) 13.dp else 16.dp
+                                )
+                            )
+                            .border(
+                                1.dp,
+                                Color.White.copy(alpha = 0.14f),
+                                RoundedCornerShape(
+                                    if (isYouTube) 12.dp
+                                    else if (condensed) 13.dp else 16.dp
+                                )
+                            )
                     )
                 } else {
                     Box(
-                        Modifier.size(if (condensed) 48.dp else 66.dp)
-                            .clip(RoundedCornerShape(if (condensed) 13.dp else 16.dp))
-                            .background(Color.White.copy(alpha = 0.14f)),
+                        Modifier.width(artW).height(artH)
+                            .clip(
+                                RoundedCornerShape(
+                                    if (isYouTube) 12.dp
+                                    else if (condensed) 13.dp else 16.dp
+                                )
+                            )
+                            .background(
+                                if (isYouTube) {
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color(0xFF3A0D0D),
+                                            Color(0xFF180505)
+                                        )
+                                    )
+                                } else {
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = 0.14f),
+                                            Color.White.copy(alpha = 0.14f)
+                                        )
+                                    )
+                                }
+                            ),
                         contentAlignment = Alignment.Center
-                    ) { GlyphIcon(Glyph.MUSIC, Color.White, 28.dp) }
+                    ) {
+                        if (isYouTube) {
+                            // Play badge, never a music note.
+                            Box(
+                                Modifier.size(34.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(accentRed),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                GlyphIcon(
+                                    Glyph.PLAY, Color.White, 18.dp
+                                )
+                            }
+                        } else {
+                            GlyphIcon(Glyph.MUSIC, Color.White, 28.dp)
+                        }
+                    }
                 }
                 Spacer(Modifier.width(15.dp))
                 Column(
@@ -353,15 +444,26 @@ fun MediaCard(card: CardData, condensed: Boolean) {
                         card.title,
                         style = cardText(
                             if (condensed) 15f else 16f, FontWeight.Bold
-                        ).copy(letterSpacing = (-0.1).sp),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                        ).copy(
+                            letterSpacing = (-0.1).sp,
+                            lineHeight = if (isYouTube) 20.sp
+                            else 21.sp
+                        ),
+                        maxLines = MediaCardLogic.titleMaxLines(
+                            card.packageName
+                        ),
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         card.subtitle,
                         style = cardText(
                             if (condensed) 12.5f else 13.5f, FontWeight.Medium,
-                            Color.White.copy(alpha = 0.72f)
+                            if (isYouTube) {
+                                Color.White.copy(alpha = 0.82f)
+                            } else {
+                                Color.White.copy(alpha = 0.72f)
+                            }
                         ),
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
@@ -375,13 +477,16 @@ fun MediaCard(card: CardData, condensed: Boolean) {
             WavySlider(
                 fraction = displayFraction.value,
                 active = card.isPlaying,
-                color = Color(0xFFD9EAF7),
-                trackColor = Color.White.copy(alpha = 0.22f),
+                color = if (isYouTube) accentRed
+                else Color(0xFFD9EAF7),
+                trackColor = Color.White.copy(
+                    alpha = if (isYouTube) 0.28f else 0.22f
+                ),
                 amplitudeDp = 4.0f,
                 wavelengthDp = 38f,
                 touchHeightDp = 28f,
                 trackStrokeDp = 1.8f,
-                thumbColor = Color.White,
+                thumbColor = if (isYouTube) accentRed else Color.White,
                 thumbRadiusDp = 4.75f,
                 thumbGapDp = 9f,
                 insetThumb = true,
@@ -424,7 +529,12 @@ fun MediaCard(card: CardData, condensed: Boolean) {
                         Glyph.PREV,
                         size = if (condensed) 38.dp else 42.dp,
                         glyphSize = 20.dp,
-                        bg = Color.White.copy(alpha = 0.22f), id = "music_prev"
+                        bg = if (isYouTube) {
+                            Color.White.copy(alpha = 0.14f)
+                        } else {
+                            Color.White.copy(alpha = 0.22f)
+                        },
+                        id = "music_prev"
                     ) { MediaSource.previous() }
                     CircleButton(
                         if (card.isPlaying) Glyph.PAUSE else Glyph.PLAY,
@@ -440,11 +550,17 @@ fun MediaCard(card: CardData, condensed: Boolean) {
                         Glyph.NEXT,
                         size = if (condensed) 38.dp else 42.dp,
                         glyphSize = 20.dp,
-                        bg = Color.White.copy(alpha = 0.22f), id = "music_next"
+                        bg = if (isYouTube) {
+                            Color.White.copy(alpha = 0.14f)
+                        } else {
+                            Color.White.copy(alpha = 0.22f)
+                        },
+                        id = "music_next"
                     ) { MediaSource.next() }
                 }
                 // EQ bars (reference), no circle; tap opens the app.
-                Box(
+                // Video gets no EQ bars.
+                if (!isYouTube) Box(
                     Modifier.align(Alignment.CenterEnd).size(40.dp)
                         .noRippleClick("music_eq_open") {
                             MediaSource.openApp(context)
@@ -1862,6 +1978,47 @@ fun ProgressCard(card: CardData, condensed: Boolean) {
     }
 }
 
+// ---------------- App uninstall (live alert) ----------------
+@Composable
+fun UninstallCard(card: CardData, condensed: Boolean) {
+    CardShell(card, condensed, bg = Color.Black) {
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xFF1C0606), Color(0xFF120404),
+                        Color(0xFF050505)
+                    )
+                )
+            )
+        )
+        Row(
+            Modifier.fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            UninstallTrashIcon(sizeDp = if (condensed) 52 else 64)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    card.title,
+                    style = cardText(17f, FontWeight.Bold),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "Uninstalled",
+                    style = cardText(
+                        13.5f, FontWeight.Medium,
+                        Color(0xFFFF8A80)
+                    ),
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
 // ---------------- Sports / cricket ----------------
 /**
  * Two-column rebuild (study): team columns with flags split by a
@@ -2513,7 +2670,7 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
     } else cardIn
 
     val isCall = card.extra["call"] == "true"
-    val callState = card.extra["callState"] ?: "ongoing"
+    val rawCallState = card.extra["callState"] ?: "ongoing"
     val accent = card.accent
     val accentLight = accentLightOf(accent)
     // One layout plan for height + render (FIX426-A §4.1).
@@ -2527,6 +2684,16 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                 kind
         }
     val callUi by CallControlHub.state.collectAsState()
+    // Optimistic call state (answer -> ongoing, end -> ending)
+    // shows instantly; system repost confirms or failure reverts.
+    val callState = if (isCall &&
+        callUi.optimisticCardId == card.id &&
+        callUi.optimisticCallState != null
+    ) {
+        callUi.optimisticCallState!!
+    } else {
+        rawCallState
+    }
     // 30s time tick + 500ms call duration tick.
     var tick by remember(card.id) { mutableLongStateOf(0L) }
     LaunchedEffect(card.id, isCall, callState) {
@@ -2550,6 +2717,7 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
     val msgCount = card.extra["msgCount"]?.toIntOrNull() ?: 0
     val meta = when {
         isCall -> when (callState) {
+            "ending" -> "Ending…"
             "incoming" -> "Incoming call · ${card.appName}"
             "screening" -> "Screening call · ${card.appName}"
             "outgoing" -> card.subtitle.ifBlank { "Calling…" }
@@ -2774,6 +2942,24 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                         (card.isPreview || routesFor(control, kinds)
                             .isNotEmpty())
                 when (callState) {
+                    "ending" -> {
+                        Box(
+                            Modifier.fillMaxWidth().height(52.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    Color.White.copy(alpha = 0.10f)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Ending…",
+                                style = cardText(
+                                    16f, FontWeight.Bold,
+                                    Color.White.copy(alpha = 0.85f)
+                                )
+                            )
+                        }
+                    }
                     "incoming", "screening" -> {
                         val preMute = actionOf(ActionMatch.Kind.MUTE)
                         Row(

@@ -520,6 +520,12 @@ fun PillContent(
                     }
                 }
             }
+            CardType.UNINSTALL -> {
+                LeftSlot { UninstallTrashIcon(sizeDp = 34) }
+                RightSlot(centred = true, layout = layout) {
+                    GlyphIcon(Glyph.CHECK, Color(0xFFFF453A), 16.dp)
+                }
+            }
             CardType.VOLUME -> {
                 LeftSlot { GlyphIcon(Glyph.VOLUME, Color.White, 21.dp) }
                 RightSlot(layout = layout) {

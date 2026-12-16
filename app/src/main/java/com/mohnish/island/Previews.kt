@@ -234,6 +234,12 @@ object Previews {
                 startProgressPreview(card)
                 return
             }
+            "app_uninstalled" -> CardData(
+                type = CardType.UNINSTALL, id = "preview_uninstall",
+                isPreview = true, isOngoing = true,
+                title = "Example app", subtitle = "Uninstalled",
+                appName = "Example app"
+            )
             "volume" -> { VolumeSource.show(context); OverlayController.refreshVisibility(); return }
             "widget" -> { Actions.run(context, "widget"); return }
             else -> return

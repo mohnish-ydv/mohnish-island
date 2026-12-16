@@ -450,7 +450,15 @@ object OverlayController {
             }
             lastVisualFlags = -1; lastVisualDim = -1f; lastVisualBlur = -1
             lastTouchRect = IntArray(4) { Int.MIN_VALUE }
-            DiagLog.log(DiagLog.WINDOW, "attached type=$type bound=$accessibilityBound canDrawOverlays=${Settings.canDrawOverlays(app)}")
+            DiagLog.log(
+                DiagLog.WINDOW,
+                "attached type=$type bound=$accessibilityBound " +
+                    "canDrawOverlays=${Settings.canDrawOverlays(app)} " +
+                    "revivalDeltaMs=" + RevivalLogic.deltaMs(
+                        Prefs.revivalStampMs,
+                        System.currentTimeMillis()
+                    )
+            )
             startGatePolling(app)
             applyTouchRect(force = true)
             updateVisibility()
@@ -593,7 +601,7 @@ object OverlayController {
                     }
                     // Crash net: keep a restart alarm armed while healthy
                     // (refreshed here, so it only fires if we actually die).
-                    if (pollerTicks % 60 == 0) {
+                    if (pollerTicks % 20 == 0) {
                         IslandService.armCrashNet(context)
                     }
                     // Visibility mismatch heal.

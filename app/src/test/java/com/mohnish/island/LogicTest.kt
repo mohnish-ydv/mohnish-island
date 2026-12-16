@@ -384,7 +384,9 @@ class ActivityStoresTest {
 
 class PanelGateTest {
     @Test fun keywordsMatchClassNamesAndText() {
-        assertTrue(PanelGate.isPanelWindow("android.widget.VolumePanel"))
+        // v4.2.19: volume panel coexists with the island.
+        assertFalse(PanelGate.isPanelWindow("android.widget.VolumePanel"))
+        assertTrue(PanelGate.isVolumePanelWindow("android.widget.VolumePanel"))
         assertTrue(PanelGate.isPanelWindow("com.android.systemui.ScreenRecordingControls"))
         assertTrue(PanelGate.isPanelWindow("SomeWindow", listOf("Screen recording")))
         assertFalse(PanelGate.isPanelWindow("com.whatsapp.Conversation"))

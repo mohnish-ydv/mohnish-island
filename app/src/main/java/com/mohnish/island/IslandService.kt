@@ -26,8 +26,10 @@ import androidx.core.app.NotificationCompat
  * path:
  *  - heartbeat exact alarm (+5min, own PendingIntent) re-armed on every
  *    start and by the receiver before it restarts the service;
- *  - immediate net (+400ms, distinct PendingIntent) from onTaskRemoved /
- *    onDestroy, plus a direct FGS restart attempt in onTaskRemoved;
+ *  - immediate net (+100ms exact alarm, distinct PendingIntent) and
+ *    a parallel expedited job from onTaskRemoved / onDestroy, plus a
+ *    direct FGS restart attempt in onTaskRemoved (v4.2.19: swipe
+ *    return was 5-6s; every net now fires at once, attach first);
  *  - persisted periodic JobScheduler job as a third net;
  *  - accessibility + notification-listener anchors re-attach directly.
  * Honest limit: without the ColorOS whitelist (auto-launch, background
@@ -47,6 +49,15 @@ class IslandService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        DiagLog.init(this)
+        Prefs.init(this)
+        DiagLog.log(
+            DiagLog.SOURCE,
+            "revival serviceCreate deltaMs=" + RevivalLogic.deltaMs(
+                Prefs.revivalStampMs, System.currentTimeMillis()
+            )
+        )
+        Prefs.raw.edit().putInt("revival_retry_count", 0).apply()
         // QA v4.2.7: anchors isolated (Throwable -> skip + log).
         // startForeground stays unguarded: swallowing its failure
         // would only trade it for an FGS-start-timeout crash.
@@ -81,6 +92,12 @@ class IslandService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         LaunchGuard.run("service-start-prefs") { Prefs.init(this) }
+        DiagLog.log(
+            DiagLog.SOURCE,
+            "revival serviceStart deltaMs=" + RevivalLogic.deltaMs(
+                Prefs.revivalStampMs, System.currentTimeMillis()
+            ) + " flags=$flags"
+        )
         val master = try {
             Prefs.masterEnabled
         } catch (t: Throwable) {
@@ -114,20 +131,28 @@ class IslandService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        // Stamp first, committed: the process may die right after
+        // this returns and the stamp proves the revival delay.
+        Prefs.init(this)
+        Prefs.revivalStampMs = System.currentTimeMillis()
         DiagLog.log(
             DiagLog.SOURCE,
-            "taskRemoved master=${Prefs.masterEnabled} " +
-                "intentional=$intentionalStop"
+            "revival taskRemoved master=${Prefs.masterEnabled} " +
+                "intentional=$intentionalStop " +
+                "exact=${exactAlarmsAllowed(this)}"
         )
-        // Recents swipe: direct restart while still foreground (legal),
-        // immediate exact-alarm net as backup. Distinct PI from heartbeat.
+        // Recents swipe: direct restart while still foreground
+        // (legal) + 100ms exact alarm + expedited job, all at once.
+        // Whichever lands first re-attaches; the rest no-op on the
+        // already-attached window. Distinct PI from heartbeat.
         if (Prefs.masterEnabled && !intentionalStop) {
             try {
                 startForegroundService(Intent(this, IslandService::class.java))
             } catch (e: Exception) {
                 Log.w(TAG, "onTaskRemoved direct restart blocked", e)
             }
-            scheduleRestart(this, 400)
+            scheduleRestart(this, RevivalLogic.IMMEDIATE_ALARM_MS)
+            scheduleExpeditedRevival(this)
         }
         super.onTaskRemoved(rootIntent)
     }
@@ -135,7 +160,8 @@ class IslandService : Service() {
     override fun onDestroy() {
         verifyHandler.removeCallbacks(bannerVerify)
         if (Prefs.masterEnabled && !intentionalStop) {
-            scheduleRestart(this, 400)
+            scheduleRestart(this, RevivalLogic.IMMEDIATE_ALARM_MS)
+            scheduleExpeditedRevival(this)
         }
         super.onDestroy()
     }
@@ -185,7 +211,9 @@ class IslandService : Service() {
                 lastForegroundError = null
             } catch (e2: Exception) {
                 Log.e(TAG, "startForeground retry failed", e2)
-                if (Prefs.masterEnabled) scheduleRestart(this, 400)
+                if (Prefs.masterEnabled) {
+                    scheduleRestart(this, RevivalLogic.IMMEDIATE_ALARM_MS)
+                }
             }
         }
     }
@@ -198,6 +226,7 @@ class IslandService : Service() {
         private const val PI_HEARTBEAT = 4003
         private const val PI_CRASH = 4005
         private const val JOB_WATCHDOG = 4004
+        private const val JOB_EXPEDITED = 4006
         const val HEARTBEAT_MS = 5 * 60_000L
 
         @Volatile var intentionalStop = false
@@ -212,10 +241,26 @@ class IslandService : Service() {
                 if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent)
                 else context.startService(intent)
             } catch (e: Exception) {
-                // Background FGS start blocked: heartbeat net (never the
-                // immediate PI, which must stay free for swipe restarts).
-                Log.w(TAG, "FGS start blocked, heartbeat will retry", e)
-                armHeartbeat(context)
+                // Background FGS start blocked: bounded fast retry on
+                // the immediate net (was: 5min heartbeat — a revival
+                // could wait minutes), heartbeat as the final net.
+                Log.w(TAG, "FGS start blocked, fast retry", e)
+                Prefs.init(context)
+                val attempt = Prefs.raw.getInt("revival_retry_count", 0) + 1
+                Prefs.raw.edit().putInt("revival_retry_count", attempt).apply()
+                DiagLog.log(
+                    DiagLog.SOURCE,
+                    "revival startBlocked attempt=$attempt " +
+                        "deltaMs=" + RevivalLogic.deltaMs(
+                            Prefs.revivalStampMs,
+                            System.currentTimeMillis()
+                        )
+                )
+                if (RevivalLogic.retryAllowed(attempt)) {
+                    scheduleRestart(context, RevivalLogic.START_RETRY_MS)
+                } else {
+                    armHeartbeat(context)
+                }
             }
         }
 
@@ -226,7 +271,9 @@ class IslandService : Service() {
             cancelAlarm(context, PI_HEARTBEAT)
             cancelAlarm(context, PI_CRASH)
             try {
-                context.getSystemService(JobScheduler::class.java)?.cancel(JOB_WATCHDOG)
+                context.getSystemService(JobScheduler::class.java)?.apply {
+                    cancel(JOB_WATCHDOG); cancel(JOB_EXPEDITED)
+                }
             } catch (e: Exception) { /* ignore */ }
             OverlayController.detach()
             IslandState.removePreviewCards()
@@ -249,7 +296,42 @@ class IslandService : Service() {
         fun armCrashNet(context: Context) {
             Prefs.init(context)
             if (Prefs.masterEnabled && !intentionalStop) {
-                scheduleAlarm(context, 90_000L, PI_CRASH)
+                // Refreshed every 20s by the overlay poller, so a
+                // silent kill surfaces in 15-35s, not 30-90s.
+                scheduleAlarm(context, 35_000L, PI_CRASH)
+            }
+        }
+
+        /**
+         * Expedited one-shot job (API 31+): parallel revival net
+         * beside the exact alarm. Held by the system, so it
+         * survives our process death; runs IslandWatchdogJobService
+         * which attaches first. Quota exhaustion just fails the
+         * schedule — the alarm net still stands.
+         */
+        fun scheduleExpeditedRevival(context: Context) {
+            if (Build.VERSION.SDK_INT < 31) return
+            try {
+                val scheduler =
+                    context.getSystemService(JobScheduler::class.java)
+                        ?: return
+                val job = JobInfo.Builder(
+                    JOB_EXPEDITED,
+                    ComponentName(
+                        context, IslandWatchdogJobService::class.java
+                    )
+                )
+                    .setExpedited(true)
+                    .setMinimumLatency(0)
+                    .setOverrideDeadline(2_000)
+                    .build()
+                val result = scheduler.schedule(job)
+                DiagLog.log(
+                    DiagLog.SOURCE,
+                    "revival expeditedJob result=$result"
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "expedited revival schedule failed", e)
             }
         }
 
@@ -268,6 +350,14 @@ class IslandService : Service() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 val trigger = SystemClock.elapsedRealtime() + delayMs
+                if (requestCode == PI_IMMEDIATE) {
+                    DiagLog.log(
+                        DiagLog.SOURCE,
+                        "revival alarm delayMs=$delayMs exact=" +
+                            (Build.VERSION.SDK_INT < 31 ||
+                                am.canScheduleExactAlarms())
+                    )
+                }
                 if (Build.VERSION.SDK_INT >= 31 && am.canScheduleExactAlarms()) {
                     am.setExactAndAllowWhileIdle(
                         AlarmManager.ELAPSED_REALTIME_WAKEUP, trigger, pending
@@ -327,12 +417,19 @@ class IslandWatchdogJobService : JobService() {
             LaunchGuard.run("watchdog-masterRead") { throw t }; false
         }
         if (master && !IslandService.intentionalStop) {
-            LaunchGuard.run("watchdog-heartbeat") {
-                IslandService.armHeartbeat(this)
-            }
-            LaunchGuard.run("watchdog-service") { IslandService.start(this) }
+            DiagLog.log(
+                DiagLog.SOURCE,
+                "revival job deltaMs=" + RevivalLogic.deltaMs(
+                    Prefs.revivalStampMs, System.currentTimeMillis()
+                )
+            )
+            // Attach first: the window is what the owner sees.
             LaunchGuard.run("watchdog-overlay") {
                 OverlayController.attach(this)
+            }
+            LaunchGuard.run("watchdog-service") { IslandService.start(this) }
+            LaunchGuard.run("watchdog-heartbeat") {
+                IslandService.armHeartbeat(this)
             }
             LaunchGuard.run("watchdog-flashlight") {
                 FlashlightSource.start(this, from = "watchdog")
@@ -349,19 +446,26 @@ class IslandWatchdogJobService : JobService() {
 
 class RestartReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        DiagLog.log(DiagLog.SOURCE, "restartReceiver fired")
         LaunchGuard.run("restart-prefs") { Prefs.init(context) }
+        DiagLog.init(context)
+        DiagLog.log(
+            DiagLog.SOURCE,
+            "revival restartReceiver deltaMs=" + RevivalLogic.deltaMs(
+                Prefs.revivalStampMs, System.currentTimeMillis()
+            )
+        )
         val master = try { Prefs.masterEnabled } catch (t: Throwable) {
             LaunchGuard.run("restart-masterRead") { throw t }; false
         }
         if (!master || IslandService.intentionalStop) return
-        // Re-arm FIRST: the next SIGKILL must also leave a pending net.
-        LaunchGuard.run("restart-heartbeat") {
-            IslandService.armHeartbeat(context)
-        }
-        LaunchGuard.run("restart-service") { IslandService.start(context) }
+        // Attach FIRST (what the owner sees), then FGS, then re-arm
+        // nets for the next kill.
         LaunchGuard.run("restart-overlay") {
             OverlayController.attach(context)
+        }
+        LaunchGuard.run("restart-service") { IslandService.start(context) }
+        LaunchGuard.run("restart-heartbeat") {
+            IslandService.armHeartbeat(context)
         }
         LaunchGuard.run("restart-flashlight") {
             FlashlightSource.start(context, from = "restart")

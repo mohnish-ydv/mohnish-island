@@ -28,7 +28,14 @@ class ExpressiveIslandAccessibilityService : AccessibilityService() {
         LaunchGuard.run("a11y-prefs") { Prefs.init(this) }
         LaunchGuard.run("a11y-diagLog") { DiagLog.init(this) }
         LaunchGuard.run("a11y-log") {
-            DiagLog.log(DiagLog.A11Y, "service connected")
+            DiagLog.log(
+                DiagLog.A11Y,
+                "service connected revivalDeltaMs=" +
+                    RevivalLogic.deltaMs(
+                        Prefs.revivalStampMs,
+                        System.currentTimeMillis()
+                    )
+            )
         }
         val master = try { Prefs.masterEnabled } catch (t: Throwable) {
             LaunchGuard.run("a11y-masterRead") { throw t }; false
@@ -66,8 +73,9 @@ class ExpressiveIslandAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
         // Clock sync removed in v4.2.4 (FIX424-CLOCK §5.7): the
         // anchor model ticks digits without reading the Clock UI.
-        // System panel avoidance: hide pill while volume panel / recorder
-        // controls are on top. Match className AND window text with
+        // System panel avoidance: hide pill only while recorder
+        // controls are on top (volume panel coexists, v4.2.19).
+        // Match className AND window text with
         // normalised keywords (class names have no spaces, so the old
         // "screen recording" keyword could never match). The gate
         // auto-clears after 3s in OverlayController (root cause 2).
@@ -87,6 +95,16 @@ class ExpressiveIslandAccessibilityService : AccessibilityService() {
             val className = event.className?.toString()
             val texts = event.text?.map { it?.toString() } ?: emptyList()
             val panel = PanelGate.isPanelWindow(className, texts)
+            if (PanelGate.isVolumePanelWindow(className, texts)) {
+                // Structure only: island stays visible beside the
+                // system volume panel; live pill is not replaced.
+                DiagLog.log(
+                    DiagLog.GATE,
+                    "volumePanel seen pkg=$pkg gate=off " +
+                        "hasActivity=" +
+                        IslandState.state.value.hasActivity
+                )
+            }
             OverlayController.setPanelAvoidance(
                 panel, source = "$pkg/${className ?: "?"}"
             )

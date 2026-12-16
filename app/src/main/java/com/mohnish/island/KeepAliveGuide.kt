@@ -147,6 +147,16 @@ object ShizukuProtect {
         }
     }
 
+    /** Readback only (no writes): measure current state on entry. */
+    fun readbackScript(pkg: String): String = listOf(
+        "echo ==WL==",
+        "dumpsys deviceidle whitelist",
+        "echo ==OPS==",
+        "cmd appops get $pkg RUN_IN_BACKGROUND",
+        "cmd appops get $pkg RUN_ANY_IN_BACKGROUND",
+        "cmd appops get $pkg START_FOREGROUND"
+    ).joinToString("; ")
+
     fun script(pkg: String): String = listOf(
         "dumpsys deviceidle whitelist +$pkg",
         "cmd appops set $pkg RUN_IN_BACKGROUND allow",
@@ -186,19 +196,51 @@ object ShizukuProtect {
         )
     }
 
-    /** Blocking; call off main thread. Null = Shizuku unavailable. */
-    fun apply(context: Context): Result? {
+    private fun run(context: Context, cmd: String, tag: String): Result? {
         if (!ShizukuHelper.isReady()) return null
         val pkg = context.packageName
-        val out = ShizukuHelper.exec(context, script(pkg), 10_000)
+        val out = ShizukuHelper.exec(context, cmd, 10_000)
         val result = parse(out, pkg)
         DiagLog.log(
             DiagLog.SOURCE,
-            "shizukuProtect wl=${result?.whitelist} " +
+            "shizukuProtect $tag wl=${result?.whitelist} " +
                 "rib=${result?.runInBackground} " +
                 "raib=${result?.runAnyInBackground} " +
                 "sf=${result?.startForeground}"
         )
+        if (result != null) {
+            Prefs.init(context)
+            Prefs.shizukuProtectedVerified = result.protected
+            if (result.protected) {
+                Prefs.shizukuProtectedAtMs = System.currentTimeMillis()
+            }
+        }
         return result
+    }
+
+    /** Blocking; call off main thread. Null = Shizuku unavailable. */
+    fun apply(context: Context): Result? =
+        run(context, script(context.packageName), "apply")
+
+    /** Blocking readback; persists the measured state either way,
+     *  so a revoked protection stops showing as Protected. */
+    fun measure(context: Context): Result? =
+        run(context, readbackScript(context.packageName), "measure")
+
+    /**
+     * Shizuku (re)bound: if protection was verified before, silently
+     * re-apply + read back (appops can reset on reboot/update).
+     * Never marks Protected without the readback in [run].
+     */
+    fun autoReapplyIfProtected(context: Context) {
+        Prefs.init(context)
+        if (!Prefs.shizukuProtectedVerified) return
+        Thread {
+            val r = apply(context)
+            DiagLog.log(
+                DiagLog.SOURCE,
+                "shizukuProtect autoReapply protected=${r?.protected}"
+            )
+        }.start()
     }
 }

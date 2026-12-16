@@ -12,12 +12,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 
-/** Media-session source (spec §2.1). Polls + callbacks; inactive pill timeout. */
+/** Media-session source (spec §2.1). Polls + callbacks.
+ *  v4.2.19 locked rule: live pill NEVER auto-hides. Paused media
+ *  stays until dismiss / session end (the old inactive timeout
+ *  removed a paused Spotify pill after seconds — removed). */
 object MediaSource {
     private var controller: MediaController? = null
     private var callback: MediaController.Callback? = null
     private val handler = Handler(Looper.getMainLooper())
-    private var inactiveSince: Long = 0
     private var lastLaunchAt: Long = 0
     private var started = false
     private var lastLoggedSession: String? = null
@@ -83,6 +85,7 @@ object MediaSource {
                 DiagLog.log(DiagLog.SOURCE, "media session none -> removeCard")
             }
             controller = null
+            currentPackage = ""
             LiveHide.clear("media", "sessionGone")
             IslandState.removeType(CardType.MEDIA)
             return
@@ -98,7 +101,6 @@ object MediaSource {
             )
         }
         if (controller?.sessionToken != chosen.sessionToken) {
-            inactiveSince = 0 // new session: reset inactive timer
             callback?.let { try { controller?.unregisterCallback(it) } catch (e: Exception) {} }
             controller = chosen
             val cb = object : MediaController.Callback() {
@@ -110,7 +112,7 @@ object MediaSource {
                     safeCallback("mediaDestroyed") { onSessionDestroyedInner() }
                 private fun onSessionDestroyedInner() {
                     controller = null
-                    inactiveSince = 0
+                    currentPackage = ""
                     LiveHide.clear("media", "sessionDestroyed")
                     if (!IslandState.hasPreview(CardType.MEDIA)) {
                         IslandState.removeType(CardType.MEDIA)
@@ -129,9 +131,12 @@ object MediaSource {
         val state = c.playbackState
         val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
             ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: ""
+        // YouTube: artist/author carries the channel name.
         val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
             ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE) ?: ""
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_AUTHOR)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
         if (title.isBlank() && artist.isBlank()) return
         val duration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
         val playing = state?.state == PlaybackState.STATE_PLAYING ||
@@ -194,25 +199,19 @@ object MediaSource {
             return
         }
 
-        // Inactive pill timeout (collapse delay)
-        if (!playing) {
-            if (inactiveSince == 0L) inactiveSince = SystemClock.elapsedRealtime()
-            val delaySec = Prefs.collapseDelaySeconds
-            val inactiveFor = SystemClock.elapsedRealtime() - inactiveSince
-            if (delaySec == 0 || (delaySec > 0 && inactiveFor > delaySec * 1000L)) {
-                IslandState.removeType(CardType.MEDIA)
-                return
-            }
-        } else {
-            inactiveSince = 0
-        }
+        // No inactive timeout: paused stays (locked rule above).
 
         currentPackage = c.packageName ?: ""
         val cacheKey = "${c.packageName}|$title|$artist"
+        // Cache only real art: caching a null froze the generic
+        // placeholder for the whole track even when the thumbnail
+        // arrived a second later (YouTube, v4.2.19).
         val art = if (cacheKey == artCacheKey && artCache != null) artCache
         else loadArt(context, meta, c).also {
-            artCacheKey = cacheKey
-            artCache = it
+            if (it != null) {
+                artCacheKey = cacheKey
+                artCache = it
+            }
         }
         val mediaIsNew = IslandState.cardOf(CardType.MEDIA) == null
         IslandState.upsertCard(
@@ -253,13 +252,20 @@ object MediaSource {
      * giant disc. See FIX422-MEDIA-CARDS §3.2.
      */
     private fun loadArt(context: Context, meta: MediaMetadata?, c: MediaController): Bitmap? {
-        if (meta == null) return null
+        if (meta == null) {
+            return MediaArtBridge.artFor(c.packageName ?: "")
+                ?.takeUnless { isPlaceholderArt(it) }
+        }
         meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?.takeUnless { isPlaceholderArt(it) }?.let { return it }
         meta.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?.takeUnless { isPlaceholderArt(it) }?.let { return it }
+        // Notification large icon = the real video thumbnail for
+        // YouTube when metadata art is absent (bridge from listener).
+        MediaArtBridge.artFor(c.packageName ?: "")
+            ?.takeUnless { isPlaceholderArt(it) }?.let { return it }
         meta.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-            ?.takeIf { it.width >= 128 && it.height >= 128 }
+            ?.takeIf { it.width >= 64 && it.height >= 64 }
             ?.takeUnless { isPlaceholderArt(it) }?.let { return it }
         val uriString = meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
             ?: meta.getString(MediaMetadata.METADATA_KEY_ART_URI)
@@ -274,7 +280,13 @@ object MediaSource {
         return null
     }
 
-    private fun isPlaceholderArt(bitmap: Bitmap): Boolean = try {
+    private fun isPlaceholderArt(bitmap: Bitmap): Boolean {
+        // A wide bitmap is a real video thumbnail even when dark /
+        // low-chroma (title cards); placeholder discs are square.
+        if (bitmap.width >= 320 && bitmap.width > bitmap.height) {
+            return false
+        }
+        return try {
         val small = Bitmap.createScaledBitmap(bitmap, 16, 16, true)
         val pixels = IntArray(16 * 16)
         small.getPixels(pixels, 0, 16, 0, 0, 16, 16)
@@ -284,8 +296,9 @@ object MediaSource {
                 "art placeholder rejected ${bitmap.width}x${bitmap.height}"
             )
         }
-    } catch (e: Exception) {
-        false
+        } catch (e: Exception) {
+            false
+        }
     }
 
     fun playPause() {
@@ -347,5 +360,33 @@ object MediaSource {
             }
         }
         try { controller?.sessionActivity?.send() } catch (e: Exception) { /* ignore */ }
+    }
+}
+
+
+/**
+ * Notification-thumbnail bridge (v4.2.19): the listener stashes the
+ * media notification's large icon per package; MediaSource uses it
+ * when session metadata carries no artwork (YouTube). One bitmap,
+ * replaced on each post, cleared on removal. No titles stored.
+ */
+object MediaArtBridge {
+    @Volatile private var pkg: String = ""
+    @Volatile private var art: Bitmap? = null
+
+    fun offer(packageName: String, bitmap: Bitmap?) {
+        if (bitmap == null) return
+        pkg = packageName
+        art = bitmap
+    }
+
+    fun artFor(packageName: String): Bitmap? =
+        if (packageName.isNotBlank() && packageName == pkg) art else null
+
+    fun clear(packageName: String) {
+        if (packageName == pkg) {
+            pkg = ""
+            art = null
+        }
     }
 }

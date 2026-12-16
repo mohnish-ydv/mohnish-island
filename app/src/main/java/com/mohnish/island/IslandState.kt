@@ -70,6 +70,8 @@ object IslandState {
     val state: StateFlow<IslandUiState> = _state
     private val handler = Handler(Looper.getMainLooper())
     private var pendingCapsule: CapsuleData? = null
+    /** Newest live card id: expiry fallback lands here first. */
+    @Volatile private var lastStatusArrivalId: String? = null
     private var capsuleGeneration: Int = 0
     private var capsuleRunnable: Runnable? = null
     private var lastGuardLogAtMs: Long = 0L
@@ -129,7 +131,7 @@ object IslandState {
         )
     }
 
-    fun upsertCard(card: CardData) {
+    fun upsertCard(card: CardData, stealIfNew: Boolean = true) {
         // Defence-in-depth (FIX424-LIVE-DISMISS §5.2): a stamped
         // card whose session is live-hidden never re-enters, even
         // if a producer gate is bypassed. Preview cards unstamped.
@@ -152,19 +154,47 @@ object IslandState {
             }
         }
         pendingRemovals.remove(card.id)
-        val store = ActivityStores.storeFor(card.type.key, card.isOngoing)
+        val store = ActivityStores.storeFor(
+            card.type.key, card.isOngoing,
+            isCall = card.extra["call"] == "true"
+        )
         var isNew = false
+        var stole = false
         _state.update { s ->
             isNew = !s.statusActivities.containsKey(card.id) &&
                 !s.notificationActivities.containsKey(card.id)
             val (status, notif) = ActivityStores.upsert(
                 s.statusActivities, s.notificationActivities, card.id, card, store
             )
-            // A newly arriving STATUS activity does not steal the pill
-            // (charging stays while recording/stopwatch starts — swipe
-            // swaps). Transient notifications swap in via bringToTopId
-            // from the listener. First card ever becomes current.
+            // Newest live alert takes the collapsed pill (v4.2.19):
+            // a NEW status card steals unless a guard applies
+            // (expanded / call / fresh transient notification).
+            // Updates never steal; swipe-swap still cycles all.
+            val current = s.currentCard
+            stole = stealIfNew && LivePriorityLogic.shouldSteal(
+                isNewCard = isNew,
+                isStatusStore =
+                    store == ActivityStores.Store.STATUS,
+                isPreview = card.isPreview,
+                expanded = s.expanded,
+                currentIsCall = current?.extra?.get("call") == "true",
+                newIsCall = card.extra["call"] == "true",
+                currentIsTransientNotif = current != null &&
+                    current.id in s.notificationActivities &&
+                    !current.isOngoing,
+                currentAgeMs = current?.let {
+                    System.currentTimeMillis() - it.updatedAt
+                } ?: Long.MAX_VALUE,
+                notifDisplayMs =
+                    Prefs.notificationAutoHideSeconds * 1000L
+            )
+            if (isNew && store == ActivityStores.Store.STATUS &&
+                !card.isPreview
+            ) {
+                lastStatusArrivalId = card.id
+            }
             val currentId = when {
+                stole -> card.id
                 s.currentCardId != null &&
                     (status.containsKey(s.currentCardId) ||
                         notif.containsKey(s.currentCardId)) -> s.currentCardId
@@ -180,7 +210,7 @@ object IslandState {
             val s = _state.value
             DiagLog.log(
                 DiagLog.STATE,
-                "upsert new ${DiagLog.idField(card.id)} type=${card.type.key} store=$store " +
+                "upsert new ${DiagLog.idField(card.id)} type=${card.type.key} store=$store stole=$stole " +
                     "status=${DiagLog.idsHash(s.statusActivities.keys)} " +
                     "notif=${DiagLog.idsHash(s.notificationActivities.keys)} " +
                     "current=${DiagLog.idHash(s.currentCardId)}"
@@ -229,11 +259,20 @@ object IslandState {
         pendingRemovals.remove(id)
         val wasCurrent = _state.value.currentCardId == id
         _state.update { s ->
-            s.copy(
+            val next = s.copy(
                 notificationActivities =
                     ActivityStores.expireNotification(s.notificationActivities, id),
                 replyCardId = if (s.replyCardId == id) null else s.replyCardId
-            ).withValidCurrent()
+            )
+            // Land on the newest live pill, not priority order.
+            val newest = lastStatusArrivalId
+            if (wasCurrent && newest != null &&
+                newest in next.statusActivities
+            ) {
+                next.copy(currentCardId = newest)
+            } else {
+                next.withValidCurrent()
+            }
         }
         val s = _state.value
         DiagLog.log(

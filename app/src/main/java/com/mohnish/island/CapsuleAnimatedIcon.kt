@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -937,6 +940,124 @@ private fun DrawScope.drawBtDevice(
                 if (connected) p else 1f - 0.6f * p,
                 c
             )
+        }
+    }
+}
+
+/**
+ * Uninstall trash animation (v4.2.19 live alert): an app box
+ * shrinks and drops into the bin, the lid closes with a squash,
+ * then a soft poof. Plays once over [UninstallLogic.ANIM_MS] and
+ * settles still; the card auto-removes after the hold.
+ */
+@Composable
+fun UninstallTrashIcon(sizeDp: Int = 44) {
+    var elapsedMs by remember {
+        androidx.compose.runtime.mutableLongStateOf(0L)
+    }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val start = androidx.compose.runtime.withFrameMillis { it }
+        while (elapsedMs < UninstallLogic.ANIM_MS + 60L) {
+            androidx.compose.runtime.withFrameMillis {
+                elapsedMs = it - start
+            }
+        }
+    }
+    val p = (elapsedMs.toFloat() / UninstallLogic.ANIM_MS)
+        .coerceIn(0f, 1f)
+    Canvas(Modifier.size(sizeDp.dp)) {
+        val u = size.minDimension / 48f
+        fun pt(x: Float, y: Float) = Offset(x * u, y * u)
+        val box = UninstallLogic.boxPhase(p)
+        val lid = UninstallLogic.lidPhase(p)
+        val poof = UninstallLogic.poofPhase(p)
+        val red = Color(0xFFFF453A)
+        // App box: shrinks + falls into the bin mouth.
+        if (box < 1f) {
+            val boxSize = 15f * (1f - 0.72f * box)
+            val cx = 24f
+            val cy = 13f + 13f * box * box
+            drawRoundRect(
+                red.copy(alpha = 1f - 0.25f * box),
+                topLeft = pt(cx - boxSize / 2f, cy - boxSize / 2f),
+                size = Size(boxSize * u, boxSize * u),
+                cornerRadius = CornerRadius(3.5f * u)
+            )
+            // App dot detail.
+            drawCircle(
+                Color.White.copy(alpha = 0.9f * (1f - box)),
+                2.2f * (1f - box) * u + 0.4f * u,
+                pt(cx, cy)
+            )
+        }
+        // Bin body with a landing squash.
+        val squash = if (lid in 0.55f..1f) {
+            kotlin.math.sin((lid - 0.55f) / 0.45f * Math.PI)
+                .toFloat() * 0.06f
+        } else 0f
+        val binPath = Path().apply {
+            moveTo(15f * u, 25f * u)
+            lineTo(17.2f * u, (42f + squash * 10f) * u)
+            quadraticBezierTo(
+                17.6f * u, 44.5f * u, 20.5f * u, 44.5f * u
+            )
+            lineTo(27.5f * u, 44.5f * u)
+            quadraticBezierTo(
+                30.4f * u, 44.5f * u, 30.8f * u,
+                (42f + squash * 10f) * u
+            )
+            lineTo(33f * u, 25f * u)
+            close()
+        }
+        drawPath(binPath, Color.White.copy(alpha = 0.92f))
+        // Bin ribs.
+        for (x in listOf(20.5f, 24f, 27.5f)) {
+            drawLine(
+                Color.Black.copy(alpha = 0.28f),
+                pt(x, 29.5f), pt(x + (x - 24f) * 0.12f, 40.5f),
+                strokeWidth = 1.8f * u, cap = StrokeCap.Round
+            )
+        }
+        // Lid: open (tilted up) -> closes flat.
+        val lidAngle = -26f * (1f - lid)
+        withTransform({
+            rotate(lidAngle, pivot = pt(33.5f, 23.5f))
+        }) {
+            drawRoundRect(
+                Color.White,
+                topLeft = pt(13f, 21.6f),
+                size = Size(22f * u, 3.6f * u),
+                cornerRadius = CornerRadius(1.8f * u)
+            )
+            drawRoundRect(
+                Color.White,
+                topLeft = pt(20.5f, 18.6f),
+                size = Size(7f * u, 3.4f * u),
+                cornerRadius = CornerRadius(1.6f * u)
+            )
+        }
+        // Poof: soft ring + particles rising after the lid shuts.
+        if (poof > 0.02f) {
+            val ringR = 6f + 13f * poof
+            drawCircle(
+                red.copy(alpha = 0.35f * (1f - poof)),
+                ringR * u, pt(24f, 20f),
+                style = Stroke(width = 2f * u)
+            )
+            val spots = listOf(
+                -11f to -6f, -5f to -11f, 4f to -12f,
+                11f to -7f, 8f to 2f, -9f to 3f
+            )
+            spots.forEach { (dx, dy) ->
+                drawCircle(
+                    Color.White.copy(
+                        alpha = 0.75f * (1f - poof) * poof * 4f
+                            .coerceAtMost(1f)
+                    ),
+                    (1.6f + poof) * u,
+                    pt(24f + dx * poof, 20f + dy * poof)
+                )
+            }
         }
     }
 }

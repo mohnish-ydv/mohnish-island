@@ -34,7 +34,12 @@ object CallControlHub {
         val companionCapHold: Boolean = false,
         val companionHolding: Boolean = false,
         val answerPermGranted: Boolean = false,
-        val shizukuReady: Boolean = false
+        val shizukuReady: Boolean = false,
+        /** Optimistic UI (v4.2.19): reflected instantly on tap,
+         *  reverted only on proven failure. Confirmation still
+         *  reads system truth, never these values. */
+        val optimisticCardId: String? = null,
+        val optimisticCallState: String? = null
     )
 
     private val _state = MutableStateFlow(UiState())
@@ -51,6 +56,24 @@ object CallControlHub {
     @Volatile private var companionSetupDoneThisBoot = false
     @Volatile private var companionSetupRunning = false
     @Volatile private var desiredSpeaker: Boolean? = null
+    @Volatile private var optimisticMute: Boolean? = null
+    @Volatile private var optimisticSpeaker: Boolean? = null
+    @Volatile private var optimisticHolding: Boolean? = null
+    @Volatile private var optimisticCardId: String? = null
+    @Volatile private var optimisticCallState: String? = null
+
+    private fun clearOptimistic(control: CallControlLogic.Control) {
+        when (control) {
+            CallControlLogic.Control.MUTE -> optimisticMute = null
+            CallControlLogic.Control.SPEAKER ->
+                optimisticSpeaker = null
+            CallControlLogic.Control.HOLD -> optimisticHolding = null
+            else -> {
+                optimisticCardId = null
+                optimisticCallState = null
+            }
+        }
+    }
     @Volatile private var lastSpeakerAccepted: Boolean = false
 
     private fun audio(ctx: Context): AudioManager? =
@@ -277,6 +300,11 @@ object CallControlHub {
         desiredSpeaker = null
         deadKeys.clear()
         pending.clear()
+        optimisticMute = null
+        optimisticSpeaker = null
+        optimisticHolding = null
+        optimisticCardId = null
+        optimisticCallState = null
         refresh()
     }
 
@@ -364,13 +392,18 @@ object CallControlHub {
         _state.value = UiState(
             mode = mode,
             routeLabel = routeLabel(ctx),
-            speakerOn = speakerOn(ctx),
-            micMuted = micMuted(ctx),
+            // Optimistic overlay: tap reflects NOW, system truth
+            // catches up / proven failure reverts (v4.2.19).
+            speakerOn = optimisticSpeaker ?: speakerOn(ctx),
+            micMuted = optimisticMute ?: micMuted(ctx),
             pending = pending.toSet(),
             dead = dead,
             companionBound = svc != null,
             companionCapHold = svc?.capHold(matched) == true,
-            companionHolding = matched?.state == Call.STATE_HOLDING,
+            companionHolding = optimisticHolding
+                ?: (matched?.state == Call.STATE_HOLDING),
+            optimisticCardId = optimisticCardId,
+            optimisticCallState = optimisticCallState,
             answerPermGranted = ctx.checkSelfPermission(
                 Manifest.permission.ANSWER_PHONE_CALLS
             ) == PackageManager.PERMISSION_GRANTED,
@@ -481,10 +514,31 @@ object CallControlHub {
                 "state=$stateKey"
         )
         if (routes.isEmpty()) {
+            clearOptimistic(control)
             fail(ctx, card, control, "no-route")
             return
         }
         pending += control
+        // Instant optimistic reflection before any route fires.
+        when (control) {
+            CallControlLogic.Control.MUTE ->
+                optimisticMute = targetMute
+            CallControlLogic.Control.SPEAKER ->
+                optimisticSpeaker = targetSpeaker
+            CallControlLogic.Control.HOLD ->
+                optimisticHolding = targetHold
+            CallControlLogic.Control.ANSWER -> {
+                optimisticCardId = card.id
+                optimisticCallState = "ongoing"
+            }
+            CallControlLogic.Control.DECLINE,
+            CallControlLogic.Control.END -> {
+                optimisticCardId = card.id
+                optimisticCallState = "ending"
+                IslandState.setExpanded(false)
+            }
+            CallControlLogic.Control.VIDEO -> Unit
+        }
         refresh()
 
         fun confirmed(): Boolean {
@@ -544,6 +598,7 @@ object CallControlHub {
         fun attempt(index: Int) {
             if (index >= routes.size) {
                 pending -= control
+                clearOptimistic(control)
                 fail(ctx, card, control, "chain-exhausted")
                 refresh()
                 return
@@ -580,6 +635,7 @@ object CallControlHub {
                 when {
                     confirmed() -> {
                         pending -= control
+                        clearOptimistic(control)
                         DiagLog.log(
                             DiagLog.STATE,
                             "callDiag event=confirm " +
@@ -607,10 +663,10 @@ object CallControlHub {
                         }
                         attempt(index + 1)
                     }
-                    else -> handler.postDelayed({ check() }, 150L)
+                    else -> handler.postDelayed({ check() }, 50L)
                 }
             }
-            handler.postDelayed({ check() }, 150L)
+            handler.post { check() }
         }
         attempt(0)
     }
@@ -854,6 +910,13 @@ object CallControlHub {
     ) {
         if (control == CallControlLogic.Control.SPEAKER) {
             desiredSpeaker = null
+        }
+        if (control == CallControlLogic.Control.DECLINE ||
+            control == CallControlLogic.Control.END ||
+            control == CallControlLogic.Control.ANSWER
+        ) {
+            // Proven failure: undo the optimistic collapse/state.
+            IslandState.setExpanded(true)
         }
         DiagLog.log(
             DiagLog.STATE,

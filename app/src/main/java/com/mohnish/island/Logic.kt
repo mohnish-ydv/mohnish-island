@@ -453,10 +453,12 @@ object MorphMath {
 }
 
 // ---------------------------------------------------------------------------
-// Pill persistence policy (owner 2026-12-13: display-time 5s removed EVERY
-// pill). Display/auto-hide timers apply ONLY to transient pills
-// (generic notifications, capsule events, paused media). STATUS pills
-// persist until their task finishes / notification is removed:
+// Pill persistence policy (owner locked rule, re-confirmed v4.2.19:
+// a paused Spotify pill vanished after 5-6s). Display/auto-hide timers
+// apply ONLY to transient notification pills (owner 5s) and quick
+// alerts / capsule events (2s). LIVE pills NEVER auto-hide — paused
+// media included — they persist until dismiss / session end / task
+// finish / notification removal:
 // order tracking, upload/download progress, charging, media playing,
 // navigation, timer/stopwatch, recording, call, sports, flashlight on.
 // ---------------------------------------------------------------------------
@@ -465,7 +467,8 @@ object PillPersistence {
     /** Types that are live status by nature: never auto-hide. */
     fun isStatusType(typeKey: String): Boolean = typeKey in setOf(
         "media", "navigation", "clock", "charging", "sports_score",
-        "voice_recorder", "progress_indication", "flashlight", "screen_recording"
+        "voice_recorder", "progress_indication", "flashlight", "screen_recording",
+        "app_uninstalled"
     )
 
     /**
@@ -474,8 +477,11 @@ object PillPersistence {
      * (Zomato tracking, WhatsApp upload, foreground-service status)
      * persist until the notification itself is removed.
      */
-    fun autoHideAllowed(typeKey: String, isOngoing: Boolean, isPreview: Boolean): Boolean =
-        !isPreview && !isOngoing && !isStatusType(typeKey)
+    fun autoHideAllowed(
+        typeKey: String, isOngoing: Boolean, isPreview: Boolean,
+        isCall: Boolean = false
+    ): Boolean =
+        !isPreview && !isOngoing && !isCall && !isStatusType(typeKey)
 }
 
 // ---------------------------------------------------------------------------
@@ -500,9 +506,14 @@ object ActivityStores {
      * Only transient generic notifications land in the notification store,
      * and only that store has a display-time timer.
      */
-    fun storeFor(typeKey: String, isOngoing: Boolean): Store = when {
+    fun storeFor(
+        typeKey: String, isOngoing: Boolean, isCall: Boolean = false
+    ): Store = when {
         PillPersistence.isStatusType(typeKey) -> Store.STATUS
         typeKey in setOf("volume", "brightness", "widget") -> Store.STATUS
+        // Call cards are GRAVL-typed; a call is live status even if a
+        // dialer posts it without the ongoing flag (v4.2.19 audit).
+        isCall -> Store.STATUS
         typeKey == "gravl" && isOngoing -> Store.STATUS
         else -> Store.NOTIFICATION
     }
@@ -554,11 +565,21 @@ object PanelGate {
 
     fun isPanelWindow(className: String?, texts: List<String?> = emptyList()): Boolean {
         val haystacks = (listOf(className) + texts).map { normalise(it) }
-        // No bare "recordingcontrols": a voice recorder window
-        // must not hide the pill. SystemUI's screen-recording
-        // controls class still matches "screenrecording".
-        val keywords = listOf("volume", "screenrecording")
+        // v4.2.19: the system volume panel must NOT hide the
+        // island — pressing volume keys made a live pill vanish
+        // until the panel closed. Only screen-recording controls
+        // still avoid. No bare "recordingcontrols": a voice
+        // recorder window must not hide the pill either.
+        val keywords = listOf("screenrecording")
         return haystacks.any { h -> keywords.any { h.contains(it) } }
+    }
+
+    /** Volume-panel window (diag only; never gates visibility). */
+    fun isVolumePanelWindow(
+        className: String?, texts: List<String?> = emptyList()
+    ): Boolean {
+        val haystacks = (listOf(className) + texts).map { normalise(it) }
+        return haystacks.any { it.contains("volume") }
     }
 
     /** Gate is active only within the timeout of its last assertion. */
@@ -1276,6 +1297,174 @@ object MediaArtLogic {
     val slateGradient: List<Int> = listOf(
         0xFF1C2430.toInt(), 0xFF232E3D.toInt(), 0xFF1F2A36.toInt()
     )
+
+    /** YouTube no-thumbnail gradient: dark charcoal-red, never the
+     *  grey-blue slate slab the owner rejected (v4.2.19). */
+    val youtubeGradient: List<Int> = listOf(
+        0xFF2A0A0A.toInt(), 0xFF1C0606.toInt(), 0xFF120404.toInt()
+    )
+
+    /**
+     * Dark rich bands tinted from the thumbnail (YouTube card):
+     * same sampling as [bandColours] but deepened toward black so
+     * the card reads cinematic, not a flat grey-blue slab.
+     */
+    fun darkBandColours(
+        pixels: IntArray, size: Int = 12, playing: Boolean
+    ): List<Int> = bandColours(pixels, size, playing).map { c ->
+        val r = ((c shr 16) and 0xFF) * 52 / 100
+        val g = ((c shr 8) and 0xFF) * 52 / 100
+        val b = (c and 0xFF) * 52 / 100
+        (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+}
+
+/** Which media presentation a package gets (v4.2.19 YouTube card). */
+object MediaCardLogic {
+    fun isYouTube(pkg: String?): Boolean =
+        pkg == "com.google.android.youtube" ||
+            pkg == "com.google.android.apps.youtube.music" ||
+            pkg == "app.revanced.android.youtube"
+
+    /** Video titles are long: two lines, never one truncated line. */
+    fun titleMaxLines(pkg: String?): Int = if (isYouTube(pkg)) 2 else 1
+
+    /** 16:9 thumbnail box (dp) for video; square art otherwise. */
+    fun artWidthDp(pkg: String?, condensed: Boolean): Int = when {
+        isYouTube(pkg) && condensed -> 84
+        isYouTube(pkg) -> 104
+        condensed -> 48
+        else -> 66
+    }
+
+    fun artHeightDp(pkg: String?, condensed: Boolean): Int = when {
+        isYouTube(pkg) && condensed -> 47
+        isYouTube(pkg) -> 59
+        condensed -> 48
+        else -> 66
+    }
+}
+
+/**
+ * Revival timing (v4.2.19): Recents swipe returned after 5-6s.
+ * Nets, fastest first: direct FGS restart in onTaskRemoved, 100ms
+ * exact alarm, expedited job (parallel), a11y/NLS rebind anchors,
+ * heartbeat/crash nets. Pure values so tests lock them.
+ */
+object RevivalLogic {
+    /** Shortest sensible exact-alarm delay after a swipe. */
+    const val IMMEDIATE_ALARM_MS = 100L
+    /** Bounded FGS-start retries from the restart receiver. */
+    const val MAX_START_RETRIES = 5
+    const val START_RETRY_MS = 1_000L
+
+    fun retryAllowed(attempt: Int): Boolean =
+        attempt in 1..MAX_START_RETRIES
+
+    /** ms between a persisted stamp and now; -1 when no stamp. */
+    fun deltaMs(stampWallMs: Long, nowWallMs: Long): Long =
+        if (stampWallMs <= 0L) -1L
+        else (nowWallMs - stampWallMs).coerceAtLeast(0L)
+}
+
+/**
+ * Download/progress completion (v4.2.19): at 100% show the tick
+ * briefly, then the pill removes itself and reposts of the same
+ * completed notification never resurrect it. A new run (<100%)
+ * clears the tombstone. Rescan replay of an old complete
+ * notification shows nothing.
+ */
+object ProgressCompleteLogic {
+    const val COMPLETE_HOLD_MS = 1_600L
+
+    enum class Action {
+        RUNNING, SHOW_TICK_AND_REMOVE, KEEP_TICK, SUPPRESS_REPOST
+    }
+
+    fun action(
+        percent: Int, alreadyCompleted: Boolean,
+        cardExisted: Boolean, isNewPost: Boolean
+    ): Action = when {
+        percent in 0..99 -> Action.RUNNING
+        percent < 0 -> Action.RUNNING // indeterminate
+        alreadyCompleted && cardExisted -> Action.KEEP_TICK
+        alreadyCompleted -> Action.SUPPRESS_REPOST
+        !cardExisted && !isNewPost -> Action.SUPPRESS_REPOST
+        else -> Action.SHOW_TICK_AND_REMOVE
+    }
+
+    /** Chrome-style completion text after progress extras vanish. */
+    fun isCompleteText(title: String, text: String): Boolean {
+        val s = (title + " " + text).lowercase()
+        return listOf(
+            "download complete", "downloaded", "complete",
+            "finished", "done"
+        ).any { s.contains(it) } &&
+            !s.contains("downloading")
+    }
+}
+
+/**
+ * Newest live alert takes the collapsed pill (v4.2.19, supersedes
+ * the old no-steal rule): music playing + plug charger -> charging
+ * pill immediately. Only a genuinely NEW live card steals — updates
+ * (progress %, nav steps, level changes) never do, so swipe-swap
+ * choice sticks. Guards: never while expanded (user reading),
+ * never over a call (except a newer call), never over a transient
+ * notification still inside its display window (it expires into
+ * the newest live pill instead).
+ */
+/**
+ * App uninstall live alert (v4.2.19): PACKAGE_REMOVED fires for
+ * updates too (EXTRA_REPLACING=true) — only a genuine uninstall
+ * alerts. The card plays its trash animation, then auto-removes:
+ * live behaviour while shown, never lingers after completion.
+ */
+object UninstallLogic {
+    const val ANIM_MS = 1_600L
+    /** Animation + short settle, then gone. */
+    const val TOTAL_HOLD_MS = 2_400L
+
+    fun isGenuineUninstall(
+        action: String?, replacing: Boolean,
+        dataRemoved: Boolean, ownPackage: Boolean
+    ): Boolean {
+        if (ownPackage || replacing) return false
+        // DATA_REMOVED=false still means the package is gone
+        // (keep-data uninstall); it is not an update signal.
+        @Suppress("UNUSED_EXPRESSION") dataRemoved
+        return action == "android.intent.action.PACKAGE_REMOVED" ||
+            action == "android.intent.action.PACKAGE_FULLY_REMOVED"
+    }
+
+    /** Box shrink/fall phase 0..1. */
+    fun boxPhase(p: Float): Float =
+        CapsuleIconAnimLogic.phase(p, 0f, 0.45f)
+
+    /** Lid close phase 0..1. */
+    fun lidPhase(p: Float): Float =
+        CapsuleIconAnimLogic.phase(p, 0.40f, 0.68f)
+
+    /** Poof phase 0..1. */
+    fun poofPhase(p: Float): Float =
+        CapsuleIconAnimLogic.phase(p, 0.62f, 1f)
+}
+
+object LivePriorityLogic {
+    fun shouldSteal(
+        isNewCard: Boolean, isStatusStore: Boolean, isPreview: Boolean,
+        expanded: Boolean, currentIsCall: Boolean, newIsCall: Boolean,
+        currentIsTransientNotif: Boolean, currentAgeMs: Long,
+        notifDisplayMs: Long
+    ): Boolean {
+        if (!isNewCard || !isStatusStore || isPreview) return false
+        if (expanded) return false
+        if (currentIsCall && !newIsCall) return false
+        if (currentIsTransientNotif &&
+            currentAgeMs in 0 until notifDisplayMs
+        ) return false
+        return true
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3277,7 +3466,7 @@ object CardGestureLogic {
     val LIVE_TYPES = setOf(
         "media", "charging", "flashlight", "clock", "screen_recording",
         "voice_recorder", "navigation", "progress_indication",
-        "sports_score"
+        "sports_score", "app_uninstalled"
     )
 
     /** Terminal live state (progress done/failed, voice saved,
@@ -5042,14 +5231,16 @@ object CallControlLogic {
         audioMode: Int = 0, a11yBound: Boolean = false
     ): List<String> = when (control) {
         Control.ANSWER, Control.DECLINE -> buildList {
-            if (hasNotifAction) add("N")
+            // Fastest route first (v4.2.19): companion Telecom call
+            // is direct; the notification PendingIntent is next.
             if (companionBound && pkgClass == PkgClass.PSTN) add("C")
+            if (hasNotifAction) add("N")
             if (pkgClass == PkgClass.PSTN && answerPermGranted) add("T")
             if (pkgClass == PkgClass.VOIP && shizukuReady) add("S")
         }
         Control.END -> buildList {
-            if (hasNotifAction) add("N")
             if (companionBound && pkgClass == PkgClass.PSTN) add("C")
+            if (hasNotifAction) add("N")
             if (pkgClass == PkgClass.PSTN && answerPermGranted) add("T")
             if (pkgClass == PkgClass.VOIP && shizukuReady) add("S")
         }

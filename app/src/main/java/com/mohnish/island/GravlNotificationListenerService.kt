@@ -34,6 +34,8 @@ class GravlNotificationListenerService : NotificationListenerService() {
     private val navDiagSig = mutableMapOf<String, String>()
     private val navDiagReposts = mutableMapOf<String, Int>()
     private val recSession = mutableMapOf<String, RecSnapshot>()
+    // Progress completion tombstones (v4.2.19): sbn key -> done-at.
+    private val completedProgress = mutableMapOf<String, Long>()
     // v4.2.6 freshness/diag state (FIX426-A).
     @Volatile private var connectWatermarkMs: Long = 0L
     private val freshDiagAt = mutableMapOf<String, Long>()
@@ -266,7 +268,9 @@ class GravlNotificationListenerService : NotificationListenerService() {
                 )
             }
         }
-        IslandState.upsertCard(card)
+        // Rescan/replay (isNew=false) never steals the pill;
+        // a genuinely new live notification does (v4.2.19).
+        IslandState.upsertCard(card, stealIfNew = isNew)
         return true
     }
 
@@ -407,7 +411,14 @@ class GravlNotificationListenerService : NotificationListenerService() {
         connectWatermarkMs = System.currentTimeMillis()
         LaunchGuard.run("listener-liveHide") { LiveHide.init(this) }
         LaunchGuard.run("listener-log") {
-            DiagLog.log(DiagLog.NOTIF, "listener connected")
+            DiagLog.log(
+                DiagLog.NOTIF,
+                "listener connected revivalDeltaMs=" +
+                    RevivalLogic.deltaMs(
+                        Prefs.revivalStampMs,
+                        System.currentTimeMillis()
+                    )
+            )
         }
         // Migration-bucket snapshot: which defaults/choices this phone
         // is actually in (never-set vs explicit), greppable in one line.
@@ -561,6 +572,8 @@ class GravlNotificationListenerService : NotificationListenerService() {
             "removed pkg=${sbn.packageName} keyHash=${DiagLog.idHash(key)}"
         )
         SuppressionStore.stampRemoved(key)
+        MediaArtBridge.clear(sbn.packageName)
+        completedProgress.remove(key)
         // v4.2.5 session bookkeeping: nav dedupe clears so the next
         // trip publishes; recording session ends on start-channel
         // removal, or republishes from a surviving CONTROL sibling.
@@ -708,6 +721,28 @@ class GravlNotificationListenerService : NotificationListenerService() {
                     "new=$isNew"
             )
             return
+        }
+
+        // Media transport notification (v4.2.19): stash its large
+        // icon (YouTube video thumbnail) for MediaSource, and do
+        // not publish a generic twin — the media card IS the
+        // presentation. Only when a session token proves a media
+        // session exists; otherwise fall through as before.
+        val isTransport = category ==
+            android.app.Notification.CATEGORY_TRANSPORT ||
+            extras.containsKey("android.mediaSession")
+        if (isTransport) {
+            MediaArtBridge.offer(pkg, loadLargeIcon(sbn, n))
+            if (extras.containsKey("android.mediaSession")) {
+                cancelAutoHide("notif_${sbn.key}")
+                IslandState.removeBySbnKey(sbn.key)
+                DiagLog.log(
+                    DiagLog.NOTIF,
+                    "branch=media_transport pkg=$pkg " +
+                        "thumb=${MediaArtBridge.artFor(pkg) != null}"
+                )
+                return
+            }
         }
 
         val appName = try {
@@ -1297,6 +1332,28 @@ class GravlNotificationListenerService : NotificationListenerService() {
             val pct = if (progressMax > 0) progressVal * 100 / progressMax else -1
             val progressExisted =
                 IslandState.state.value.cards.any { it.id == "notif_${sbn.key}" }
+            val completeAction = ProgressCompleteLogic.action(
+                percent = pct,
+                alreadyCompleted = sbn.key in completedProgress,
+                cardExisted = progressExisted,
+                isNewPost = isNew
+            )
+            if (completeAction ==
+                ProgressCompleteLogic.Action.SUPPRESS_REPOST
+            ) {
+                // Completed download reposting 100%: never resurrect.
+                IslandState.removeBySbnKey(sbn.key)
+                DiagLog.log(
+                    DiagLog.NOTIF,
+                    "branch=progress_complete_suppressed pkg=$pkg"
+                )
+                return
+            }
+            if (completeAction ==
+                ProgressCompleteLogic.Action.RUNNING
+            ) {
+                completedProgress.remove(sbn.key) // new run
+            }
             val fp = NotificationFingerprint.progress(pkg, title, text)
             val published = publish(
                 CardData(
@@ -1319,16 +1376,18 @@ class GravlNotificationListenerService : NotificationListenerService() {
                     isOngoing = isOngoing
                 ), fp, sbn, isNew
             )
-            // Terminal resurrect (was hidden) shows once and stays
-            // for direct dismiss; already-visible complete keeps
-            // the owner-approved 600ms hold-then-remove.
-            if (published && pct >= 100 && progressExisted) {
-                // Complete sequence (§9): hold card 600ms, then
-                // collapse/remove; pill holds check+100% 1200ms in
-                // the overlay lifecycle before shrinking away.
-                handler.postDelayed({ IslandState.removeCard("notif_${sbn.key}") }, 600)
+            // 100%: tick shows briefly, then the pill removes
+            // itself (v4.2.19 — it used to linger / resurrect on
+            // repost). Tombstone first so reposts cannot revive it.
+            if (published && completeAction ==
+                ProgressCompleteLogic.Action.SHOW_TICK_AND_REMOVE
+            ) {
+                scheduleProgressCompleteRemoval(sbn.key, pkg)
             }
-            DiagLog.log(DiagLog.NOTIF, "branch=progress pkg=$pkg pct=$pct")
+            DiagLog.log(
+                DiagLog.NOTIF,
+                "branch=progress pkg=$pkg pct=$pct action=$completeAction"
+            )
             return
         }
         if (progressMax > 0 || indeterminate) {
@@ -1338,6 +1397,53 @@ class GravlNotificationListenerService : NotificationListenerService() {
                     "integration=${Prefs.integrationEnabled("progress_indication")} " +
                     "allowed=${progressAllowed(pkg)}"
             )
+        }
+
+        // 5b) Progress completion without progress extras (Chrome
+        // swaps to a "Download complete" notification): brief tick
+        // card, then auto-remove; reposts suppressed by tombstone.
+        val existingProgress = IslandState.state.value.cards
+            .firstOrNull {
+                it.id == "notif_${sbn.key}" &&
+                    it.type == CardType.PROGRESS
+            }
+        if ((existingProgress != null || sbn.key in completedProgress) &&
+            ProgressCompleteLogic.isCompleteText(title, text)
+        ) {
+            if (sbn.key in completedProgress && existingProgress == null) {
+                IslandState.removeBySbnKey(sbn.key)
+                DiagLog.log(
+                    DiagLog.NOTIF,
+                    "branch=progress_complete_suppressed pkg=$pkg"
+                )
+                return
+            }
+            val fp = NotificationFingerprint.progress(pkg, title, text)
+            val published = publish(
+                CardData(
+                    type = CardType.PROGRESS, id = "notif_${sbn.key}",
+                    title = title.ifBlank {
+                        existingProgress?.title ?: "Download complete"
+                    },
+                    subtitle = text.ifBlank { "Complete" },
+                    appName = appName, packageName = pkg,
+                    iconBitmap = icon, percent = 100, progress = 1f,
+                    actions = actions, contentIntent = n.contentIntent,
+                    extra = ingestExtra(
+                        sbn, fp,
+                        "indeterminate" to "false",
+                        "failed" to "false"
+                    ),
+                    isOngoing = false
+                ), fp, sbn, isNew
+            )
+            if (published && sbn.key !in completedProgress) {
+                scheduleProgressCompleteRemoval(sbn.key, pkg)
+            }
+            DiagLog.log(
+                DiagLog.NOTIF, "branch=progress_complete_text pkg=$pkg"
+            )
+            return
         }
 
         // 6) Calls via Gravl card (FIX425-MESSAGE-CALL §6):
@@ -1937,7 +2043,10 @@ class GravlNotificationListenerService : NotificationListenerService() {
             IslandState.setExpanded(true)
         }
         if (PillPersistence.autoHideAllowed(
-                CardType.GRAVL.key, isOngoing, false
+                CardType.GRAVL.key, isOngoing, false,
+                isCall = IslandState.state.value.cards
+                    .firstOrNull { it.id == cardId }
+                    ?.extra?.get("call") == "true"
             )
         ) {
             if (loud) scheduleAutoHide(cardId)
@@ -2152,6 +2261,33 @@ class GravlNotificationListenerService : NotificationListenerService() {
         msgDiagAt.remove("reply:$pkg:$hash")
     }
 
+    private fun scheduleProgressCompleteRemoval(key: String, pkg: String) {
+        completedProgress[key] = SystemClock.elapsedRealtime()
+        // Bound tombstones if a removal event is ever missed.
+        if (completedProgress.size > 64) {
+            val oldest = completedProgress.minByOrNull { it.value }?.key
+            if (oldest != null && oldest != key) {
+                completedProgress.remove(oldest)
+            }
+        }
+        handler.postDelayed({
+            // A new run may have reused the key during the hold.
+            val card = IslandState.state.value.cards
+                .firstOrNull { it.id == "notif_$key" }
+            if (card != null && card.type == CardType.PROGRESS &&
+                (card.percent ?: -1) < 100
+            ) {
+                return@postDelayed
+            }
+            IslandState.removeCard("notif_$key")
+            DiagLog.log(
+                DiagLog.NOTIF,
+                "progress complete removed pkg=$pkg " +
+                    "keyHash=${DiagLog.idHash(key)}"
+            )
+        }, ProgressCompleteLogic.COMPLETE_HOLD_MS)
+    }
+
     private fun cancelAutoHide(cardId: String) {
         autoHideSequences.remove(cardId)
         if (autoHide.remove(cardId)?.let { handler.removeCallbacks(it) } != null) {
@@ -2175,7 +2311,8 @@ class GravlNotificationListenerService : NotificationListenerService() {
                 when {
                     card == null || card.isPreview ||
                         PillPersistence.isStatusType(card.type.key) ||
-                        card.isOngoing -> {
+                        card.isOngoing ||
+                        card.extra["call"] == "true" -> {
                         // Status pill: timer must not remove it.
                         autoHide.remove(cardId)
                         DiagLog.log(DiagLog.NOTIF, "auto-hide no-op (status) ${DiagLog.idField(cardId)}")
@@ -2380,8 +2517,8 @@ class GravlNotificationListenerService : NotificationListenerService() {
         try {
             val drawable = n.getLargeIcon()?.loadDrawable(this)
             if (drawable != null) {
-                val w = drawable.intrinsicWidth.coerceIn(1, 256)
-                val h = drawable.intrinsicHeight.coerceIn(1, 256)
+                val w = drawable.intrinsicWidth.coerceIn(1, 512)
+                val h = drawable.intrinsicHeight.coerceIn(1, 512)
                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bmp)
                 drawable.setBounds(0, 0, w, h)
