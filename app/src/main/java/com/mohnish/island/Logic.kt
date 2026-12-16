@@ -5267,12 +5267,14 @@ object PillCutoutLogic {
         return listOfNotNull(left, right)
     }
 
-    /** Rolling-time font step: shrink before ever truncating. */
+    /** Rolling-time font step: shrink before ever truncating.
+     *  0.62em/char covers bold tabular digits + colon + safety
+     *  margin (v4.2.21: recording last digit clipped at 0.55). */
     fun timeFontSp(capDp: Float, charCount: Int): Float {
-        for (sp in listOf(14f, 13f, 12f, 11f, 10f)) {
-            if (charCount * sp * 0.55f <= capDp) return sp
+        for (sp in listOf(14f, 13f, 12f, 11f, 10f, 9f, 8f, 7f)) {
+            if (charCount * sp * 0.62f <= capDp) return sp
         }
-        return 10f
+        return 7f
     }
 
     fun contentVisibleAtWidth(grownWidthDp: Float): Boolean =

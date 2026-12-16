@@ -44,9 +44,23 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+
+/** Timer font that always fits the notch-aware right slot,
+ *  even with a large system font scale (v4.2.21 clip fix). */
+@Composable
+private fun pillTimeFontSp(
+    layout: PillCutoutLogic.Layout, charCount: Int
+): Float {
+    val fontScale = LocalDensity.current.fontScale
+    val fitted = PillCutoutLogic.timeFontSp(
+        layout.rightTextMaxWidthDp, charCount
+    )
+    return (fitted / fontScale.coerceAtLeast(1f)).coerceAtLeast(6f)
+}
 
 private fun pillTextStyle(size: Float = 14f) = TextStyle(
     fontFamily = IslandFont,
@@ -236,8 +250,8 @@ fun PillContent(
                     } else {
                         RollingTimeText(
                             text = live,
-                            fontSize = PillCutoutLogic.timeFontSp(
-                                layout.rightTextMaxWidthDp, live.length
+                            fontSize = pillTimeFontSp(
+                                layout, live.length
                             ), compact = true
                         )
                     }
@@ -283,7 +297,9 @@ fun PillContent(
                 }
                 RightSlot(layout = layout) {
                     RollingTimeText(
-                        text = live, fontSize = 14f, compact = true
+                        text = live,
+                        fontSize = pillTimeFontSp(layout, live.length),
+                        compact = true
                     )
                 }
             }
@@ -308,8 +324,8 @@ fun PillContent(
                 RightSlot(layout = layout) {
                     RollingTimeText(
                         text = live,
-                        fontSize = PillCutoutLogic.timeFontSp(
-                            layout.rightTextMaxWidthDp, live.length
+                        fontSize = pillTimeFontSp(
+                            layout, live.length
                         ), compact = true
                     )
                 }
@@ -332,7 +348,10 @@ fun PillContent(
                 }
                 RightSlot(layout = layout) {
                     RollingTimeText(
-                        text = remaining, fontSize = 15f,
+                        text = remaining,
+                        fontSize = pillTimeFontSp(
+                            layout, remaining.length
+                        ),
                         compact = true
                     )
                 }
@@ -363,9 +382,8 @@ fun PillContent(
                             }
                             RollingTimeText(
                                 duration,
-                                PillCutoutLogic.timeFontSp(
-                                    layout.rightTextMaxWidthDp,
-                                    duration.length
+                                pillTimeFontSp(
+                                    layout, duration.length
                                 ),
                                 compact = true
                             )

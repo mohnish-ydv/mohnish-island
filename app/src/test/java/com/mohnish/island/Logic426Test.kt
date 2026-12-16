@@ -566,6 +566,13 @@ class NotchPill426Test {
     @Test fun timeFontSteps() {
         assertEquals(14f, PillCutoutLogic.timeFontSp(56f, 5), 0.01f)
         assertTrue(PillCutoutLogic.timeFontSp(40f, 7) < 14f)
+        // v4.2.21: MM:SS and HH:MM:SS always fit the slot width.
+        for (cap in listOf(56f, 48f, 40f)) {
+            for (chars in listOf(5, 8)) {
+                val sp = PillCutoutLogic.timeFontSp(cap, chars)
+                assertTrue(chars * sp * 0.62f <= cap)
+            }
+        }
         assertFalse(PillCutoutLogic.contentVisibleAtWidth(60f))
         assertTrue(PillCutoutLogic.contentVisibleAtWidth(136f))
     }

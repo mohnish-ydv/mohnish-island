@@ -17,10 +17,19 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -148,6 +157,22 @@ fun Modifier.glassSurface(radius: Int = 22): Modifier {
                 listOf(top, SettingsCardBg, SettingsCardBg)
             )
         )
+        .drawBehind {
+            // Top specular line (reference card rim).
+            val inset = size.height * 0.7f
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    listOf(
+                        Color.Transparent,
+                        Color.White.copy(alpha = if (dark) 0.35f else 0.7f),
+                        Color.Transparent
+                    )
+                ),
+                start = Offset(inset * 0.4f, 0.65f),
+                end = Offset(size.width - inset * 0.4f, 0.65f),
+                strokeWidth = 1.3f
+            )
+        }
         .border(
             0.9.dp,
             Brush.verticalGradient(
@@ -207,86 +232,53 @@ private fun tabFor(page: Page): Int = when (page) {
 }
 
 @Composable
-private fun GlassBottomNav(page: Page, onTab: (Page) -> Unit) {
+private fun GlassBottomNav(page: Page, backdrop: Backdrop, onTab: (Page) -> Unit) {
     val tabs = listOf(
-        Glyph.HOME to Page.HOME,
-        Glyph.TUNE to Page.APPEARANCE,
-        Glyph.APPS to Page.SUPPORTED,
-        Glyph.SETTINGS to Page.ADVANCED
+        Triple(Glyph.HOME, Page.HOME, "Home"),
+        Triple(Glyph.TUNE, Page.APPEARANCE, "Customize"),
+        Triple(Glyph.APPS, Page.SUPPORTED, "Features"),
+        Triple(Glyph.SETTINGS, Page.ADVANCED, "Settings")
     )
     val selected = tabFor(page)
-    val animated by animateFloatAsState(
-        targetValue = selected.toFloat(),
-        animationSpec = spring(dampingRatio = 1.0f, stiffness = 1000f),
-        label = "navBubble"
-    )
-    val stretch = 1f + minOf(
-        0.85f, kotlin.math.abs(selected - animated) * 1.1f
-    )
+    val dark = LocalSettingsPalette.current.dark
     Box(
         Modifier.fillMaxSize().padding(
             start = 26.dp, end = 26.dp, bottom = 14.dp
         ),
         contentAlignment = Alignment.BottomCenter
     ) {
-        BoxWithConstraints(
-            Modifier.fillMaxWidth().height(62.dp)
-                .clip(RoundedCornerShape(50)).glassPill()
-                .padding(4.dp)
+        LiquidGlassBottomTabs(
+            selectedTabIndex = { selected },
+            onTabSelected = { onTab(tabs[it].second) },
+            backdrop = backdrop,
+            tabsCount = tabs.size,
+            dark = dark,
+            accent = SettingsBlue,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            val tabWidth = maxWidth / tabs.size
-            // Morphing glass bubble: slides + stretches mid-flight,
-            // refraction highlight on top edge.
-            Box(
-                Modifier.offset(
-                    x = tabWidth * animated +
-                        tabWidth * (1f - stretch) / 2f
+            tabs.forEachIndexed { i, (glyph, target, label) ->
+                val active = i == selected
+                val tint by animateColorAsState(
+                    targetValue = if (active) {
+                        if (dark) Color.White else SettingsText
+                    } else {
+                        if (dark) Color.White.copy(alpha = 0.46f)
+                        else SettingsMuted.copy(alpha = 0.70f)
+                    },
+                    animationSpec = tween(220),
+                    label = "navTint"
                 )
-                    .width((tabWidth - 8.dp) * stretch).height(54.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.16f),
-                                Color.White.copy(alpha = 0.10f),
-                                Color.White.copy(alpha = 0.06f)
-                            )
-                        )
-                    )
-                    .border(
-                        1.dp,
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.55f),
-                                Color.White.copy(alpha = 0.12f)
-                            )
-                        ),
-                        RoundedCornerShape(50)
-                    )
-            )
-            Row(Modifier.fillMaxWidth()) {
-                tabs.forEachIndexed { i, (glyph, target) ->
-                    val active = i == selected
-                    val tint by animateColorAsState(
-                        targetValue = if (active) SettingsBlue
-                            else SettingsMuted,
-                        animationSpec = tween(200),
-                        label = "navTint"
-                    )
+                val iconScale by animateFloatAsState(
+                    targetValue = if (active) 1.10f else 0.96f,
+                    animationSpec = spring(dampingRatio = 0.56f, stiffness = 460f),
+                    label = "navIconScale"
+                )
+                LiquidGlassTab(label = label, onClick = { onTab(target) }) {
                     Box(
-                        Modifier.weight(1f).height(54.dp)
-                            .clip(RoundedCornerShape(50))
-                            .semantics {
-                                role = Role.Button
-                                contentDescription = target.name
-                            }
-                            .clickable(
-                                interactionSource = remember {
-                                    MutableInteractionSource()
-                                },
-                                indication = null
-                            ) { onTab(target) },
-                        contentAlignment = Alignment.Center
+                        Modifier.graphicsLayer {
+                            scaleX = iconScale
+                            scaleY = iconScale
+                        }
                     ) {
                         GlyphIcon(glyph, tint, 27.dp)
                     }
@@ -307,6 +299,10 @@ fun SettingsRoot() {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                // Demo previews never outlive the app (v4.2.21).
+                Previews.clearAll()
+            }
             if (event == Lifecycle.Event.ON_RESUME) {
                 refresh++
                 if (Prefs.masterEnabled) {
@@ -347,8 +343,13 @@ fun SettingsRoot() {
             TextStyle(fontFamily = IslandFont, color = SettingsText)
     ) {
     val dark = LocalSettingsPalette.current.dark
+    // Real liquid glass (v4.2.21): background layer feeds toggles,
+    // background+content feeds the nav bar lens.
+    val bgBackdrop = rememberLayerBackdrop()
+    val contentBackdrop = rememberLayerBackdrop()
+    Box(Modifier.fillMaxSize()) {
     Box(
-        Modifier.fillMaxSize().background(
+        Modifier.fillMaxSize().layerBackdrop(bgBackdrop).background(
             Brush.verticalGradient(
                 if (dark) listOf(
                     Color(0xFF030407), SettingsBg, Color(0xFF000000)
@@ -387,22 +388,32 @@ fun SettingsRoot() {
                 center = Offset(size.width * 0.95f, size.height * 0.55f)
             )
         }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalGlassBackdrop provides bgBackdrop
+    ) {
         val showNav = page != Page.SETUP &&
             page != Page.ACCESSIBILITY_WHY
         AnimatedContent(
             targetState = page,
             transitionSpec = {
+                val dir = if (tabFor(targetState) >= tabFor(initialState)) 1 else -1
                 (fadeIn(tween(170, easing = FastOutSlowInEasing)) +
-                    slideInVertically(
+                    scaleIn(
+                        tween(240, easing = FastOutSlowInEasing),
+                        initialScale = 0.975f
+                    ) +
+                    slideInHorizontally(
                         tween(240, easing = FastOutSlowInEasing)
-                    ) { it / 8 }) togetherWith
-                    (fadeOut(tween(170, easing = FastOutSlowInEasing)) +
-                        slideOutVertically(
+                    ) { dir * it / 8 }) togetherWith
+                    (fadeOut(tween(130, easing = FastOutSlowInEasing)) +
+                        slideOutHorizontally(
                             tween(190, easing = FastOutSlowInEasing)
-                        ) { -it / 8 })
+                        ) { -dir * it / 10 })
             },
             label = "pageSwitch",
             modifier = Modifier.fillMaxSize()
+                .layerBackdrop(contentBackdrop)
                 .padding(bottom = if (showNav) 92.dp else 0.dp)
         ) { currentPage ->
         when (currentPage) {
@@ -494,7 +505,13 @@ fun SettingsRoot() {
             Page.PROGRESS_APPS -> ProgressAppsPage(refresh) { page = Page.SUPPORTED }
         }
         }
-        if (showNav) GlassBottomNav(page) { page = it }
+        if (showNav) {
+            GlassBottomNav(
+                page,
+                rememberCombinedBackdrop(bgBackdrop, contentBackdrop)
+            ) { page = it }
+        }
+    }
     }
     }
 }
@@ -609,57 +626,15 @@ fun SettingsRow(
 
 @Composable
 fun BlueSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    val fraction by animateFloatAsState(
-        targetValue = if (checked) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
-        label = "switchThumb"
+    LiquidGlassToggle(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        accent = SettingsBlue,
+        dark = LocalSettingsPalette.current.dark
     )
-    val track by animateColorAsState(
-        targetValue = if (checked) SettingsBlue else SettingsSwitchOff,
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
-        label = "switchTrack"
-    )
-    Box(
-        Modifier.size(width = 64.dp, height = 28.dp)
-            .clip(RoundedCornerShape(50))
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        track.copy(alpha = 0.82f), track
-                    )
-                )
-            )
-            .border(
-                1.dp, Color.White.copy(alpha = 0.28f),
-                RoundedCornerShape(50)
-            )
-            .semantics {
-                role = Role.Switch
-                stateDescription = if (checked) "On" else "Off"
-            }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onCheckedChange(!checked) }
-            .padding(horizontal = 2.dp, vertical = 2.dp),
-        contentAlignment = Alignment.CenterStart
-    ) {
-        Box(
-            Modifier.offset(x = (20f * fraction).dp)
-                .size(width = 40.dp, height = 24.dp).clip(CircleShape)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.White, Color(0xFFE8ECF2))
-                    )
-                )
-                .border(
-                    1.dp, Color.Black.copy(alpha = 0.06f), CircleShape
-                )
-        )
-    }
 }
 
-/** Glass segmented control with sliding selection (v4.2.20). */
+/** Glass segmented control, sliding + draggable selection. */
 @Composable
 fun GlassSegmented(
     options: List<String>,
@@ -667,31 +642,48 @@ fun GlassSegmented(
     onSelect: (String) -> Unit
 ) {
     val index = options.indexOf(selected).coerceAtLeast(0)
+    val currentOptions by
+        androidx.compose.runtime.rememberUpdatedState(options)
+    val currentSelected by
+        androidx.compose.runtime.rememberUpdatedState(selected)
+    val currentOnSelect by
+        androidx.compose.runtime.rememberUpdatedState(onSelect)
     val animated by animateFloatAsState(
         targetValue = index.toFloat(),
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 380f),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
         label = "segmentedSlide"
     )
     BoxWithConstraints(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(50))
-            .glassPill().padding(4.dp)
+        Modifier.fillMaxWidth().height(44.dp)
+            .clip(RoundedCornerShape(50))
+            .glassPill().padding(3.dp)
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    val seg = size.width / currentOptions.size
+                    val i = (change.position.x / seg).toInt()
+                        .coerceIn(0, currentOptions.lastIndex)
+                    if (currentOptions[i] != currentSelected) {
+                        currentOnSelect(currentOptions[i])
+                    }
+                }
+            }
     ) {
         val segWidth = maxWidth / options.size
         Box(
             Modifier.offset(x = segWidth * animated)
                 .width(segWidth).height(38.dp)
-                .clip(RoundedCornerShape(50))
+                .clip(RoundedCornerShape(19.dp))
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            SettingsBlue.copy(alpha = 0.85f),
-                            SettingsBlue
+                            SettingsBlue.copy(alpha = 0.90f),
+                            SettingsBlue.copy(alpha = 0.72f)
                         )
                     )
                 )
                 .border(
                     1.dp, Color.White.copy(alpha = 0.35f),
-                    RoundedCornerShape(50)
+                    RoundedCornerShape(19.dp)
                 )
         )
         Row(Modifier.fillMaxWidth()) {
@@ -708,7 +700,7 @@ fun GlassSegmented(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        option, fontSize = 14.sp,
+                        option, fontSize = 12.5.sp,
                         color = if (option == selected) Color.White
                             else SettingsMuted,
                         fontWeight = if (option == selected)
@@ -1203,6 +1195,10 @@ fun HelpPage(onBack: () -> Unit, onWhyAccessibility: () -> Unit) {
             HelpItem(
                 "Something broken?",
                 "Advanced → Share diagnostics, and send the file."
+            )
+            HelpItem(
+                "Open Source Credits",
+                "Liquid Glass engine by Kyant0 (Apache-2.0)"
             )
         }
     }
@@ -2389,6 +2385,8 @@ fun ProfileCalibrationPage(profile: String, label: String, onBack: () -> Unit) {
         if (IslandState.state.value.cards.isEmpty()) {
             Previews.show(context, "charging")
             IslandState.setExpanded(false)
+        } else {
+            Previews.rearm()
         }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 30.dp)) {

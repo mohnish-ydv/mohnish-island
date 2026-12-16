@@ -14,15 +14,61 @@ import android.os.SystemClock
  * Built-in preview cards for Supported Apps play buttons.
  * Studies 2026-12-15: previews are pill-first — present() lands
  * collapsed on the pill, tap expands, collapse returns to the
- * pill, swipe swaps through the rotation. A preview persists
- * until replaced or dismissed by its own controls: no
- * auto-expand, no 15s auto-remove. Every preview is tagged
+ * pill, swipe swaps through the rotation. A preview auto-closes
+ * after 5s (v4.2.21 owner bug: it stayed forever, even after
+ * leaving the app) or immediately when the app leaves the
+ * foreground. The timer is scoped to the exact preview card id
+ * + generation and re-checks isPreview before removing, so it
+ * can never kill a real live alert (locked: real live alerts
+ * never auto-hide). Every preview is tagged
  * isPreview (immune to live-source deletion) and the charging
  * preview shows the real battery level.
  */
 object Previews {
     private val handler = Handler(Looper.getMainLooper())
     private var progressGeneration = 0
+    private var closeGeneration = 0
+    private val closeRunnables = mutableMapOf<String, Runnable>()
+
+    const val AUTO_CLOSE_MS = 5_000L
+
+    /** Remove every preview card now (app leaving foreground).
+     *  Real cards are untouched: removePreviewCards filters
+     *  isPreview only. */
+    fun clearAll() {
+        closeGeneration++
+        closeRunnables.values.forEach { handler.removeCallbacks(it) }
+        closeRunnables.clear()
+        progressGeneration++
+        IslandState.removePreviewCards()
+        OverlayController.refreshVisibility()
+    }
+
+    /** Extend the auto-close window (calibration sliders). */
+    fun rearm() {
+        val preview = IslandState.state.value.cards
+            .firstOrNull { it.isPreview } ?: return
+        scheduleAutoClose(preview.id)
+    }
+
+    private fun scheduleAutoClose(cardId: String) {
+        val generation = ++closeGeneration
+        closeRunnables.remove(cardId)?.let {
+            handler.removeCallbacks(it)
+        }
+        val runnable = Runnable {
+            closeRunnables.remove(cardId)
+            val card = IslandState.state.value.cards
+                .firstOrNull { it.id == cardId }
+            // Scope guard: only this exact preview may close.
+            if (card != null && card.isPreview) {
+                IslandState.removeCard(cardId)
+                OverlayController.refreshVisibility()
+            }
+        }
+        closeRunnables[cardId] = runnable
+        handler.postDelayed(runnable, AUTO_CLOSE_MS)
+    }
 
     private fun sampleArt(): Bitmap {
         val bmp = Bitmap.createBitmap(296, 296, Bitmap.Config.ARGB_8888)
@@ -249,19 +295,19 @@ object Previews {
 
     /** Pill-first presentation: current pill = this preview,
      *  collapsed. Tap expands, outside-tap/chevron collapses back
-     *  to the pill, swipe swaps — the preview persists in the
-     *  rotation (no auto-expand, no auto-remove). */
+     *  to the pill, swipe swaps. Auto-closes after 5s. */
     private fun present(card: CardData) {
         IslandState.upsertCard(card)
         IslandState.bringToTopId(card.id)
         IslandState.setExpanded(PreviewPresentation.INITIAL_EXPANDED)
         OverlayController.refreshVisibility()
+        scheduleAutoClose(card.id)
     }
 
     /** Drive the progress preview 0 -> 100 over ~8s, updating
      *  percent/fraction and the MB/ETA subtitle from the formula.
      *  Stops if the card leaves or a re-tap restarts it; the
-     *  completed card persists with its green check. */
+     *  5s preview auto-close still applies. */
     private fun startProgressPreview(card: CardData) {
         val generation = ++progressGeneration
         val startElapsed = SystemClock.elapsedRealtime()

@@ -6,14 +6,14 @@ plugins {
 
 android {
     namespace = "com.mohnish.island"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.mohnish.island"
         minSdk = 28
         targetSdk = 35
-        versionCode = 432
-        versionName = "4.2.20"
+        versionCode = 433
+        versionName = "4.2.21"
     }
 
     // Release signing is optional and read from the environment so no
@@ -78,6 +78,9 @@ dependencies {
     // Shizuku: true silent mode + adaptive-brightness override only.
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    // Liquid Glass backdrop engine by Kyant0 (Apache-2.0).
+    implementation("io.github.kyant0:backdrop:1.0.6")
+    implementation("io.github.kyant0:shapes:1.2.0")
     testImplementation("junit:junit:4.13.2")
 }
 
