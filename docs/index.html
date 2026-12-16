@@ -66,7 +66,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 :focus-visible{outline:2px solid var(--text);outline-offset:3px;border-radius:6px}
 ::selection{background:#F5F5F7;color:#050505}
 .wrap{max-width:1120px;margin-inline:auto;padding-inline:var(--gutter)}
-section{padding-block:88px}
+section{padding-block:112px}
 h1{font-size:clamp(42px,9vw,76px);font-weight:700;letter-spacing:-.04em;line-height:1.0}
 h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-height:1.08}
 .lead{font-size:19px;line-height:1.5;color:var(--secondary);letter-spacing:-.01em}
@@ -110,11 +110,10 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
 .nav .btn{margin-left:auto;min-height:42px;padding:9px 20px;font-size:15px}
 @media(min-width:768px){
   .nav-links{display:flex}
-  .nav .btn{margin-left:8px}
 }
 
 /* ---------- Hero ---------- */
-.hero{padding:148px 0 72px;text-align:center;position:relative}
+.hero{padding:160px 0 88px;text-align:center;position:relative}
 .hero-kicker{font-size:15px;color:var(--muted);font-weight:500;letter-spacing:-.01em;margin-bottom:22px}
 .hero h1{margin-inline:auto;white-space:nowrap}
 .hero .lead{max-width:34em;margin:26px auto 0}
@@ -250,7 +249,7 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
 @media(min-width:860px){.trust ul{grid-template-columns:repeat(5,auto);justify-content:space-between}}
 
 /* ---------- Section heads ---------- */
-.sec-head{max-width:640px;margin-bottom:52px}
+.sec-head{max-width:640px;margin-bottom:64px}
 .sec-head .lead{margin-top:18px}
 
 /* ---------- Bento ---------- */
@@ -465,12 +464,6 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
       <img src="icon.png" alt="" width="30" height="30">
       Mohnish Island
     </a>
-    <nav class="nav-links" aria-label="Page">
-      <a href="#features">Features</a>
-      <a href="#screenshots">Screenshots</a>
-      <a href="#faq">FAQ</a>
-      <a href="https://github.com/mohnish-ydv/mohnish-island">GitHub</a>
-    </nav>
     <a class="btn btn-white" href="https://github.com/mohnish-ydv/mohnish-island/releases/latest">Download</a>
   </div>
 </header>
@@ -479,9 +472,8 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
 <!-- ============ HERO ============ -->
 <section class="hero" aria-labelledby="hero-title">
   <div class="wrap">
-    <p class="hero-kicker rise d1">Free and open source &middot; Android</p>
     <h1 id="hero-title" class="rise d2">Dynamic Island.<br>For Android.</h1>
-    <p class="lead rise d3">Music, calls, charging, timers and notifications &mdash; live in one small black pill at the top of your screen.</p>
+    <p class="lead rise d3">Music, calls, charging, timers. One live pill.</p>
     <div class="cta-row rise d4" id="hero-cta">
       <a class="btn btn-white" href="https://github.com/mohnish-ydv/mohnish-island/releases/latest">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m6.5 10.5 5.5 5.5 5.5-5.5"/><path d="M4 20h16"/></svg>
@@ -489,7 +481,7 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
       </a>
       <a class="btn btn-outline" href="https://github.com/mohnish-ydv/mohnish-island">View on GitHub</a>
     </div>
-    <p class="microcopy rise d5">Free &middot; No ads &middot; MIT licensed &middot; Android 9+ &middot; 3.1 MB &middot; v4.2.19</p>
+    <p class="microcopy rise d5">Free &middot; Open source &middot; Android 9+</p>
 
     <div class="phone-stage rise d6">
       <div class="phone-glow" aria-hidden="true"></div>
@@ -600,36 +592,21 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
         <button type="button" data-goto="charging">Charging</button>
         <button type="button" data-goto="timer">Timer</button>
       </div>
-      <p class="demo-hint">Tap the pill. That is the whole idea.</p>
     </div>
   </div>
 </section>
-
-<!-- ============ TRUST ============ -->
-<div class="trust">
-  <div class="wrap">
-    <ul>
-      <li>Free forever</li>
-      <li>Open source</li>
-      <li>No ads</li>
-      <li>No account</li>
-      <li>No internet permission</li>
-    </ul>
-  </div>
-</div>
 
 <!-- ============ FEATURES / BENTO ============ -->
 <section id="features" aria-labelledby="features-title">
   <div class="wrap">
     <div class="sec-head reveal">
-      <h2 id="features-title">Everything live.<br>One pill.</h2>
-      <p class="lead">Tap the pill to expand it into a card. Swipe to switch or dismiss. Live activities stay until the task is done; notifications show, then quietly leave.</p>
+      <h2 id="features-title">One pill. Everything live.</h2>
     </div>
 
     <div class="bento">
       <article class="card span-4 reveal">
         <h3>Live activities, stacked</h3>
-        <p>Music, recording, charging, navigation, downloads, torch, Bluetooth, timers &mdash; running together, each one a swipe away. Real screenshots, from a real phone.</p>
+        <p>Music, charging, recording &mdash; together.</p>
         <div class="visual shot-tall">
           <img src="shots/1.webp" width="540" height="819" loading="lazy" alt="Mohnish Island showing music, voice recording and charging cards stacked on the home screen">
         </div>
@@ -637,7 +614,7 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
 
       <article class="card span-2 reveal" data-delay="1">
         <h3>Charging, in detail</h3>
-        <p>A colour arc around the pill &mdash; red, amber, then green &mdash; with real watts, volts and battery temperature.</p>
+        <p>Colour arc. Real watts.</p>
         <div class="visual charge-visual" aria-hidden="true">
           <div class="charge-ring">
             <svg width="118" height="118" viewBox="0 0 118 118" fill="none">
@@ -655,8 +632,8 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
       </article>
 
       <article class="card span-2 reveal">
-        <h3>Messages, without the clutter</h3>
-        <p>Quick-reply from the pill. System banners are blocked, so nothing covers your screen twice.</p>
+        <h3>Messages</h3>
+        <p>Quick-reply. No banner clutter.</p>
         <div class="visual mini-stack" aria-hidden="true">
           <div class="mini-pill">
             <div class="mini-row">
@@ -676,15 +653,15 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
 
       <article class="card span-2 reveal" data-delay="1">
         <h3>30 animated quick alerts</h3>
-        <p>Charging, silent mode, Bluetooth, hotspot and more &mdash; small animated alerts that preempt, show, and leave.</p>
+        <p>Animated. Small. Gone.</p>
         <div class="visual shot-mid">
           <img src="shots/6.webp" width="540" height="819" loading="lazy" alt="Quick alerts settings in Mohnish Island, listing animated alerts for charging, Bluetooth and more">
         </div>
       </article>
 
       <article class="card span-2 reveal" data-delay="2">
-        <h3>Calls, fully controlled</h3>
-        <p>Answer, mute, speaker and hold from the island. Live alerts dismiss in two steps, so a stray swipe never ends a call.</p>
+        <h3>Calls</h3>
+        <p>Answer. Mute. Speaker. Hold.</p>
         <div class="visual mini-stack" aria-hidden="true">
           <div class="mini-pill">
             <div class="mini-row">
@@ -706,8 +683,7 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
 
       <article class="card span-6 oss reveal">
         <div class="oss-text">
-          <h3>Free, and the code is yours to read</h3>
-          <p>MIT licensed, no ads, no tracking, no account &mdash; and no internet permission, so the app cannot send anything anywhere. Every line is on GitHub.</p>
+          <h3>Free. Open source.</h3>
         </div>
         <a class="btn btn-outline" href="https://github.com/mohnish-ydv/mohnish-island">Read the source</a>
       </article>
@@ -720,7 +696,6 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
   <div class="wrap">
     <div class="sec-head reveal">
       <h2 id="teaser-title">See it move.</h2>
-      <p class="lead">The pill morphs, stacks and dismisses &mdash; this is how it feels on the phone.</p>
     </div>
     <div class="video-frame reveal" id="video-frame">
       <img src="shots/teaser-poster.webp" width="540" height="960" loading="lazy" alt="Mohnish Island teaser video poster showing the island pill on a phone">
@@ -730,7 +705,6 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
         </span>
       </button>
     </div>
-    <p class="teaser-caption reveal">Teaser &middot; <a class="text-link" href="demo.mp4">Watch the screen-recorded demo</a></p>
   </div>
 </section>
 
@@ -739,8 +713,7 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
   <div class="wrap">
     <div class="shots-head sec-head reveal" style="max-width:none">
       <div>
-        <h2 id="shots-title">From a real phone.</h2>
-        <p class="lead">No mockups. These are crops from the app running on Android.</p>
+        <h2 id="shots-title">Real phone. Real shots.</h2>
       </div>
       <div class="carousel-nav">
         <button type="button" id="shots-prev" aria-label="Previous screenshots">
@@ -755,27 +728,27 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
     <div class="carousel" id="carousel" tabindex="0" aria-label="App screenshots, scrollable">
       <figure class="shot">
         <div class="shot-frame"><img src="shots/1.webp" width="540" height="819" loading="lazy" alt="Music, recording and charging cards stacked in the island"></div>
-        <figcaption>Music, charging &amp; recording<span>Three live activities at once</span></figcaption>
+        <figcaption>Music, charging &amp; recording</figcaption>
       </figure>
       <figure class="shot">
         <div class="shot-frame"><img src="shots/2.webp" width="540" height="819" loading="lazy" alt="Several live activities stacked in the island, ready to swipe between"></div>
-        <figcaption>Live activities, stacked<span>Swipe to switch between them</span></figcaption>
+        <figcaption>Live activities, stacked</figcaption>
       </figure>
       <figure class="shot">
         <div class="shot-frame"><img src="shots/3.webp" width="540" height="819" loading="lazy" alt="Swiping the charging card away to dismiss it"></div>
-        <figcaption>Swipe to dismiss<span>Gone, and it stays gone</span></figcaption>
+        <figcaption>Swipe to dismiss</figcaption>
       </figure>
       <figure class="shot">
         <div class="shot-frame"><img src="shots/4.webp" width="540" height="819" loading="lazy" alt="Settings home with one big power switch and the charging pill at the top"></div>
-        <figcaption>One tap, total control<span>One big switch. No clutter.</span></figcaption>
+        <figcaption>One tap, total control</figcaption>
       </figure>
       <figure class="shot">
         <div class="shot-frame"><img src="shots/5.webp" width="540" height="819" loading="lazy" alt="Notification settings for choosing which apps appear in the island"></div>
-        <figcaption>No banner clutter<span>You choose what shows</span></figcaption>
+        <figcaption>No banner clutter</figcaption>
       </figure>
       <figure class="shot">
         <div class="shot-frame"><img src="shots/6.webp" width="540" height="819" loading="lazy" alt="Quick alerts settings with animated alerts for charging, Bluetooth and more"></div>
-        <figcaption>30 animated quick alerts<span>Each one drawn for its moment</span></figcaption>
+        <figcaption>30 animated quick alerts</figcaption>
       </figure>
     </div>
   </div>
@@ -785,8 +758,7 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
 <section id="install" aria-labelledby="install-title">
   <div class="wrap">
     <div class="sec-head reveal">
-      <h2 id="install-title">Installed in a minute.</h2>
-      <p class="lead">A 3.1 MB APK, straight from GitHub. No account, no sign-up.</p>
+      <h2 id="install-title">One minute.</h2>
     </div>
 
     <div class="install-grid">
@@ -794,35 +766,32 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
         <li>
           <span class="step-num">01</span>
           <div>
-            <h3>Download the APK</h3>
-            <p>Get the latest release from GitHub &mdash; v4.2.19, 3.1 MB, Android 9 or newer.</p>
+<h3>Download APK</h3>
           </div>
         </li>
         <li>
           <span class="step-num">02</span>
           <div>
-            <h3>Allow the install</h3>
-            <p>If Android asks about installing from your browser, allow it once. That prompt appears for every app installed outside the Play Store.</p>
+<h3>Allow install</h3>
           </div>
         </li>
         <li>
           <span class="step-num">03</span>
           <div>
-            <h3>Grant access, place the island</h3>
-            <p>Turn on notification access and accessibility, then position the pill over your camera cutout. Done &mdash; it starts working immediately.</p>
+<h3>Grant access. Done.</h3>
           </div>
         </li>
       </ol>
 
       <aside class="perm-card reveal" data-delay="1" aria-labelledby="perm-title">
-        <h3 id="perm-title">Why those permissions?</h3>
-        <p><strong>Notification access</strong> lets the island read your music, calls and messages so it can show them in the pill. It is processed on your phone only.</p>
-        <p><strong>Accessibility</strong> lets the island draw over other apps, detect things like the torch and recording, and block duplicate banners.</p>
-        <p>The app has <strong>no internet permission</strong>, so none of this can leave your phone. No root needed; Shizuku is optional, for a few extras.</p>
+        <h3 id="perm-title">Permissions</h3>
+        <p><strong>Notifications</strong> &mdash; read music, calls, messages.</p>
+        <p><strong>Accessibility</strong> &mdash; draw the pill, block banners.</p>
+        <p><strong>No internet permission.</strong> Nothing leaves your phone.</p>
       </aside>
     </div>
 
-    <p class="upgrade-note reveal">Upgrading from v4.2.11 or older? Those builds were signed differently, so uninstall once, then install the current version fresh. After that, updates install normally. Tested mainly on ColorOS &mdash; if something looks off on your phone, feedback on GitHub is welcome.</p>
+    <p class="upgrade-note reveal">On v4.2.11 or older? Uninstall once, install fresh.</p>
   </div>
 </section>
 
@@ -831,19 +800,15 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
   <div class="wrap privacy-grid">
     <div class="reveal">
       <h2 id="privacy-title">Nothing leaves<br>your phone.</h2>
-      <p style="margin-top:22px">Mohnish Island has <strong>no internet permission</strong> &mdash; not &ldquo;we promise not to track you&rdquo;, but the app physically cannot connect to anything. No ads, no analytics, no account.</p>
-      <p>It is <strong>MIT licensed</strong> and the full source is on GitHub, so you do not have to take any of this on trust. Even the built-in diagnostics only describe the structure of events, never their content.</p>
-      <p style="margin-top:26px"><a class="text-link" href="https://github.com/mohnish-ydv/mohnish-island">github.com/mohnish-ydv/mohnish-island</a></p>
+      <p style="margin-top:22px"><strong>No internet permission.</strong></p>
+      <p>No ads. No tracking. No account.</p>
+      <p>MIT licensed. Source on GitHub.</p>
     </div>
     <ul class="fact-list reveal" data-delay="1">
       <li><span>Price</span><strong>Free, forever</strong></li>
       <li><span>License</span><strong>MIT open source</strong></li>
       <li><span>Ads &amp; tracking</span><strong>None</strong></li>
-      <li><span>Account</span><strong>Not needed</strong></li>
       <li><span>Internet permission</span><strong>Not requested</strong></li>
-      <li><span>Android</span><strong>9 and newer</strong></li>
-      <li><span>Download size</span><strong>3.1 MB</strong></li>
-      <li><span>Version</span><strong>v4.2.19</strong></li>
     </ul>
   </div>
 </section>
@@ -859,37 +824,25 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
         <summary>Which Android version do I need?
           <svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5.5 9.5 6.5 6.5 6.5-6.5"/></svg>
         </summary>
-        <p class="answer">Android 9 or newer. It is tested mainly on ColorOS; on other phones it should work, and if anything looks wrong, an issue on GitHub helps fix it.</p>
+        <p class="answer">Android 9 or newer.</p>
       </details>
       <details>
         <summary>Why does it need notification access?
           <svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5.5 9.5 6.5 6.5 6.5-6.5"/></svg>
         </summary>
-        <p class="answer">That is how the island knows your music is playing, a call is coming in, or a message arrived &mdash; it reads the same notifications Android already shows you. Everything is processed on your phone, and with no internet permission, nothing can be sent anywhere.</p>
-      </details>
-      <details>
-        <summary>Why does it need accessibility?
-          <svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5.5 9.5 6.5 6.5 6.5-6.5"/></svg>
-        </summary>
-        <p class="answer">To draw the pill over other apps, notice states like the torch or screen recording, and stop duplicate notification banners from covering your screen. It is not used to read your screen content.</p>
+        <p class="answer">Reads music, calls, messages. On-device only.</p>
       </details>
       <details>
         <summary>Do I need root or Shizuku?
           <svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5.5 9.5 6.5 6.5 6.5-6.5"/></svg>
         </summary>
-        <p class="answer">No root, ever. Shizuku is optional and only unlocks a few extras &mdash; the island works fully without it.</p>
-      </details>
-      <details>
-        <summary>Is it really free?
-          <svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5.5 9.5 6.5 6.5 6.5-6.5"/></svg>
-        </summary>
-        <p class="answer">Yes. Free, MIT open source, no ads, no account, no paid tier. The full source code is on GitHub if you want to check.</p>
+        <p class="answer">No root. Shizuku optional.</p>
       </details>
       <details>
         <summary>How do updates work?
           <svg class="chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5.5 9.5 6.5 6.5 6.5-6.5"/></svg>
         </summary>
-        <p class="answer">New versions are published as GitHub releases. For automatic updates, <a href="https://github.com/mohnish-ydv/mohnish-island#auto-updates-with-obtainium">set up Obtainium</a> once and it will keep the app current for you.</p>
+        <p class="answer">GitHub releases, or <a href="https://github.com/mohnish-ydv/mohnish-island#auto-updates-with-obtainium">Obtainium</a> auto-updates.</p>
       </details>
     </div>
   </div>
@@ -899,8 +852,7 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
 <section class="final" id="final-cta" aria-labelledby="final-title">
   <div class="wrap">
     <img src="icon.png" alt="" width="72" height="72" loading="lazy" class="reveal" style="margin-inline:auto;border-radius:18px">
-    <h2 id="final-title" class="reveal" style="margin-top:30px">Your Android,<br>with a live island.</h2>
-    <p class="lead reveal">Free, open source, and 3.1 MB. Two minutes from now it is on your phone.</p>
+    <h2 id="final-title" class="reveal" style="margin-top:30px">Get the island.</h2>
     <div class="cta-row reveal">
       <a class="btn btn-white" href="https://github.com/mohnish-ydv/mohnish-island/releases/latest">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m6.5 10.5 5.5 5.5 5.5-5.5"/><path d="M4 20h16"/></svg>
@@ -908,7 +860,6 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
       </a>
       <a class="btn btn-outline" href="https://github.com/mohnish-ydv/mohnish-island">View on GitHub</a>
     </div>
-    <p class="microcopy reveal">Free &middot; No ads &middot; MIT licensed &middot; Android 9+ &middot; v4.2.19</p>
   </div>
 </section>
 </main>
@@ -927,7 +878,7 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
         <a href="https://github.com/mohnish-ydv/mohnish-island/blob/main/LICENSE">License</a>
       </nav>
     </div>
-    <p class="footer-legal">Made by Mohnish. Mohnish Island is an independent open-source project and is not affiliated with Apple. Dynamic Island is a trademark of Apple Inc.</p>
+    <p class="footer-legal">Made by Mohnish. Not affiliated with Apple.</p>
   </div>
 </footer>
 
@@ -935,7 +886,7 @@ h2{font-size:clamp(32px,5vw,52px);font-weight:650;letter-spacing:-.03em;line-hei
   <img src="icon.png" alt="" width="40" height="40">
   <div class="sticky-meta">
     <strong>Mohnish Island</strong>
-    <span>v4.2.19 &middot; 3.1 MB &middot; Free</span>
+    <span>Free &middot; 3.1 MB</span>
   </div>
   <a class="btn btn-white" href="https://github.com/mohnish-ydv/mohnish-island/releases/latest">Download</a>
 </div>
