@@ -552,10 +552,12 @@ object CoreStatus {
                 masterEnabled = safe("master", true) {
                     Prefs.masterEnabled
                 },
-                accessibilityBound =
-                    ExpressiveIslandAccessibilityService.isBound(),
-                listenerBound =
-                    GravlNotificationListenerService.isBound(),
+                accessibilityBound = safe("a11yBound", false) {
+                    ExpressiveIslandAccessibilityService.isBound()
+                },
+                listenerBound = safe("listenerBound", false) {
+                    GravlNotificationListenerService.isBound()
+                },
                 listenerGranted = safe("listenerGranted", false) {
                     GravlNotificationListenerService.isEnabled(app)
                 },
@@ -564,7 +566,9 @@ object CoreStatus {
                         ExpressiveIslandAccessibilityService.isEnabled(app)
                     },
                 corePid = android.os.Process.myPid(),
-                windowAttached = OverlayController.windowAttached(),
+                windowAttached = safe("windowAttached", false) {
+                    OverlayController.windowAttached()
+                },
                 grantedNotBound = safe("grantedNotBound", false) {
                     OverlayController.grantedNotBound(app)
                 },

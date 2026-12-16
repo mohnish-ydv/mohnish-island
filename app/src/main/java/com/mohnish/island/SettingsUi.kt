@@ -52,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -564,16 +565,20 @@ fun SetupPage(
     val nowMs = System.currentTimeMillis()
     var listenerUnboundSince by remember { mutableLongStateOf(0L) }
     var a11yUnboundSince by remember { mutableLongStateOf(0L) }
-    if (coreStatus != null && listenerGranted &&
-        !coreStatus.listenerBound
-    ) {
-        if (listenerUnboundSince == 0L) listenerUnboundSince = nowMs
-    } else listenerUnboundSince = 0L
-    if (coreStatus != null && accessibilityGranted &&
-        !coreStatus.accessibilityBound
-    ) {
-        if (a11yUnboundSince == 0L) a11yUnboundSince = nowMs
-    } else a11yUnboundSince = 0L
+    SideEffect {
+        if (coreStatus != null && listenerGranted &&
+            !coreStatus.listenerBound
+        ) {
+            if (listenerUnboundSince == 0L) {
+                listenerUnboundSince = nowMs
+            }
+        } else listenerUnboundSince = 0L
+        if (coreStatus != null && accessibilityGranted &&
+            !coreStatus.accessibilityBound
+        ) {
+            if (a11yUnboundSince == 0L) a11yUnboundSince = nowMs
+        } else a11yUnboundSince = 0L
+    }
     val listenerRow = PermissionLogic.row(
         listenerGranted, coreStatus != null,
         coreStatus?.listenerBound == true,
@@ -1719,10 +1724,16 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
     var autoHide by remember(refresh) { mutableIntStateOf(Prefs.notificationAutoHideSeconds) }
     var bannerTick by remember { mutableIntStateOf(0) }
     val coreStatus = rememberCoreStatus(refresh).fresh()
-    val listenerGranted = remember(refresh, coreStatus?.timestampMs) {
+    val listenerGranted =
         GravlNotificationListenerService.isEnabled(context)
-    }
-    val listenerBound = coreStatus?.listenerBound ?: false
+    // v4.2.15 QA: fresh snapshot only; stale = unknown, never
+    // Reconnect (same truth model as Permissions page).
+    val listenerRow = PermissionLogic.row(
+        listenerGranted, coreStatus != null,
+        coreStatus?.listenerBound == true, 0L,
+        System.currentTimeMillis()
+    )
+    val listenerBound = listenerRow == PermissionLogic.Row.ON
     val bannerStatus = remember(
         refresh, bannerTick, hideBanners, enabled, coreStatus
     ) {
@@ -1745,7 +1756,9 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 30.dp)) {
         PageHeader("Notifications", onBack = onBack)
-        if (!listenerGranted || !listenerBound) {
+        if (listenerRow == PermissionLogic.Row.FIX ||
+            listenerRow == PermissionLogic.Row.RECONNECT
+        ) {
             SettingsCard {
                 SettingsRow(
                     "Notification access needed",
