@@ -726,14 +726,20 @@ class GravlNotificationListenerService : NotificationListenerService() {
         // Media transport notification (v4.2.19): stash its large
         // icon (YouTube video thumbnail) for MediaSource, and do
         // not publish a generic twin — the media card IS the
-        // presentation. Only when a session token proves a media
-        // session exists; otherwise fall through as before.
+        // presentation. QA fix: suppress ONLY when the Music
+        // integration is on AND MediaSource will render this
+        // package's session; otherwise (Music off, another
+        // session chosen, no renderable metadata, live-hide
+        // suppressed) fall through so the notification shows
+        // instead of nothing at all.
         val isTransport = category ==
             android.app.Notification.CATEGORY_TRANSPORT ||
             extras.containsKey("android.mediaSession")
         if (isTransport) {
             MediaArtBridge.offer(pkg, loadLargeIcon(sbn, n))
-            if (extras.containsKey("android.mediaSession")) {
+            if (extras.containsKey("android.mediaSession") &&
+                MediaSource.willRender(this, pkg)
+            ) {
                 cancelAutoHide("notif_${sbn.key}")
                 IslandState.removeBySbnKey(sbn.key)
                 DiagLog.log(
@@ -742,6 +748,14 @@ class GravlNotificationListenerService : NotificationListenerService() {
                         "thumb=${MediaArtBridge.artFor(pkg) != null}"
                 )
                 return
+            }
+            if (extras.containsKey("android.mediaSession")) {
+                DiagLog.log(
+                    DiagLog.NOTIF,
+                    "branch=media_transport_shown pkg=$pkg " +
+                        "music=${Prefs.integrationEnabled("media")} " +
+                        "reason=media_card_not_rendering"
+                )
             }
         }
 

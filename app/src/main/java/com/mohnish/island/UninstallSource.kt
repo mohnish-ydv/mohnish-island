@@ -7,6 +7,8 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * App-uninstall live alert (v4.2.19). PACKAGE_REMOVED also fires
@@ -15,14 +17,29 @@ import android.os.Looper
  * uninstall publishes a live card (newest-live pill priority,
  * two-step Dismiss when expanded), plays the trash animation,
  * then auto-removes. It never lingers.
+ *
+ * QA v4.2.19: PACKAGE_REMOVED + PACKAGE_FULLY_REMOVED both fire
+ * for one uninstall — dedupe per package so only the first
+ * alerts (the second used to overwrite the label with "App" and
+ * restart the hold timer). The label cache is refreshed on
+ * PACKAGE_ADDED so apps installed after start are named too, and
+ * labels are read, never consumed.
  */
 object UninstallSource {
-    private var registered = false
+    @Volatile private var registered = false
     private val handler = Handler(Looper.getMainLooper())
     // Labels cached while apps exist; after removal the package
     // manager can no longer name them. Names only, never logged.
-    private val labelCache = mutableMapOf<String, String>()
+    // Written from the cache-build thread + broadcasts, read on
+    // the main thread.
+    private val labelCache = ConcurrentHashMap<String, String>()
+    // pkg -> elapsedRealtime of the alert we already published.
+    private val handledAtElapsedMs = ConcurrentHashMap<String, Long>()
+    // Pending auto-remove per card, so a reinstall + uninstall
+    // never inherits the previous alert's timer.
+    private val autoRemove = mutableMapOf<String, Runnable>()
 
+    /** Idempotent: safe as a master off->on / service-start anchor. */
     fun start(context: Context) {
         if (registered) return
         val app = context.applicationContext
@@ -42,6 +59,7 @@ object UninstallSource {
                 }
         }
         val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
             addAction(Intent.ACTION_PACKAGE_REMOVED)
             addAction(Intent.ACTION_PACKAGE_FULLY_REMOVED)
             addDataScheme("package")
@@ -64,8 +82,23 @@ object UninstallSource {
         }
     }
 
+    private fun resolveLabel(context: Context, pkg: String): String? =
+        try {
+            val pm = context.packageManager
+            pm.getApplicationLabel(
+                pm.getApplicationInfo(pkg, 0)
+            ).toString().takeIf { it.isNotBlank() }
+        } catch (e: Exception) { null }
+
     private fun onPackageEvent(context: Context, intent: Intent) {
         val pkg = intent.data?.schemeSpecificPart ?: return
+        if (intent.action == Intent.ACTION_PACKAGE_ADDED) {
+            // New install (or update): name it while it exists and
+            // clear any dedupe stamp so a later uninstall alerts.
+            handledAtElapsedMs.remove(pkg)
+            resolveLabel(context, pkg)?.let { labelCache[pkg] = it }
+            return
+        }
         val replacing = intent.getBooleanExtra(
             Intent.EXTRA_REPLACING, false
         )
@@ -88,7 +121,34 @@ object UninstallSource {
         if (!Prefs.masterEnabled ||
             !Prefs.integrationEnabled("app_uninstalled")
         ) return
-        val label = labelCache.remove(pkg) ?: "App"
+        // Handle once per uninstall: FULLY_REMOVED follows REMOVED
+        // for the same package and must not re-publish / re-time.
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (UninstallLogic.isDuplicateRemoval(
+                handledAtElapsedMs[pkg] ?: 0L, nowElapsed
+            )
+        ) {
+            DiagLog.log(
+                DiagLog.SOURCE,
+                "uninstall duplicate suppressed " +
+                    "pkgHash=${DiagLog.idHash(pkg)}"
+            )
+            return
+        }
+        handledAtElapsedMs[pkg] = nowElapsed
+        // Bound the dedupe map even if PACKAGE_ADDED is missed.
+        if (handledAtElapsedMs.size > 256) {
+            handledAtElapsedMs.entries.removeAll {
+                nowElapsed - it.value > UninstallLogic.DEDUPE_WINDOW_MS
+            }
+        }
+        // Cache first (package is usually already gone); a live
+        // resolve covers a missed PACKAGE_ADDED. Never consume:
+        // the duplicate broadcast above is suppressed, and a
+        // reinstall refreshes the label via PACKAGE_ADDED.
+        val label = labelCache[pkg]
+            ?: resolveLabel(context, pkg)?.also { labelCache[pkg] = it }
+            ?: "App"
         val cardId = "uninstall_" + DiagLog.idHash(pkg)
         IslandState.upsertCard(
             CardData(
@@ -110,12 +170,16 @@ object UninstallSource {
         )
         // Auto-remove once the animation completes: never linger,
         // even if expanded (removeCard collapses first).
-        handler.postDelayed({
+        autoRemove.remove(cardId)?.let { handler.removeCallbacks(it) }
+        val remove = Runnable {
+            autoRemove.remove(cardId)
             IslandState.removeCard(cardId)
             DiagLog.log(
                 DiagLog.SOURCE,
                 "uninstall alert auto-removed ${DiagLog.idField(cardId)}"
             )
-        }, UninstallLogic.TOTAL_HOLD_MS)
+        }
+        autoRemove[cardId] = remove
+        handler.postDelayed(remove, UninstallLogic.TOTAL_HOLD_MS)
     }
 }

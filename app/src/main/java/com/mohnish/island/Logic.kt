@@ -1424,6 +1424,21 @@ object UninstallLogic {
     const val ANIM_MS = 1_600L
     /** Animation + short settle, then gone. */
     const val TOTAL_HOLD_MS = 2_400L
+    /**
+     * PACKAGE_REMOVED and PACKAGE_FULLY_REMOVED both fire for one
+     * uninstall; only the first may alert (QA v4.2.19 — the second
+     * overwrote the label with "App" and restarted the hold timer).
+     * A PACKAGE_ADDED clears the stamp, so a reinstall + uninstall
+     * inside the window still alerts.
+     */
+    const val DEDUPE_WINDOW_MS = 120_000L
+
+    /** [lastHandledElapsedMs] <= 0 means never handled. */
+    fun isDuplicateRemoval(
+        lastHandledElapsedMs: Long, nowElapsedMs: Long
+    ): Boolean =
+        lastHandledElapsedMs > 0L &&
+            nowElapsedMs - lastHandledElapsedMs in 0..DEDUPE_WINDOW_MS
 
     fun isGenuineUninstall(
         action: String?, replacing: Boolean,
@@ -1448,6 +1463,31 @@ object UninstallLogic {
     /** Poof phase 0..1. */
     fun poofPhase(p: Float): Float =
         CapsuleIconAnimLogic.phase(p, 0.62f, 1f)
+}
+
+/**
+ * Media-transport twin suppression (QA v4.2.19): the generic
+ * notification twin may be dropped ONLY when the Music ("media")
+ * integration is on AND MediaSource will actually render that
+ * package's session — i.e. it is the session MediaSource picks,
+ * it carries renderable metadata, and the live-hide gate is not
+ * suppressing it. Otherwise the notification shows as before;
+ * suppressing unconditionally left Music-off users with no pill
+ * at all.
+ */
+object MediaTwinLogic {
+    fun shouldSuppress(
+        masterEnabled: Boolean,
+        musicIntegrationEnabled: Boolean,
+        chosenSessionPackage: String?,
+        notificationPackage: String,
+        hasRenderableMetadata: Boolean,
+        liveHideSuppressing: Boolean
+    ): Boolean =
+        masterEnabled && musicIntegrationEnabled &&
+            chosenSessionPackage != null &&
+            chosenSessionPackage == notificationPackage &&
+            hasRenderableMetadata && !liveHideSuppressing
 }
 
 object LivePriorityLogic {

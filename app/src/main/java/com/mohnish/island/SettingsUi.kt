@@ -1098,6 +1098,9 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
                             IslandState.refreshMaster()
                             if (master) {
                                 IslandService.intentionalStop = false
+                                // Idempotent anchor: process may have
+                                // started with master off (QA minor).
+                                UninstallSource.start(context)
                                 IslandService.armHeartbeat(context)
                                 IslandService.start(context)
                                 OverlayController.attach(context)

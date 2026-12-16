@@ -50,17 +50,16 @@ object MediaSource {
         }
     }
 
-    private fun refresh(context: Context) {
-        // A media preview must survive the 1s tick with no live session
-        // (v4.0.1: preview died in ~0.6s).
-        if (IslandState.hasPreview(CardType.MEDIA)) return
-        if (!Prefs.integrationEnabled("media") || !Prefs.masterEnabled) {
-            IslandState.removeType(CardType.MEDIA); return
-        }
-        val msm = context.getSystemService(MediaSessionManager::class.java) ?: return
-        val sessions = try {
+    private fun activeSessions(context: Context): List<MediaController> {
+        val msm = context.getSystemService(
+            MediaSessionManager::class.java
+        ) ?: return emptyList()
+        return try {
             msm.getActiveSessions(
-                ComponentName(context, GravlNotificationListenerService::class.java)
+                ComponentName(
+                    context,
+                    GravlNotificationListenerService::class.java
+                )
             )
         } catch (e: SecurityException) {
             val now = System.currentTimeMillis()
@@ -74,10 +73,87 @@ object MediaSource {
             }
             emptyList()
         }
-        // Prefer playing session, else first with metadata.
-        val chosen = sessions.firstOrNull {
+    }
+
+    /** The one session refresh() renders: playing first, else
+     *  first with metadata. Shared with willRender so the twin
+     *  suppression can never drift from what is rendered. */
+    private fun chosenSession(context: Context): MediaController? {
+        val sessions = activeSessions(context)
+        return sessions.firstOrNull {
             it.playbackState?.state == PlaybackState.STATE_PLAYING
         } ?: sessions.firstOrNull { it.metadata != null }
+    }
+
+    private fun titleOf(meta: MediaMetadata?): String =
+        meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+            ?: ""
+
+    private fun artistOf(meta: MediaMetadata?): String =
+        // YouTube: artist/author carries the channel name.
+        meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_AUTHOR)
+            ?: meta?.getString(
+                MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE
+            )
+            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
+
+    /**
+     * QA v4.2.19: will this source actually render [pkg]'s media
+     * session as the media card? The listener suppresses the
+     * generic transport-notification twin only when this is true
+     * (Music integration on + this package is the chosen session
+     * + renderable metadata + not live-hide suppressed);
+     * otherwise the notification must show.
+     */
+    fun willRender(context: Context, pkg: String): Boolean {
+        Prefs.init(context)
+        val master = Prefs.masterEnabled
+        val music = Prefs.integrationEnabled("media")
+        if (!master || !music) return false
+        // Ensure the poll that renders it is running.
+        start(context)
+        val chosen = chosenSession(context)
+        val meta = chosen?.metadata
+        val title = titleOf(meta)
+        val artist = artistOf(meta)
+        val renderable = title.isNotBlank() || artist.isNotBlank()
+        val liveHideSuppressing = if (chosen != null && renderable) {
+            LiveHide.init(context)
+            val duration =
+                meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+            val playing = chosen.playbackState?.state ==
+                PlaybackState.STATE_PLAYING ||
+                chosen.playbackState?.state ==
+                PlaybackState.STATE_BUFFERING
+            val session = LiveHideLogic.sessionHash(
+                "media:${chosen.packageName}|$title|$artist|$duration"
+            )
+            // Pure decision read: publish() applies side effects.
+            LiveHideLogic.mediaDecision(
+                SuppressionStore.liveRecord("media"), session, playing
+            ).decision == LiveHideLogic.OwnDecision.SUPPRESS
+        } else false
+        return MediaTwinLogic.shouldSuppress(
+            masterEnabled = master,
+            musicIntegrationEnabled = music,
+            chosenSessionPackage = chosen?.packageName,
+            notificationPackage = pkg,
+            hasRenderableMetadata = renderable,
+            liveHideSuppressing = liveHideSuppressing
+        )
+    }
+
+    private fun refresh(context: Context) {
+        // A media preview must survive the 1s tick with no live session
+        // (v4.0.1: preview died in ~0.6s).
+        if (IslandState.hasPreview(CardType.MEDIA)) return
+        if (!Prefs.integrationEnabled("media") || !Prefs.masterEnabled) {
+            IslandState.removeType(CardType.MEDIA); return
+        }
+        val chosen = chosenSession(context)
 
         if (chosen == null) {
             if (lastLoggedSession != "none") {
@@ -129,14 +205,8 @@ object MediaSource {
         val c = controller ?: return
         val meta = c.metadata
         val state = c.playbackState
-        val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
-            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: ""
-        // YouTube: artist/author carries the channel name.
-        val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-            ?: meta?.getString(MediaMetadata.METADATA_KEY_AUTHOR)
-            ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
-            ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
+        val title = titleOf(meta)
+        val artist = artistOf(meta)
         if (title.isBlank() && artist.isBlank()) return
         val duration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
         val playing = state?.state == PlaybackState.STATE_PLAYING ||

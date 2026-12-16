@@ -459,6 +459,9 @@ object OverlayController {
                         System.currentTimeMillis()
                     )
             )
+            // Stamp consumed: later unrelated attaches must not
+            // report a stale revival delta (QA minor).
+            if (Prefs.revivalStampMs != 0L) Prefs.revivalStampMs = 0L
             startGatePolling(app)
             applyTouchRect(force = true)
             updateVisibility()

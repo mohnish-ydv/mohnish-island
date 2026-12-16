@@ -282,4 +282,47 @@ class Logic431Test {
         )
         assertEquals(1f, UninstallLogic.poofPhase(1f), 0.001f)
     }
+
+    // 8b) QA: REMOVED + FULLY_REMOVED handle once per package
+    @Test fun uninstallDuplicateRemovalDeduped() {
+        // Never handled -> first broadcast alerts.
+        assertFalse(UninstallLogic.isDuplicateRemoval(0L, 10_000L))
+        // Second broadcast moments later -> duplicate.
+        assertTrue(UninstallLogic.isDuplicateRemoval(10_000L, 10_300L))
+        assertTrue(
+            UninstallLogic.isDuplicateRemoval(
+                10_000L, 10_000L + UninstallLogic.DEDUPE_WINDOW_MS
+            )
+        )
+        // Long after (stamp also cleared by PACKAGE_ADDED) -> new.
+        assertFalse(
+            UninstallLogic.isDuplicateRemoval(
+                10_000L, 10_001L + UninstallLogic.DEDUPE_WINDOW_MS
+            )
+        )
+    }
+
+    // 8c) QA: media twin suppressed only when media card renders
+    @Test fun mediaTwinSuppressionGate() {
+        fun suppress(
+            master: Boolean = true, music: Boolean = true,
+            chosen: String? = "com.example.player",
+            pkg: String = "com.example.player",
+            renderable: Boolean = true, hidden: Boolean = false
+        ) = MediaTwinLogic.shouldSuppress(
+            master, music, chosen, pkg, renderable, hidden
+        )
+        // Music on + this session renders -> twin suppressed.
+        assertTrue(suppress())
+        // Music off -> notification must show.
+        assertFalse(suppress(music = false))
+        assertFalse(suppress(master = false))
+        // Another session is the rendered one -> show.
+        assertFalse(suppress(chosen = "com.other.player"))
+        // No session / no renderable metadata -> show.
+        assertFalse(suppress(chosen = null))
+        assertFalse(suppress(renderable = false))
+        // Live-hide dismissed the media card -> show.
+        assertFalse(suppress(hidden = true))
+    }
 }

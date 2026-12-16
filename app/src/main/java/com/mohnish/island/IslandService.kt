@@ -78,6 +78,11 @@ class IslandService : Service() {
         LaunchGuard.run("service-create-battery") { BatterySource.start(this) }
         LaunchGuard.run("service-create-capsule") { CapsuleHub.start(this) }
         LaunchGuard.run("service-create-media") { MediaSource.start(this) }
+        // Idempotent anchor (QA minor): covers master off->on in a
+        // process that started with master off.
+        LaunchGuard.run("service-create-uninstall") {
+            if (Prefs.masterEnabled) UninstallSource.start(this)
+        }
         LaunchGuard.run("service-create-refreshMaster") {
             IslandState.refreshMaster()
         }
@@ -121,6 +126,9 @@ class IslandService : Service() {
         LaunchGuard.run("service-start-battery") { BatterySource.start(this) }
         LaunchGuard.run("service-start-capsule") { CapsuleHub.start(this) }
         LaunchGuard.run("service-start-media") { MediaSource.start(this) }
+        LaunchGuard.run("service-start-uninstall") {
+            UninstallSource.start(this)
+        }
         LaunchGuard.run("service-start-refreshMaster") {
             IslandState.refreshMaster()
         }
@@ -321,9 +329,12 @@ class IslandService : Service() {
                         context, IslandWatchdogJobService::class.java
                     )
                 )
+                    // Expedited jobs reject latency/deadline
+                    // constraints: setMinimumLatency /
+                    // setOverrideDeadline with setExpedited(true)
+                    // throws IllegalArgumentException at build()
+                    // (QA v4.2.19 — the net never scheduled).
                     .setExpedited(true)
-                    .setMinimumLatency(0)
-                    .setOverrideDeadline(2_000)
                     .build()
                 val result = scheduler.schedule(job)
                 DiagLog.log(
