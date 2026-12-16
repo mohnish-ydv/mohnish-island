@@ -10,6 +10,12 @@ Built with Kotlin and Jetpack Compose. Free and open source - every
 feature unlocked, no ads, no account, no tracking.
 
 <p align="center">
+  <a href="docs/teaser.mp4"><img src="docs/teaser-poster.jpg" width="270" alt="Watch the Mohnish Island teaser"></a>
+</p>
+
+<p align="center"><a href="docs/teaser.mp4">▶ Watch the teaser</a></p>
+
+<p align="center">
   <img src="docs/demo.gif" width="270" alt="Mohnish Island demo">
 </p>
 
