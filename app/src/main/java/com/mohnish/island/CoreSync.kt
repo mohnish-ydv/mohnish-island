@@ -192,6 +192,26 @@ class CoreCommandReceiver : BroadcastReceiver() {
 
 object CoreCommandHandler {
     private val handler = Handler(Looper.getMainLooper())
+    @Volatile private var lastRebindRequestMs: Long = 0L
+
+    /** Granted-but-unbound listener: ask Android to rebind it.
+     *  Throttled; no-op when bound or not granted. */
+    private fun maybeRequestListenerRebind(app: Context) {
+        try {
+            if (GravlNotificationListenerService.isBound()) return
+            if (!GravlNotificationListenerService.isEnabled(app)) return
+            val now = System.currentTimeMillis()
+            if (now - lastRebindRequestMs < 10_000L) return
+            lastRebindRequestMs = now
+            android.service.notification.NotificationListenerService
+                .requestRebind(
+                    ComponentName(
+                        app, GravlNotificationListenerService::class.java
+                    )
+                )
+            DiagLog.log(DiagLog.STATE, "listener rebind requested")
+        } catch (t: Throwable) { /* honest Reconnect remains */ }
+    }
 
     fun handle(
         context: Context,
@@ -211,6 +231,21 @@ object CoreCommandHandler {
         // Every command first converges core preferences with what
         // the UI process committed to disk.
         Prefs.reloadFromDisk()
+        if (command == CoreCommand.STATUS_REQUEST) {
+            // v4.2.14: UI polls this every ~2s while a settings
+            // page is open — no diag-log spam. Heal first: if the
+            // listener is granted but unbound (ColorOS after an
+            // update), ask the system to rebind it (throttled);
+            // make sure service+overlay poller run so the
+            // snapshot keeps refreshing. Then write fresh status.
+            if (Prefs.masterEnabled) {
+                IslandService.start(app)
+                OverlayController.attach(app)
+            }
+            maybeRequestListenerRebind(app)
+            CoreStatus.write(app, force = true)
+            return
+        }
         DiagLog.log(DiagLog.STATE, "core command $command")
         when (command) {
             CoreCommand.MASTER_ON -> {
@@ -329,7 +364,6 @@ object CoreCommandHandler {
                     HeadsUpBlock.reapply(app, reason ?: "ui-refresh")
                 }
             }
-            CoreCommand.STATUS_REQUEST -> Unit // snapshot below
             else -> return
         }
         CoreStatus.write(app)
@@ -437,7 +471,7 @@ data class CoreStatusSnapshot(
 }
 
 object CoreStatus {
-    const val FRESH_MS = 15_000L
+    const val FRESH_MS = 25_000L
     private const val FILE_NAME = "core-status.txt"
     private val lock = Any()
     @Volatile private var lastWritten: CoreStatusSnapshot? = null
@@ -481,8 +515,10 @@ object CoreStatus {
                 val prev = lastWritten
                 val changed = prev == null ||
                     prev.copy(timestampMs = snapshot.timestampMs) != snapshot
-                if (!force && !changed &&
-                    snapshot.timestampMs - lastWriteMs < 5_000L
+                if (!shouldWrite(
+                        changed, force,
+                        snapshot.timestampMs - lastWriteMs
+                    )
                 ) return
                 val target = file(app)
                 val tmp = File(target.parentFile, "$FILE_NAME.tmp")
@@ -501,6 +537,13 @@ object CoreStatus {
             )
         }
     }
+
+    /** Pure write decision, unit-tested (v4.2.14): a changed
+     *  snapshot always writes at once (bind/unbind); an unchanged
+     *  one writes at most once a second even when forced, so the
+     *  UI's 2s status poll keeps the file fresh without churn. */
+    fun shouldWrite(changed: Boolean, force: Boolean, ageMs: Long): Boolean =
+        changed || ageMs >= if (force) 1_000L else 5_000L
 
     /** Any process may read. Null when core never wrote one. */
     fun read(context: Context): CoreStatusSnapshot? = try {

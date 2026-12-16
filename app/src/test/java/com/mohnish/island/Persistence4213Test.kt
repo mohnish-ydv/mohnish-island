@@ -166,8 +166,8 @@ class CoreStatusSnapshotTest {
     @Test fun freshnessWindow() {
         val snap = CoreStatusSnapshot(timestampMs = 10_000L)
         assertTrue(snap.isFresh(10_000L))
-        assertTrue(snap.isFresh(25_000L))
-        assertFalse(snap.isFresh(25_001L))
+        assertTrue(snap.isFresh(35_000L)) // v4.2.14: 25s window
+        assertFalse(snap.isFresh(35_001L))
         assertFalse(snap.isFresh(9_999L))
         assertFalse(CoreStatusSnapshot().isFresh(10_000L))
     }

@@ -163,8 +163,16 @@ fun rememberCoreStatus(refresh: Int): CoreStatusSnapshot? {
         mutableLongStateOf(System.currentTimeMillis())
     }
     LaunchedEffect(refresh) {
-        CoreCommand.send(context, CoreCommand.STATUS_REQUEST)
+        // v4.2.14: ask core for a fresh snapshot repeatedly, not
+        // once. A single request + 15s freshness window made bound
+        // services falsely show "Reconnect" ~15s after opening
+        // Permissions (owner screenshot after v4.2.13 update).
+        var polls = 0
         while (true) {
+            if (polls % 2 == 0) {
+                CoreCommand.send(context, CoreCommand.STATUS_REQUEST)
+            }
+            polls++
             snapshot = CoreStatus.read(context)
             tickMs = System.currentTimeMillis()
             delay(1_000)
@@ -538,17 +546,17 @@ fun SetupPage(
     onWhyAccessibility: () -> Unit
 ) {
     val context = LocalContext.current
-    val listenerGranted = remember(refresh) {
+    val coreStatus = rememberCoreStatus(refresh).fresh()
+    val listenerGranted = remember(refresh, coreStatus?.timestampMs) {
         GravlNotificationListenerService.isEnabled(context)
     }
-    val coreStatus = rememberCoreStatus(refresh).fresh()
     val listenerBound = coreStatus?.listenerBound ?: false
-    val accessibilityGranted = remember(refresh) {
+    val accessibilityGranted = remember(refresh, coreStatus?.timestampMs) {
         ExpressiveIslandAccessibilityService.isEnabled(context)
     }
     val accessibilityBound = coreStatus?.accessibilityBound ?: false
-    val overlayGranted = remember(refresh) { Settings.canDrawOverlays(context) }
-    val writeGranted = remember(refresh) { Settings.System.canWrite(context) }
+    val overlayGranted = remember(refresh, coreStatus?.timestampMs) { Settings.canDrawOverlays(context) }
+    val writeGranted = remember(refresh, coreStatus?.timestampMs) { Settings.System.canWrite(context) }
     // Shizuku provider is multiprocess; if this process still
     // cannot see it, fall back to the core snapshot (honest either
     // way: one of the two processes really observed it).
@@ -664,7 +672,11 @@ fun SetupPage(
             SettingsRow(
                 "Call controls",
                 coreStatus?.companionState?.takeIf { it.isNotBlank() }
-                    ?: if (companionOn) "Checking…" else "Off",
+                    ?: when {
+                        !companionOn -> "Off"
+                        !shizukuRunning -> "Needs Shizuku"
+                        else -> "Checking…"
+                    },
                 trailing = {
                     BlueSwitch(companionOn) {
                         CoreCommand.send(
@@ -1640,10 +1652,10 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
     var mode by remember(refresh) { mutableStateOf(Prefs.notificationMode) }
     var autoHide by remember(refresh) { mutableIntStateOf(Prefs.notificationAutoHideSeconds) }
     var bannerTick by remember { mutableIntStateOf(0) }
-    val listenerGranted = remember(refresh) {
+    val coreStatus = rememberCoreStatus(refresh).fresh()
+    val listenerGranted = remember(refresh, coreStatus?.timestampMs) {
         GravlNotificationListenerService.isEnabled(context)
     }
-    val coreStatus = rememberCoreStatus(refresh).fresh()
     val listenerBound = coreStatus?.listenerBound ?: false
     val bannerStatus = remember(
         refresh, bannerTick, hideBanners, enabled, coreStatus
