@@ -285,7 +285,19 @@ object CapsuleHub {
             addAction("android.media.VOLUME_CHANGED_ACTION")
         }
         try {
-            app.registerReceiver(receiver, filter)
+            // v4.2.15: targetSdk 35 / Android 14+ requires an exported
+            // flag when the filter holds non-exempt actions (BT profile,
+            // Wi-Fi AP, volume). Without it every registration threw
+            // SecurityException and all capsule events were dead.
+            // EXPORTED: these are system/protected broadcasts; a spoof
+            // can only trigger a capsule pill.
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                app.registerReceiver(
+                    receiver, filter, android.content.Context.RECEIVER_EXPORTED
+                )
+            } else {
+                app.registerReceiver(receiver, filter)
+            }
             receiverRegistered = true
             DiagLog.log(DiagLog.SOURCE, "capsule receiver registered actions=18")
         } catch (e: Exception) {

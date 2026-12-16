@@ -560,8 +560,10 @@ class ExpressiveIslandAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         DiagLog.log(DiagLog.A11Y, "onUnbind")
-        if (instance === this) instance = null
-        OverlayController.onAccessibilityUnbound()
+        if (instance === this) {
+            instance = null
+            OverlayController.onAccessibilityUnbound()
+        }
         LaunchGuard.run("a11y-unbind-status") {
             CoreStatus.write(this, force = true)
         }

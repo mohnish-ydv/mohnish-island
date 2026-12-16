@@ -509,7 +509,10 @@ class GravlNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
-        instance = null
+        // v4.2.15 identity guard: an old instance's disconnect after a
+        // rebind must not null the live instance (bound=false while
+        // notifications kept arriving).
+        if (instance === this) instance = null
         // Ask the system to rebind only while the owner still has
         // notification access granted; if they revoked it, a rebind
         // request is pointless and the setup screen says so honestly.
@@ -536,6 +539,7 @@ class GravlNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
+        if (instance !== this) instance = this // receiving == bound
         // Armour (root cause 3): a bad notification degrades to "no pill
         // for that notification", never process death / all pills gone.
         try {

@@ -5557,3 +5557,28 @@ object MasterSwitchLogic {
     fun colorArgb(onFraction: Float): Int =
         lerpArgb(RED_ARGB, GREEN_ARGB, onFraction)
 }
+
+/** v4.2.15 Permissions truth: granted (system settings, read in
+ *  :ui) is primary; bound is secondary and only believable from a
+ *  FRESH core snapshot. Unknown/stale must never read as unbound —
+ *  that fabricated Reconnect for bound services (owner screenshot
+ *  + diagnostics: NLS receiving, core alive). */
+object PermissionLogic {
+    enum class Row { ON, FIX, CONNECTING, RECONNECT }
+    const val RECONNECT_GRACE_MS = 15_000L
+    fun row(
+        granted: Boolean,
+        snapshotFresh: Boolean,
+        bound: Boolean,
+        freshUnboundSinceMs: Long,
+        nowMs: Long
+    ): Row = when {
+        !granted -> Row.FIX
+        bound && snapshotFresh -> Row.ON
+        !snapshotFresh -> Row.CONNECTING
+        freshUnboundSinceMs > 0L &&
+            nowMs - freshUnboundSinceMs >= RECONNECT_GRACE_MS ->
+            Row.RECONNECT
+        else -> Row.CONNECTING
+    }
+}

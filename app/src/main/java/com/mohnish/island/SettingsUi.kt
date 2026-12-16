@@ -506,10 +506,15 @@ fun PrimaryButton(text: String, height: Int = 56, onClick: () -> Unit) {
 
 /** Permission status chip: ✓ On / Fix › / Reconnect ›. */
 @Composable
-fun StatusChip(granted: Boolean, reconnect: Boolean = false) {
+fun StatusChip(
+    granted: Boolean,
+    reconnect: Boolean = false,
+    connecting: Boolean = false
+) {
     Text(
         when {
             reconnect -> "Reconnect ›"
+            connecting -> "✓ On"
             granted -> "✓ On"
             else -> "Fix ›"
         },
@@ -546,17 +551,39 @@ fun SetupPage(
     onWhyAccessibility: () -> Unit
 ) {
     val context = LocalContext.current
-    val coreStatus = rememberCoreStatus(refresh).fresh()
-    val listenerGranted = remember(refresh, coreStatus?.timestampMs) {
+    val rawStatus = rememberCoreStatus(refresh)
+    val coreStatus = rawStatus.fresh()
+    // v4.2.15: granted read directly from system settings on every
+    // 1s tick (primary truth); bound secondary, fresh snapshot only.
+    val listenerGranted =
         GravlNotificationListenerService.isEnabled(context)
-    }
-    val listenerBound = coreStatus?.listenerBound ?: false
-    val accessibilityGranted = remember(refresh, coreStatus?.timestampMs) {
+    val accessibilityGranted =
         ExpressiveIslandAccessibilityService.isEnabled(context)
-    }
-    val accessibilityBound = coreStatus?.accessibilityBound ?: false
-    val overlayGranted = remember(refresh, coreStatus?.timestampMs) { Settings.canDrawOverlays(context) }
-    val writeGranted = remember(refresh, coreStatus?.timestampMs) { Settings.System.canWrite(context) }
+    val overlayGranted = Settings.canDrawOverlays(context)
+    val writeGranted = Settings.System.canWrite(context)
+    val nowMs = System.currentTimeMillis()
+    var listenerUnboundSince by remember { mutableLongStateOf(0L) }
+    var a11yUnboundSince by remember { mutableLongStateOf(0L) }
+    if (coreStatus != null && listenerGranted &&
+        !coreStatus.listenerBound
+    ) {
+        if (listenerUnboundSince == 0L) listenerUnboundSince = nowMs
+    } else listenerUnboundSince = 0L
+    if (coreStatus != null && accessibilityGranted &&
+        !coreStatus.accessibilityBound
+    ) {
+        if (a11yUnboundSince == 0L) a11yUnboundSince = nowMs
+    } else a11yUnboundSince = 0L
+    val listenerRow = PermissionLogic.row(
+        listenerGranted, coreStatus != null,
+        coreStatus?.listenerBound == true,
+        listenerUnboundSince, nowMs
+    )
+    val a11yRow = PermissionLogic.row(
+        accessibilityGranted, coreStatus != null,
+        coreStatus?.accessibilityBound == true,
+        a11yUnboundSince, nowMs
+    )
     // Shizuku provider is multiprocess; if this process still
     // cannot see it, fall back to the core snapshot (honest either
     // way: one of the two processes really observed it).
@@ -577,13 +604,19 @@ fun SetupPage(
         SettingsCard {
             SettingsRow(
                 "Notification access",
-                if (listenerGranted && !listenerBound)
-                    "Tap, turn off, turn on again"
-                else null,
+                when (listenerRow) {
+                    PermissionLogic.Row.RECONNECT ->
+                        "Tap, turn off, turn on again"
+                    PermissionLogic.Row.CONNECTING -> "Connecting…"
+                    else -> null
+                },
                 trailing = {
                     StatusChip(
                         listenerGranted,
-                        reconnect = listenerGranted && !listenerBound
+                        reconnect = listenerRow ==
+                            PermissionLogic.Row.RECONNECT,
+                        connecting = listenerRow ==
+                            PermissionLogic.Row.CONNECTING
                     )
                 }
             ) {
@@ -594,13 +627,19 @@ fun SetupPage(
             }
             SettingsRow(
                 "Accessibility",
-                if (accessibilityGranted && !accessibilityBound)
-                    "Tap, turn off, turn on again"
-                else null,
+                when (a11yRow) {
+                    PermissionLogic.Row.RECONNECT ->
+                        "Tap, turn off, turn on again"
+                    PermissionLogic.Row.CONNECTING -> "Connecting…"
+                    else -> null
+                },
                 trailing = {
                     StatusChip(
                         accessibilityGranted,
-                        reconnect = accessibilityGranted && !accessibilityBound
+                        reconnect = a11yRow ==
+                            PermissionLogic.Row.RECONNECT,
+                        connecting = a11yRow ==
+                            PermissionLogic.Row.CONNECTING
                     )
                 }
             ) {
@@ -966,9 +1005,8 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
     val coreStatus = rememberCoreStatus(refresh).fresh()
     val missing = remember(refresh, coreStatus) {
         listOf(
-            GravlNotificationListenerService.isEnabled(context) &&
-                coreStatus?.listenerBound == true,
-            coreStatus?.accessibilityBound == true,
+            GravlNotificationListenerService.isEnabled(context),
+            ExpressiveIslandAccessibilityService.isEnabled(context),
             Settings.canDrawOverlays(context),
             IslandService.exactAlarmsAllowed(context) ||
                 coreStatus?.exactAlarmAllowed == true
@@ -1306,10 +1344,10 @@ fun AdvancedPage(refresh: Int, onBack: () -> Unit, onHelp: () -> Unit) {
             }
             val coreStatus = rememberCoreStatus(refresh).fresh()
             SettingsRow("Test island") {
-                val grantedNotBound = coreStatus?.grantedNotBound
-                    ?: (ExpressiveIslandAccessibilityService
-                        .isEnabled(context) &&
-                        coreStatus?.accessibilityBound != true)
+                // Fresh snapshot only; stale = unknown, never
+                // tell owner to toggle a working service.
+                val grantedNotBound =
+                    coreStatus?.grantedNotBound == true
                 if (grantedNotBound) {
                     Toast.makeText(
                         context, "Turn Accessibility off, then on",
@@ -1328,10 +1366,38 @@ fun AdvancedPage(refresh: Int, onBack: () -> Unit, onHelp: () -> Unit) {
                 }
             }
             SettingsRow("Share diagnostics") {
+                val raw = CoreStatus.read(context)
+                val ageS = raw?.let {
+                    (System.currentTimeMillis() - it.timestampMs) / 1000
+                }
                 DiagLog.share(
                     context,
-                    diagnostic = coreStatus?.overlayDiagnostic
-                        ?.takeIf { it.isNotBlank() }
+                    diagnostic = when {
+                        coreStatus != null ->
+                            coreStatus.overlayDiagnostic +
+                                " [snapshot age ${ageS}s" +
+                                " listenerGranted=" +
+                                "${coreStatus.listenerGranted}" +
+                                " listenerBound=" +
+                                "${coreStatus.listenerBound}" +
+                                " a11yGranted=" +
+                                "${coreStatus.accessibilityGranted}" +
+                                " a11yBound=" +
+                                "${coreStatus.accessibilityBound}" +
+                                " corePid=${coreStatus.corePid}" +
+                                " windowAttached=" +
+                                "${coreStatus.windowAttached}]"
+                        raw != null ->
+                            "Core status STALE (${ageS}s old) — " +
+                                "bound state unknown, not unbound. " +
+                                "Last: listenerBound=" +
+                                "${raw.listenerBound} a11yBound=" +
+                                "${raw.accessibilityBound}"
+                        else ->
+                            "Core status missing — core has not " +
+                                "written a snapshot yet; bound " +
+                                "state unknown, not unbound."
+                    }
                 )
             }
             SettingsRow("Help") { onHelp() }

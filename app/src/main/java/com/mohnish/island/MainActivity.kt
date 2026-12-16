@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
             Prefs.reloadFromDisk()
         }
         if (masterEnabledSafe()) {
+            startCoreForeground("activity-create")
             LaunchGuard.run("activity-create-coreRefresh") {
                 CoreCommand.send(
                     this, CoreCommand.SOURCES_REFRESH,
@@ -82,6 +83,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** v4.2.15: owner foreground is the one unambiguous FGS-start
+     *  exemption. Start core service directly (it runs in the core
+     *  process) instead of relying on broadcast + background start. */
+    private fun startCoreForeground(from: String) {
+        LaunchGuard.run("activity-coreFgs-$from") {
+            val intent = android.content.Intent(
+                this, IslandService::class.java
+            )
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        }
+    }
+
     private fun masterEnabledSafe(): Boolean = try {
         Prefs.masterEnabled
     } catch (t: Throwable) {
@@ -95,6 +112,7 @@ class MainActivity : ComponentActivity() {
             Prefs.reloadFromDisk()
         }
         if (masterEnabledSafe()) {
+            startCoreForeground("activity-resume")
             LaunchGuard.run("activity-resume-coreRefresh") {
                 CoreCommand.send(
                     this, CoreCommand.SOURCES_REFRESH,

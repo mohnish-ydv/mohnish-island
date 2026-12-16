@@ -196,7 +196,30 @@ object CoreCommandHandler {
 
     /** Granted-but-unbound listener: ask Android to rebind it.
      *  Throttled; no-op when bound or not granted. */
-    private fun maybeRequestListenerRebind(app: Context) {
+    @Volatile private var lastPermDiagMs: Long = 0L
+
+    /** Throttled granted/bound/core-alive line (v4.2.15). */
+    fun logPermDiag(app: Context) {
+        val now = System.currentTimeMillis()
+        if (now - lastPermDiagMs < 30_000L) return
+        lastPermDiagMs = now
+        DiagLog.log(
+            DiagLog.STATE,
+            "permDiag listenerGranted=" +
+                "${GravlNotificationListenerService.isEnabled(app)} " +
+                "listenerBound=" +
+                "${GravlNotificationListenerService.isBound()} " +
+                "a11yGranted=" +
+                "${ExpressiveIslandAccessibilityService.isEnabled(app)} " +
+                "a11yBound=" +
+                "${ExpressiveIslandAccessibilityService.isBound()} " +
+                "corePid=${android.os.Process.myPid()} " +
+                "windowAttached=${OverlayController.windowAttached()} " +
+                "master=${Prefs.masterEnabled}"
+        )
+    }
+
+    fun maybeRequestListenerRebind(app: Context) {
         try {
             if (GravlNotificationListenerService.isBound()) return
             if (!GravlNotificationListenerService.isEnabled(app)) return
@@ -238,12 +261,23 @@ object CoreCommandHandler {
             // update), ask the system to rebind it (throttled);
             // make sure service+overlay poller run so the
             // snapshot keeps refreshing. Then write fresh status.
-            if (Prefs.masterEnabled) {
-                IslandService.start(app)
-                OverlayController.attach(app)
-            }
-            maybeRequestListenerRebind(app)
+            // v4.2.15: snapshot FIRST and in finally — a heal throw
+            // (attach) must never starve the write again.
             CoreStatus.write(app, force = true)
+            try {
+                if (Prefs.masterEnabled) {
+                    LaunchGuard.run("status-heal-service") {
+                        IslandService.start(app)
+                    }
+                    LaunchGuard.run("status-heal-overlay") {
+                        OverlayController.attach(app)
+                    }
+                }
+                maybeRequestListenerRebind(app)
+                logPermDiag(app)
+            } finally {
+                CoreStatus.write(app, force = true)
+            }
             return
         }
         DiagLog.log(DiagLog.STATE, "core command $command")
@@ -405,7 +439,12 @@ data class CoreStatusSnapshot(
     val exactAlarmAllowed: Boolean = false,
     val batteryExempt: Boolean = false,
     val capsuleShowing: Boolean = false,
-    val hasCards: Boolean = false
+    val hasCards: Boolean = false,
+    // v4.2.15: distinguish granted / bound / core-alive in diag.
+    val listenerGranted: Boolean = false,
+    val accessibilityGranted: Boolean = false,
+    val corePid: Int = 0,
+    val windowAttached: Boolean = false
 ) {
     fun isFresh(nowMs: Long, maxAgeMs: Long = CoreStatus.FRESH_MS): Boolean =
         timestampMs > 0L && nowMs - timestampMs in 0..maxAgeMs
@@ -429,7 +468,11 @@ data class CoreStatusSnapshot(
             "exactAlarmAllowed=$exactAlarmAllowed",
             "batteryExempt=$batteryExempt",
             "capsuleShowing=$capsuleShowing",
-            "hasCards=$hasCards"
+            "hasCards=$hasCards",
+            "listenerGranted=$listenerGranted",
+            "accessibilityGranted=$accessibilityGranted",
+            "corePid=$corePid",
+            "windowAttached=$windowAttached"
         ).joinToString("\n")
     }
 
@@ -464,7 +507,11 @@ data class CoreStatusSnapshot(
                 exactAlarmAllowed = bool("exactAlarmAllowed"),
                 batteryExempt = bool("batteryExempt"),
                 capsuleShowing = bool("capsuleShowing"),
-                hasCards = bool("hasCards")
+                hasCards = bool("hasCards"),
+                listenerGranted = bool("listenerGranted"),
+                accessibilityGranted = bool("accessibilityGranted"),
+                corePid = map["corePid"]?.toIntOrNull() ?: 0,
+                windowAttached = bool("windowAttached")
             )
         }
     }
@@ -487,29 +534,78 @@ object CoreStatus {
         val app = context.applicationContext
         try {
             Prefs.init(app)
+            // v4.2.15: never all-or-nothing. Bound/granted first;
+            // every other getter isolated so one throw cannot starve
+            // the snapshot (UI then fabricated Reconnect for bound
+            // services). Failures go to DiagLog, not just Log.w.
+            fun <T> safe(name: String, fallback: T, block: () -> T): T =
+                try { block() } catch (t: Throwable) {
+                    DiagLog.log(
+                        DiagLog.STATE,
+                        "core status field $name failed " +
+                            t.javaClass.simpleName
+                    )
+                    fallback
+                }
             val snapshot = CoreStatusSnapshot(
                 timestampMs = System.currentTimeMillis(),
-                masterEnabled = Prefs.masterEnabled,
+                masterEnabled = safe("master", true) {
+                    Prefs.masterEnabled
+                },
                 accessibilityBound =
                     ExpressiveIslandAccessibilityService.isBound(),
                 listenerBound =
                     GravlNotificationListenerService.isBound(),
-                grantedNotBound = OverlayController.grantedNotBound(app),
-                overlayDiagnostic = OverlayController.diagnostic(app),
-                headsUpStatus = HeadsUpBlock.status(app),
+                listenerGranted = safe("listenerGranted", false) {
+                    GravlNotificationListenerService.isEnabled(app)
+                },
+                accessibilityGranted =
+                    safe("accessibilityGranted", false) {
+                        ExpressiveIslandAccessibilityService.isEnabled(app)
+                    },
+                corePid = android.os.Process.myPid(),
+                windowAttached = OverlayController.windowAttached(),
+                grantedNotBound = safe("grantedNotBound", false) {
+                    OverlayController.grantedNotBound(app)
+                },
+                overlayDiagnostic = safe("overlayDiagnostic", "") {
+                    OverlayController.diagnostic(app)
+                },
+                headsUpStatus = safe("headsUpStatus", "") {
+                    HeadsUpBlock.status(app)
+                },
                 headsUpMechanismAvailable =
-                    HeadsUpBlock.mechanismAvailable(app),
-                companionState = CallControlHub.setupState(app),
-                companionEnabled = CallControlHub.companionEnabled(app),
-                shizukuRunning = ShizukuHelper.isRunning(),
-                shizukuReady = ShizukuHelper.isReady(),
+                    safe("headsUpMechanism", false) {
+                        HeadsUpBlock.mechanismAvailable(app)
+                    },
+                companionState = safe("companionState", "") {
+                    CallControlHub.setupState(app)
+                },
+                companionEnabled = safe("companionEnabled", true) {
+                    CallControlHub.companionEnabled(app)
+                },
+                shizukuRunning = safe("shizukuRunning", false) {
+                    ShizukuHelper.isRunning()
+                },
+                shizukuReady = safe("shizukuReady", false) {
+                    ShizukuHelper.isReady()
+                },
                 lastForegroundError = IslandService.lastForegroundError,
-                exactAlarmAllowed = IslandService.exactAlarmsAllowed(app),
-                batteryExempt = app.getSystemService(PowerManager::class.java)
-                    ?.isIgnoringBatteryOptimizations(app.packageName) == true,
-                capsuleShowing =
-                    IslandState.state.value.capsule != null,
-                hasCards = IslandState.state.value.cards.isNotEmpty()
+                exactAlarmAllowed = safe("exactAlarm", false) {
+                    IslandService.exactAlarmsAllowed(app)
+                },
+                batteryExempt = safe("batteryExempt", false) {
+                    app.getSystemService(PowerManager::class.java)
+                        ?.isIgnoringBatteryOptimizations(
+                            app.packageName
+                        ) == true
+                },
+                capsuleShowing = safe("capsuleShowing", false) {
+                    IslandState.state.value.capsule != null
+                },
+                hasCards = safe("hasCards", false) {
+                    IslandState.state.value.cards.isNotEmpty()
+                }
             )
             synchronized(lock) {
                 val prev = lastWritten
@@ -531,9 +627,9 @@ object CoreStatus {
                 lastWriteMs = snapshot.timestampMs
             }
         } catch (t: Throwable) {
-            android.util.Log.w(
-                "MohnishIsland",
-                "core status write failed ${t.javaClass.simpleName}"
+            DiagLog.log(
+                DiagLog.STATE,
+                "core status write FAILED ${t.javaClass.simpleName}"
             )
         }
     }

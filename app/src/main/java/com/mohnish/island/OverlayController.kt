@@ -265,6 +265,10 @@ object OverlayController {
         }
     }
 
+    fun windowAttached(): Boolean =
+        visualView?.parent != null ||
+            visualView?.isAttachedToWindow == true
+
     fun accessibilityGranted(context: Context): Boolean =
         ExpressiveIslandAccessibilityService.isEnabled(context)
 
@@ -423,15 +427,18 @@ object OverlayController {
         )
         for ((windowContext, type) in candidates) {
             val wm = windowContext.getSystemService(WindowManager::class.java) ?: continue
-            val own = OverlayOwners().apply { create() }
-            val visual = ComposeView(windowContext).apply {
+            val own = OverlayOwners()
+            val visual: ComposeView
+            val touch: PillTouchView
+            try {
+            own.create()
+            visual = ComposeView(windowContext).apply {
                 setViewTreeLifecycleOwner(own)
                 setViewTreeViewModelStoreOwner(own)
                 setViewTreeSavedStateRegistryOwner(own)
                 setContent { IslandRoot() }
             }
-            val touch = PillTouchView(windowContext)
-            try {
+            touch = PillTouchView(windowContext)
                 wm.addView(visual, visualParams(type))
                 try {
                     wm.addView(touch, touchParams(type))
@@ -562,6 +569,9 @@ object OverlayController {
         }
         val poller = object : Runnable {
             override fun run() {
+                // v4.2.15 armour: one throw must not kill self-heal
+                // + snapshot writes forever (postDelayed was last).
+                try {
                 pollerTicks++
                 if (Prefs.masterEnabled) {
                     // Periodic recheck: if the accessibility service
@@ -637,7 +647,15 @@ object OverlayController {
                     updateVisualWindow(expandedIn = false, progress = 0f, replying = false)
                 }
                 updateGate(context)
-                handler.postDelayed(this, 1000) // 1s: less battery blame than 250ms
+                } catch (t: Throwable) {
+                    DiagLog.log(
+                        DiagLog.WINDOW,
+                        "gate poller tick FAILED " +
+                            t.javaClass.simpleName
+                    )
+                } finally {
+                    handler.postDelayed(this, 1000)
+                }
             }
         }
         gatePoller = poller

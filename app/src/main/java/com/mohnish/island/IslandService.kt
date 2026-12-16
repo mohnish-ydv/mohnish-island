@@ -567,6 +567,14 @@ class BootReceiver : android.content.BroadcastReceiver() {
                 LaunchGuard.run("package-replaced-overlay") {
                     OverlayController.attach(context)
                 }
+                LaunchGuard.run("package-replaced-rebind") {
+                    CoreCommandHandler.maybeRequestListenerRebind(
+                        context.applicationContext
+                    )
+                    CoreCommandHandler.logPermDiag(
+                        context.applicationContext
+                    )
+                }
                 LaunchGuard.run("package-replaced-headsup") {
                     HeadsUpBlock.reapply(
                         context, "package-replaced", force = true
