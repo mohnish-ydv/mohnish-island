@@ -176,6 +176,29 @@ fun rememberCoreStatus(refresh: Int): CoreStatusSnapshot? {
             polls++
             snapshot = CoreStatus.read(context)
             tickMs = System.currentTimeMillis()
+            // v4.2.16: a missing/stale snapshot means core is not
+            // answering — re-attempt a DIRECT foreground FGS start
+            // (throttled 5s in CoreStarter), not only broadcasts
+            // whose background FGS start gets blocked. Master is
+            // re-read after a disk reload so a latched-false
+            // override cannot suppress revival, while a real
+            // master-off does not churn the service every 5s.
+            if (CoreStarter.snapshotStale(
+                    snapshot?.timestampMs, tickMs
+                )
+            ) {
+                val master = try {
+                    Prefs.reloadFromDisk()
+                    Prefs.masterEnabled
+                } catch (t: Throwable) {
+                    true
+                }
+                if (master) {
+                    CoreStarter.startThrottled(
+                        context, "settings-poll-stale"
+                    )
+                }
+            }
             delay(1_000)
         }
     }
@@ -565,7 +588,14 @@ fun SetupPage(
     val nowMs = System.currentTimeMillis()
     var listenerUnboundSince by remember { mutableLongStateOf(0L) }
     var a11yUnboundSince by remember { mutableLongStateOf(0L) }
+    // v4.2.16: bounded Connecting — track when staleness was
+    // first observed (missing snapshot); an old snapshot carries
+    // its own timestamp as stale-since.
+    var staleObservedSince by remember { mutableLongStateOf(0L) }
     SideEffect {
+        if (coreStatus == null) {
+            if (staleObservedSince == 0L) staleObservedSince = nowMs
+        } else staleObservedSince = 0L
         if (coreStatus != null && listenerGranted &&
             !coreStatus.listenerBound
         ) {
@@ -579,15 +609,21 @@ fun SetupPage(
             if (a11yUnboundSince == 0L) a11yUnboundSince = nowMs
         } else a11yUnboundSince = 0L
     }
+    val staleSinceMs = when {
+        coreStatus != null -> 0L
+        rawStatus != null && rawStatus.timestampMs in 1..nowMs ->
+            rawStatus.timestampMs
+        else -> staleObservedSince
+    }
     val listenerRow = PermissionLogic.row(
         listenerGranted, coreStatus != null,
         coreStatus?.listenerBound == true,
-        listenerUnboundSince, nowMs
+        listenerUnboundSince, nowMs, staleSinceMs
     )
     val a11yRow = PermissionLogic.row(
         accessibilityGranted, coreStatus != null,
         coreStatus?.accessibilityBound == true,
-        a11yUnboundSince, nowMs
+        a11yUnboundSince, nowMs, staleSinceMs
     )
     // Shizuku provider is multiprocess; if this process still
     // cannot see it, fall back to the core snapshot (honest either
@@ -1172,6 +1208,15 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
                         ) {
                             master = !master
                             Prefs.masterEnabled = master
+                            // v4.2.16: master ON from the foreground
+                            // UI starts core directly — the broadcast
+                            // alone relied on a background FGS start
+                            // Android/ColorOS blocks when core is dead.
+                            if (master) {
+                                CoreStarter.start(
+                                    context, "master-toggle-on"
+                                )
+                            }
                             // Core owns intentionalStop, nets,
                             // overlay detach and banner reconcile.
                             CoreCommand.send(
@@ -1723,15 +1768,39 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
     var mode by remember(refresh) { mutableStateOf(Prefs.notificationMode) }
     var autoHide by remember(refresh) { mutableIntStateOf(Prefs.notificationAutoHideSeconds) }
     var bannerTick by remember { mutableIntStateOf(0) }
-    val coreStatus = rememberCoreStatus(refresh).fresh()
+    val rawStatus = rememberCoreStatus(refresh)
+    val coreStatus = rawStatus.fresh()
     val listenerGranted =
         GravlNotificationListenerService.isEnabled(context)
-    // v4.2.15 QA: fresh snapshot only; stale = unknown, never
-    // Reconnect (same truth model as Permissions page).
+    // v4.2.16: same truth model as Permissions page, including
+    // the grace timers this page previously passed as 0 — fresh
+    // unbound reconnects only after the grace, and Connecting is
+    // bounded by the stale-since timer.
+    val nowMs = System.currentTimeMillis()
+    var listenerUnboundSince by remember { mutableLongStateOf(0L) }
+    var staleObservedSince by remember { mutableLongStateOf(0L) }
+    SideEffect {
+        if (coreStatus != null && listenerGranted &&
+            !coreStatus.listenerBound
+        ) {
+            if (listenerUnboundSince == 0L) {
+                listenerUnboundSince = nowMs
+            }
+        } else listenerUnboundSince = 0L
+        if (coreStatus == null) {
+            if (staleObservedSince == 0L) staleObservedSince = nowMs
+        } else staleObservedSince = 0L
+    }
+    val staleSinceMs = when {
+        coreStatus != null -> 0L
+        rawStatus != null && rawStatus.timestampMs in 1..nowMs ->
+            rawStatus.timestampMs
+        else -> staleObservedSince
+    }
     val listenerRow = PermissionLogic.row(
         listenerGranted, coreStatus != null,
-        coreStatus?.listenerBound == true, 0L,
-        System.currentTimeMillis()
+        coreStatus?.listenerBound == true, listenerUnboundSince,
+        nowMs, staleSinceMs
     )
     val listenerBound = listenerRow == PermissionLogic.Row.ON
     val bannerStatus = remember(

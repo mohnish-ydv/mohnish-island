@@ -428,6 +428,15 @@ class GravlNotificationListenerService : NotificationListenerService() {
         ) }
         // Anchor: if ColorOS rebinds the listener after a kill, bring the
         // island back directly instead of relying on a blocked FGS start.
+        // v4.2.16: reload from disk before the master gate, and
+        // IslandService.start outside the gate (it reloads and
+        // self-gates) so a latched-false read cannot skip revival.
+        LaunchGuard.run("listener-prefsReload") {
+            Prefs.reloadFromDisk()
+        }
+        LaunchGuard.run("listener-serviceFirst") {
+            IslandService.start(this)
+        }
         val master = try { Prefs.masterEnabled } catch (t: Throwable) {
             LaunchGuard.run("listener-masterRead") { throw t }; false
         }
@@ -459,6 +468,11 @@ class GravlNotificationListenerService : NotificationListenerService() {
                     this, "listener-connect", force = true
                 )
             }
+        }
+        // v4.2.16: snapshot again after the revival anchors, not
+        // only before them, so :ui sees bound + service state.
+        LaunchGuard.run("listener-statusAfter") {
+            CoreStatus.write(this, force = true)
         }
         try {
             val active = activeNotifications?.toList() ?: emptyList()

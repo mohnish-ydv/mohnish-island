@@ -140,6 +140,10 @@ object CoreCommand {
         }
         try {
             val intent = Intent().apply {
+                // v4.2.16: wake core even if the package is in the
+                // stopped state (force-stop / update), not only
+                // when its process merely died.
+                addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
                 component = ComponentName(app, CoreCommandReceiver::class.java)
                 putExtra(EXTRA_COMMAND, command)
                 if (key != null) putExtra(EXTRA_KEY, key)
@@ -154,10 +158,16 @@ object CoreCommand {
         } catch (t: Throwable) {
             // Never let a sync failure crash the settings UI; the
             // FileObserver backstop + next resume still converge.
-            android.util.Log.w(
-                "MohnishIsland",
-                "core command send failed $command ${t.javaClass.simpleName}"
-            )
+            // v4.2.16: record it in DiagLog (the :ui file when sent
+            // from :ui) — Log.w alone was invisible to diagnostics.
+            try {
+                DiagLog.init(app)
+                DiagLog.log(
+                    DiagLog.STATE,
+                    "core command send FAILED $command " +
+                        t.javaClass.simpleName
+                )
+            } catch (ignored: Throwable) { /* never crash in armour */ }
         }
     }
 }

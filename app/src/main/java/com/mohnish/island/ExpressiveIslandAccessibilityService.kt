@@ -30,6 +30,11 @@ class ExpressiveIslandAccessibilityService : AccessibilityService() {
         LaunchGuard.run("a11y-log") {
             DiagLog.log(DiagLog.A11Y, "service connected")
         }
+        // v4.2.16: fresh disk read before the master gate, and
+        // IslandService.start outside the gate (it reloads and
+        // self-gates) so a latched-false read cannot skip revival.
+        LaunchGuard.run("a11y-prefsReload") { Prefs.reloadFromDisk() }
+        LaunchGuard.run("a11y-service") { IslandService.start(this) }
         val master = try { Prefs.masterEnabled } catch (t: Throwable) {
             LaunchGuard.run("a11y-masterRead") { throw t }; false
         }
@@ -37,7 +42,6 @@ class ExpressiveIslandAccessibilityService : AccessibilityService() {
             LaunchGuard.run("a11y-heartbeat") {
                 IslandService.armHeartbeat(this)
             }
-            LaunchGuard.run("a11y-service") { IslandService.start(this) }
             LaunchGuard.run("a11y-flashlight") {
                 FlashlightSource.start(this, from = "accessibility")
             }

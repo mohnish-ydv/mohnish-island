@@ -5562,19 +5562,31 @@ object MasterSwitchLogic {
  *  :ui) is primary; bound is secondary and only believable from a
  *  FRESH core snapshot. Unknown/stale must never read as unbound —
  *  that fabricated Reconnect for bound services (owner screenshot
- *  + diagnostics: NLS receiving, core alive). */
+ *  + diagnostics: NLS receiving, core alive).
+ *  v4.2.16: Connecting is BOUNDED. A snapshot stale (or missing)
+ *  for over [STALE_RECONNECT_MS] means core is not running /
+ *  not answering despite revival attempts — honest Reconnect,
+ *  never Connecting forever (core dead since 07:27, no snapshot,
+ *  Connecting stuck). [staleSinceMs] is when staleness began
+ *  (snapshot timestamp for an old snapshot, first-observed time
+ *  for a missing one); 0 = not stale / unknown. */
 object PermissionLogic {
     enum class Row { ON, FIX, CONNECTING, RECONNECT }
     const val RECONNECT_GRACE_MS = 15_000L
+    const val STALE_RECONNECT_MS = 10_000L
     fun row(
         granted: Boolean,
         snapshotFresh: Boolean,
         bound: Boolean,
         freshUnboundSinceMs: Long,
-        nowMs: Long
+        nowMs: Long,
+        staleSinceMs: Long = 0L
     ): Row = when {
         !granted -> Row.FIX
         bound && snapshotFresh -> Row.ON
+        !snapshotFresh && staleSinceMs > 0L &&
+            nowMs - staleSinceMs > STALE_RECONNECT_MS ->
+            Row.RECONNECT
         !snapshotFresh -> Row.CONNECTING
         freshUnboundSinceMs > 0L &&
             nowMs - freshUnboundSinceMs >= RECONNECT_GRACE_MS ->

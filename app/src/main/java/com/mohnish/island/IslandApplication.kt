@@ -13,15 +13,26 @@ class IslandApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         ProcessGuard.init(this)
+        // v4.2.16: DiagLog.init is the FIRST anchor in every
+        // process, and the process identity is logged at once —
+        // a core that never starts must still leave evidence in
+        // the :ui log of what :ui saw and attempted.
+        LaunchGuard.run("app-diagLog-first") { DiagLog.init(this) }
+        LaunchGuard.run("app-processLog") {
+            DiagLog.log(
+                DiagLog.WINDOW,
+                "process start name=${ProcessGuard.currentProcessName()} " +
+                    "kind=${ProcessGuard.kind()} " +
+                    "pid=${android.os.Process.myPid()}"
+            )
+        }
         when (ProcessGuard.kind()) {
             ProcessGuard.Kind.UI -> {
                 // Settings process (:ui, v4.2.13): preferences and
-                // diagnostic-log reading only. No sources, no
-                // service starts, no overlay — swiping this process
-                // out of Recents must not touch the island. Core is
-                // woken through CoreCommand when needed.
+                // diagnostics only here; MainActivity revives core
+                // directly via CoreStarter (v4.2.16). Swiping this
+                // process out of Recents must not touch the island.
                 LaunchGuard.run("ui-prefs") { Prefs.init(this) }
-                LaunchGuard.run("ui-diagLog") { DiagLog.init(this) }
                 return
             }
             ProcessGuard.Kind.OTHER -> {
@@ -58,12 +69,8 @@ class IslandApplication : Application() {
             Prefs.startFileObserver()
         }
         LaunchGuard.run("app-seenStore") { SeenStore.init(this) }
-        LaunchGuard.run("app-diagLog") { DiagLog.init(this) }
         LaunchGuard.run("app-suppressionStore") {
             SuppressionStore.init(this)
-        }
-        LaunchGuard.run("app-processStartLog") {
-            DiagLog.log(DiagLog.WINDOW, "process start")
         }
         LaunchGuard.run("app-refreshMaster") {
             IslandState.refreshMaster()
