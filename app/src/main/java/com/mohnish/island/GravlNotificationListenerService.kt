@@ -409,9 +409,6 @@ class GravlNotificationListenerService : NotificationListenerService() {
         LaunchGuard.run("listener-log") {
             DiagLog.log(DiagLog.NOTIF, "listener connected")
         }
-        LaunchGuard.run("listener-status") {
-            CoreStatus.write(this, force = true)
-        }
         // Migration-bucket snapshot: which defaults/choices this phone
         // is actually in (never-set vs explicit), greppable in one line.
         LaunchGuard.run("listener-configLog") { DiagLog.log(
@@ -428,15 +425,6 @@ class GravlNotificationListenerService : NotificationListenerService() {
         ) }
         // Anchor: if ColorOS rebinds the listener after a kill, bring the
         // island back directly instead of relying on a blocked FGS start.
-        // v4.2.16: reload from disk before the master gate, and
-        // IslandService.start outside the gate (it reloads and
-        // self-gates) so a latched-false read cannot skip revival.
-        LaunchGuard.run("listener-prefsReload") {
-            Prefs.reloadFromDisk()
-        }
-        LaunchGuard.run("listener-serviceFirst") {
-            IslandService.start(this)
-        }
         val master = try { Prefs.masterEnabled } catch (t: Throwable) {
             LaunchGuard.run("listener-masterRead") { throw t }; false
         }
@@ -468,11 +456,6 @@ class GravlNotificationListenerService : NotificationListenerService() {
                     this, "listener-connect", force = true
                 )
             }
-        }
-        // v4.2.16: snapshot again after the revival anchors, not
-        // only before them, so :ui sees bound + service state.
-        LaunchGuard.run("listener-statusAfter") {
-            CoreStatus.write(this, force = true)
         }
         try {
             val active = activeNotifications?.toList() ?: emptyList()
@@ -523,14 +506,13 @@ class GravlNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onListenerDisconnected() {
-        // v4.2.15 identity guard: an old instance's disconnect after a
+        // Identity guard: an old instance's disconnect after a
         // rebind must not null the live instance (bound=false while
         // notifications kept arriving).
         if (instance === this) instance = null
-        // Ask the system to rebind only while the owner still has
-        // notification access granted; if they revoked it, a rebind
-        // request is pointless and the setup screen says so honestly.
         safeCallback("listenerDisconnected") {
+            // Rebind only while access is still granted; if revoked,
+            // the setup screen says so honestly.
             if (isEnabled(this)) {
                 DiagLog.log(
                     DiagLog.NOTIF,
@@ -547,7 +529,6 @@ class GravlNotificationListenerService : NotificationListenerService() {
                     "listener disconnected, access not granted"
                 )
             }
-            CoreStatus.write(this, force = true)
         }
     }
 

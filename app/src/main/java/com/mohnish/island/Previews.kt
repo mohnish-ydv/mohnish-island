@@ -44,8 +44,6 @@ object Previews {
     }
 
     fun show(context: Context, key: String) {
-        // Core only: UI previews go through the PREVIEW command.
-        if (!ProcessGuard.isCoreProcess()) return
         Prefs.init(context)
         if (!MasterSwitchLogic.previewAllowed(Prefs.masterEnabled)) return
         IslandService.start(context)

@@ -3703,14 +3703,10 @@ fun WidgetCard(card: CardData) {
                 }
             }
         } else {
-            // Keyed by widget id: WIDGET_CHANGED from the :ui
-            // process must swap the hosted view, not keep the old.
-            androidx.compose.runtime.key(widgetId) {
-                androidx.compose.ui.viewinterop.AndroidView(
-                    factory = { ctx -> WidgetHost.createView(ctx, widgetId) },
-                    modifier = Modifier.fillMaxSize().padding(8.dp)
-                )
-            }
+            androidx.compose.ui.viewinterop.AndroidView(
+                factory = { ctx -> WidgetHost.createView(ctx, widgetId) },
+                modifier = Modifier.fillMaxSize().padding(8.dp)
+            )
         }
     }
 }

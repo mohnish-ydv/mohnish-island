@@ -265,10 +265,6 @@ object OverlayController {
         }
     }
 
-    fun windowAttached(): Boolean =
-        visualView?.parent != null ||
-            visualView?.isAttachedToWindow == true
-
     fun accessibilityGranted(context: Context): Boolean =
         ExpressiveIslandAccessibilityService.isEnabled(context)
 
@@ -326,21 +322,9 @@ object OverlayController {
 
     @Synchronized
     fun attach(context: Context, forceRecreate: Boolean = false) {
-        // Core only (v4.2.13): the :ui process must never create
-        // overlay windows; it asks core via CoreCommand instead.
-        if (!ProcessGuard.isCoreProcess()) return
         val app = context.applicationContext
         appContext = app
         Prefs.init(app)
-        // Master off (fresh disk read — the UI process may have
-        // toggled it): never attach a window or start the gate
-        // poller, whoever asked (preview/calibration/service).
-        // MASTER_ON re-attaches and registers everything then.
-        Prefs.reloadFromDisk()
-        if (!Prefs.masterEnabled) {
-            DiagLog.log(DiagLog.WINDOW, "attach skipped: master off")
-            return
-        }
         reconcileAccessibility()
         registerAccessibilityObserver(app)
         DiagLog.init(app)
@@ -427,18 +411,15 @@ object OverlayController {
         )
         for ((windowContext, type) in candidates) {
             val wm = windowContext.getSystemService(WindowManager::class.java) ?: continue
-            val own = OverlayOwners()
-            val visual: ComposeView
-            val touch: PillTouchView
-            try {
-            own.create()
-            visual = ComposeView(windowContext).apply {
+            val own = OverlayOwners().apply { create() }
+            val visual = ComposeView(windowContext).apply {
                 setViewTreeLifecycleOwner(own)
                 setViewTreeViewModelStoreOwner(own)
                 setViewTreeSavedStateRegistryOwner(own)
                 setContent { IslandRoot() }
             }
-            touch = PillTouchView(windowContext)
+            val touch = PillTouchView(windowContext)
+            try {
                 wm.addView(visual, visualParams(type))
                 try {
                     wm.addView(touch, touchParams(type))
@@ -521,10 +502,7 @@ object OverlayController {
         windowTypeUsed = null
     }
 
-    fun detach() {
-        if (!ProcessGuard.isCoreProcess()) return
-        detachInternal()
-    }
+    fun detach() = detachInternal()
 
     /** React the moment the owner toggles Accessibility in Settings. */
     private fun registerAccessibilityObserver(context: Context) {
@@ -569,9 +547,6 @@ object OverlayController {
         }
         val poller = object : Runnable {
             override fun run() {
-                // v4.2.15 armour: one throw must not kill self-heal
-                // + snapshot writes forever (postDelayed was last).
-                try {
                 pollerTicks++
                 if (Prefs.masterEnabled) {
                     // Periodic recheck: if the accessibility service
@@ -621,11 +596,6 @@ object OverlayController {
                     if (pollerTicks % 60 == 0) {
                         IslandService.armCrashNet(context)
                     }
-                    // Core status snapshot for the :ui process
-                    // (throttled inside write()).
-                    if (pollerTicks % 5 == 0) {
-                        CoreStatus.write(context)
-                    }
                     // Visibility mismatch heal.
                     val stNow = IslandState.state.value
                     val expectedVisible = stNow.masterEnabled && !stNow.gateHidden &&
@@ -647,15 +617,7 @@ object OverlayController {
                     updateVisualWindow(expandedIn = false, progress = 0f, replying = false)
                 }
                 updateGate(context)
-                } catch (t: Throwable) {
-                    DiagLog.log(
-                        DiagLog.WINDOW,
-                        "gate poller tick FAILED " +
-                            t.javaClass.simpleName
-                    )
-                } finally {
-                    handler.postDelayed(this, 1000)
-                }
+                handler.postDelayed(this, 1000) // 1s: less battery blame than 250ms
             }
         }
         gatePoller = poller

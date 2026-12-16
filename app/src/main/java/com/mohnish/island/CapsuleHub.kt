@@ -58,7 +58,6 @@ object CapsuleHub {
     private var audioCallbackRegistered = false
 
     fun start(context: Context) {
-        if (!ProcessGuard.isCoreProcess()) return
         if (receiverRegistered && networkRegistered &&
             adaptiveObserverRegistered && rotateObserverRegistered
         ) return
@@ -285,12 +284,13 @@ object CapsuleHub {
             addAction("android.media.VOLUME_CHANGED_ACTION")
         }
         try {
-            // v4.2.15: targetSdk 35 / Android 14+ requires an exported
-            // flag when the filter holds non-exempt actions (BT profile,
+            // targetSdk 35 / Android 14+ requires an exported flag
+            // when the filter holds non-exempt actions (BT profile,
             // Wi-Fi AP, volume). Without it every registration threw
-            // SecurityException and all capsule events were dead.
-            // EXPORTED: these are system/protected broadcasts; a spoof
-            // can only trigger a capsule pill.
+            // SecurityException and all capsule events were dead
+            // (owner diagnostics 2026-12-16). EXPORTED: these are
+            // system/protected broadcasts; a spoof can only trigger
+            // a capsule pill.
             if (android.os.Build.VERSION.SDK_INT >= 33) {
                 app.registerReceiver(
                     receiver, filter, android.content.Context.RECEIVER_EXPORTED
@@ -619,8 +619,6 @@ object CapsuleHub {
         batteryPercent: Int? = null,
         btKind: BtKind? = null
     ) {
-        // Core only: UI previews go through CAPSULE_PREVIEW.
-        if (!ProcessGuard.isCoreProcess()) return
         IslandState.showCapsule(
             CapsuleData(
                 event, text,

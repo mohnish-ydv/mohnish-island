@@ -32,7 +32,6 @@ object MediaSource {
     private var artCache: Bitmap? = null
 
     fun start(context: Context) {
-        if (!ProcessGuard.isCoreProcess()) return
         appContext = context.applicationContext
         if (started) return
         val app = context.applicationContext

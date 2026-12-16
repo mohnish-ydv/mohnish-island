@@ -75,7 +75,6 @@ object BatterySource {
     }
 
     fun start(context: Context) {
-        if (!ProcessGuard.isCoreProcess()) return
         val app = context.applicationContext
         appContext = app
         Prefs.init(app)
@@ -678,7 +677,6 @@ object FlashlightSource {
         context: Context, from: String = "unknown",
         publishAfter: Boolean = true, logStart: Boolean = true
     ) {
-        if (!ProcessGuard.isCoreProcess()) return
         val app = context.applicationContext
         appContext = app
         Prefs.init(app)

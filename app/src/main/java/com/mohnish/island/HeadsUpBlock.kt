@@ -87,10 +87,8 @@ object HeadsUpBlock {
      * if not desired, do nothing here (restore is explicit-toggle
      * only, never a side effect of starting).
      */
-    fun onAppStart(context: Context) {
-        if (!ProcessGuard.isCoreProcess()) return
+    fun onAppStart(context: Context) =
         LaunchGuard.run("headsup-onAppStart") { onAppStartInternal(context) }
-    }
 
     private fun onAppStartInternal(context: Context) {
         val app = context.applicationContext
@@ -118,12 +116,10 @@ object HeadsUpBlock {
      * heartbeat / watchdog / resume. Verify current value; rewrite
      * only if reset. NEVER restores.
      */
-    fun reapply(context: Context, reason: String, force: Boolean = false) {
-        if (!ProcessGuard.isCoreProcess()) return
+    fun reapply(context: Context, reason: String, force: Boolean = false) =
         LaunchGuard.run("headsup-reapply-$reason") {
             reapplyInternal(context, reason, force)
         }
-    }
 
     private fun reapplyInternal(
         context: Context, reason: String, force: Boolean
@@ -212,8 +208,6 @@ object HeadsUpBlock {
         reapplyOnly: Boolean = false,
         onDone: ((String) -> Unit)? = null
     ) {
-        // Core only: UI goes through HEADSUP_RECONCILE.
-        if (!ProcessGuard.isCoreProcess()) return
         val app = context.applicationContext
         Prefs.init(app)
         DiagLog.init(app)

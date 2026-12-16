@@ -59,7 +59,7 @@ object CallControlHub {
     fun companionEnabled(ctx: Context): Boolean {
         Prefs.init(ctx)
         return try {
-            Prefs.callCompanionEnabled
+            Prefs.raw.getBoolean("call_companion_enabled", true)
         } catch (e: Exception) { true }
     }
 
@@ -74,12 +74,10 @@ object CallControlHub {
         else -> "Needs Shizuku"
     }
 
-    fun onAppStart(context: Context) {
-        if (!ProcessGuard.isCoreProcess()) return
+    fun onAppStart(context: Context) =
         LaunchGuard.run("callcontrol-onAppStart") {
             onAppStartInternal(context)
         }
-    }
 
     private fun onAppStartInternal(context: Context) {
         val app = context.applicationContext
@@ -96,13 +94,12 @@ object CallControlHub {
     }
 
     fun setCompanionEnabled(context: Context, enabled: Boolean) {
-        // Core only: UI goes through COMPANION_SET.
-        if (!ProcessGuard.isCoreProcess()) return
         val app = context.applicationContext
         appContext = app
         Prefs.init(app)
         try {
-            Prefs.callCompanionEnabled = enabled
+            Prefs.raw.edit()
+                .putBoolean("call_companion_enabled", enabled).apply()
         } catch (e: Exception) { }
         if (enabled) {
             companionSetupDoneThisBoot = false
@@ -136,11 +133,8 @@ object CallControlHub {
      */
     fun reapplyCompanion(
         context: Context, reason: String, force: Boolean = false
-    ) {
-        if (!ProcessGuard.isCoreProcess()) return
-        LaunchGuard.run("callcontrol-reapplyCompanion-$reason") {
-            reapplyCompanionInternal(context, reason, force)
-        }
+    ) = LaunchGuard.run("callcontrol-reapplyCompanion-$reason") {
+        reapplyCompanionInternal(context, reason, force)
     }
 
     private fun reapplyCompanionInternal(

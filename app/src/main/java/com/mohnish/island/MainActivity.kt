@@ -47,25 +47,19 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
-        // UI process (:ui, v4.2.13): never touch core singletons.
-        // v4.2.16: revive core UNCONDITIONALLY via CoreStarter —
-        // gating on this process's master read let a latched-false
-        // prefs override skip the one FGS start Android always
-        // allows (owner foreground), leaving core dead with no
-        // snapshot and "Connecting" stuck. IslandService reloads
-        // prefs from disk and self-stops if master is really off.
-        LaunchGuard.run("activity-create-prefsReload") {
-            Prefs.reloadFromDisk()
-        }
-        CoreStarter.start(this, "activity-create")
-        LaunchGuard.run("activity-create-coreRefresh") {
-            CoreCommand.send(
-                this, CoreCommand.SOURCES_REFRESH,
-                reason = "activity-create"
-            )
-        }
-        LaunchGuard.run("activity-create-status") {
-            CoreCommand.send(this, CoreCommand.STATUS_REQUEST)
+        if (masterEnabledSafe()) {
+            // Belt-and-braces for force-stop-then-reopen: torch
+            // callback registers on this manual launch.
+            // v4.2.7: anchors isolated so the UI always opens.
+            LaunchGuard.run("activity-create-flashlight") {
+                FlashlightSource.start(this, from = "activity-create")
+            }
+            LaunchGuard.run("activity-create-service") {
+                IslandService.start(this)
+            }
+            LaunchGuard.run("activity-create-overlay") {
+                OverlayController.attach(this)
+            }
         }
         val showIntro = savedInstanceState == null
         SettingsThemeState.sync()
@@ -84,21 +78,28 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun masterEnabledSafe(): Boolean = try {
+        Prefs.masterEnabled
+    } catch (t: Throwable) {
+        LaunchGuard.run("activity-masterRead") { throw t }
+        false
+    }
+
     override fun onResume() {
         super.onResume()
-        LaunchGuard.run("activity-resume-prefsReload") {
-            Prefs.reloadFromDisk()
-        }
-        // v4.2.16: unconditional, same reason as onCreate.
-        CoreStarter.start(this, "activity-resume")
-        LaunchGuard.run("activity-resume-coreRefresh") {
-            CoreCommand.send(
-                this, CoreCommand.SOURCES_REFRESH,
-                reason = "app-open"
-            )
-        }
-        LaunchGuard.run("activity-resume-status") {
-            CoreCommand.send(this, CoreCommand.STATUS_REQUEST)
+        if (masterEnabledSafe()) {
+            LaunchGuard.run("activity-resume-flashlight") {
+                FlashlightSource.start(this, from = "activity-resume")
+            }
+            LaunchGuard.run("activity-resume-service") {
+                IslandService.start(this)
+            }
+            LaunchGuard.run("activity-resume-overlay") {
+                OverlayController.attach(this)
+            }
+            LaunchGuard.run("activity-resume-headsup") {
+                HeadsUpBlock.reapply(this, "app-open")
+            }
         }
     }
 }
