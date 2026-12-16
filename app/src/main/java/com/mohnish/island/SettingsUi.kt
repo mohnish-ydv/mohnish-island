@@ -10,7 +10,9 @@ import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -19,6 +21,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +30,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -129,12 +133,167 @@ val SettingsGlyphSports: Color
 val SettingsGlyphGravl: Color
     @Composable get() = LocalSettingsPalette.current.glyphGravl
 
+
+// ---- Liquid glass (v4.2.20, owner reference video) ----
+// Layered translucency + hairline highlight instead of real blur:
+// same look, 60fps on his phone. Island overlay untouched.
+@Composable
+fun Modifier.glassSurface(radius: Int = 22): Modifier {
+    val dark = LocalSettingsPalette.current.dark
+    val top = if (dark) Color.White.copy(alpha = 0.10f)
+        else Color.White.copy(alpha = 0.55f)
+    return this
+        .background(
+            Brush.verticalGradient(
+                listOf(top, SettingsCardBg, SettingsCardBg)
+            )
+        )
+        .border(
+            0.9.dp,
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = if (dark) 0.22f else 0.85f),
+                    Color.White.copy(alpha = if (dark) 0.05f else 0.25f)
+                )
+            ),
+            RoundedCornerShape(radius.dp)
+        )
+}
+
+@Composable
+fun Modifier.glassPill(): Modifier {
+    val dark = LocalSettingsPalette.current.dark
+    return this
+        .background(
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = if (dark) 0.14f else 0.65f),
+                    SettingsChipBg
+                )
+            )
+        )
+        .border(
+            1.dp,
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = if (dark) 0.28f else 0.9f),
+                    Color.White.copy(alpha = if (dark) 0.06f else 0.3f)
+                )
+            ),
+            RoundedCornerShape(50)
+        )
+}
+
 enum class Page {
     SETUP, HOME, APPEARANCE, ADVANCED, HELP, SUPPORTED, SHORTCUTS,
     ACTION_SINGLE, ACTION_LONG, APP_PICKER, NOTIFICATIONS, NOTIF_APPS,
     CAPSULE, CALIBRATION, PROFILE_PORTRAIT, PROFILE_LANDSCAPE,
     PROFILE_UNFOLDED_PORTRAIT, PROFILE_UNFOLDED_LANDSCAPE, BLUETOOTH,
     PROGRESS_APPS, ACCESSIBILITY_WHY
+}
+
+
+// ---- Floating liquid-glass bottom nav (v4.2.20) ----
+private fun tabFor(page: Page): Int = when (page) {
+    Page.HOME, Page.SETUP, Page.ACCESSIBILITY_WHY,
+    Page.NOTIFICATIONS, Page.NOTIF_APPS -> 0
+    Page.APPEARANCE, Page.CALIBRATION, Page.PROFILE_PORTRAIT,
+    Page.PROFILE_LANDSCAPE, Page.PROFILE_UNFOLDED_PORTRAIT,
+    Page.PROFILE_UNFOLDED_LANDSCAPE, Page.SHORTCUTS,
+    Page.ACTION_SINGLE, Page.ACTION_LONG, Page.APP_PICKER -> 1
+    Page.SUPPORTED, Page.PROGRESS_APPS, Page.CAPSULE,
+    Page.BLUETOOTH -> 2
+    Page.ADVANCED, Page.HELP -> 3
+}
+
+@Composable
+private fun GlassBottomNav(page: Page, onTab: (Page) -> Unit) {
+    val tabs = listOf(
+        Glyph.HOME to Page.HOME,
+        Glyph.TUNE to Page.APPEARANCE,
+        Glyph.APPS to Page.SUPPORTED,
+        Glyph.SETTINGS to Page.ADVANCED
+    )
+    val selected = tabFor(page)
+    val animated by animateFloatAsState(
+        targetValue = selected.toFloat(),
+        animationSpec = spring(dampingRatio = 1.0f, stiffness = 1000f),
+        label = "navBubble"
+    )
+    val stretch = 1f + minOf(
+        0.85f, kotlin.math.abs(selected - animated) * 1.1f
+    )
+    Box(
+        Modifier.fillMaxSize().padding(
+            start = 26.dp, end = 26.dp, bottom = 14.dp
+        ),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().height(62.dp)
+                .clip(RoundedCornerShape(50)).glassPill()
+                .padding(4.dp)
+        ) {
+            val tabWidth = maxWidth / tabs.size
+            // Morphing glass bubble: slides + stretches mid-flight,
+            // refraction highlight on top edge.
+            Box(
+                Modifier.offset(
+                    x = tabWidth * animated +
+                        tabWidth * (1f - stretch) / 2f
+                )
+                    .width((tabWidth - 8.dp) * stretch).height(54.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.16f),
+                                Color.White.copy(alpha = 0.10f),
+                                Color.White.copy(alpha = 0.06f)
+                            )
+                        )
+                    )
+                    .border(
+                        1.dp,
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.55f),
+                                Color.White.copy(alpha = 0.12f)
+                            )
+                        ),
+                        RoundedCornerShape(50)
+                    )
+            )
+            Row(Modifier.fillMaxWidth()) {
+                tabs.forEachIndexed { i, (glyph, target) ->
+                    val active = i == selected
+                    val tint by animateColorAsState(
+                        targetValue = if (active) SettingsBlue
+                            else SettingsMuted,
+                        animationSpec = tween(200),
+                        label = "navTint"
+                    )
+                    Box(
+                        Modifier.weight(1f).height(54.dp)
+                            .clip(RoundedCornerShape(50))
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = target.name
+                            }
+                            .clickable(
+                                interactionSource = remember {
+                                    MutableInteractionSource()
+                                },
+                                indication = null
+                            ) { onTab(target) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        GlyphIcon(glyph, tint, 27.dp)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -187,8 +346,66 @@ fun SettingsRoot() {
         androidx.compose.material3.LocalTextStyle provides
             TextStyle(fontFamily = IslandFont, color = SettingsText)
     ) {
-    Box(Modifier.fillMaxSize().background(SettingsBg)) {
-        when (page) {
+    val dark = LocalSettingsPalette.current.dark
+    Box(
+        Modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+                if (dark) listOf(
+                    Color(0xFF030407), SettingsBg, Color(0xFF000000)
+                ) else listOf(
+                    Color(0xFFF4F7FC), SettingsBg, Color(0xFFE2E9F4)
+                )
+            )
+        )
+    ) {
+        val glowGreen = SettingsGreen
+        val glowBlue = SettingsBlue
+        // Ambient colour glow behind the glass (video: teal top).
+        Canvas(Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(
+                        glowGreen.copy(alpha = if (dark) 0.145f else 0.10f),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.5f, -size.height * 0.08f),
+                    radius = size.width * 0.95f
+                ),
+                radius = size.width * 0.95f,
+                center = Offset(size.width * 0.5f, -size.height * 0.08f)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(
+                        glowBlue.copy(alpha = if (dark) 0.065f else 0.07f),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.95f, size.height * 0.55f),
+                    radius = size.width * 0.8f
+                ),
+                radius = size.width * 0.8f,
+                center = Offset(size.width * 0.95f, size.height * 0.55f)
+            )
+        }
+        val showNav = page != Page.SETUP &&
+            page != Page.ACCESSIBILITY_WHY
+        AnimatedContent(
+            targetState = page,
+            transitionSpec = {
+                (fadeIn(tween(170, easing = FastOutSlowInEasing)) +
+                    slideInVertically(
+                        tween(240, easing = FastOutSlowInEasing)
+                    ) { it / 8 }) togetherWith
+                    (fadeOut(tween(170, easing = FastOutSlowInEasing)) +
+                        slideOutVertically(
+                            tween(190, easing = FastOutSlowInEasing)
+                        ) { -it / 8 })
+            },
+            label = "pageSwitch",
+            modifier = Modifier.fillMaxSize()
+                .padding(bottom = if (showNav) 92.dp else 0.dp)
+        ) { currentPage ->
+        when (currentPage) {
             Page.SETUP -> SetupPage(
                 refresh,
                 onDone = {
@@ -276,6 +493,8 @@ fun SettingsRoot() {
             Page.BLUETOOTH -> BluetoothPage(refresh) { page = Page.CAPSULE }
             Page.PROGRESS_APPS -> ProgressAppsPage(refresh) { page = Page.SUPPORTED }
         }
+        }
+        if (showNav) GlassBottomNav(page) { page = it }
     }
     }
 }
@@ -310,24 +529,33 @@ fun PageHeader(title: String, subtitle: String? = null, onBack: (() -> Unit)? = 
 
 @Composable
 fun SectionHeader(text: String) {
-    Text(
-        text,
-        color = SettingsSection, fontSize = 12.sp,
-        fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp,
-        modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 8.dp)
-    )
+    Row(
+        Modifier.padding(start = 20.dp, top = 26.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(width = 3.dp, height = 12.dp)
+                .clip(RoundedCornerShape(50)).background(SettingsBlue)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text.uppercase(),
+            color = SettingsSection, fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp
+        )
+    }
 }
 
 @Composable
 fun SettingsCard(
     modifier: Modifier = Modifier,
-    radius: Int = 18,
+    radius: Int = 22,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
     Column(
         modifier.fillMaxWidth().padding(horizontal = 20.dp)
             .clip(RoundedCornerShape(radius.dp))
-            .background(SettingsCardBg)
+            .glassSurface()
             .padding(horizontal = 16.dp, vertical = 4.dp),
         content = content
     )
@@ -381,10 +609,30 @@ fun SettingsRow(
 
 @Composable
 fun BlueSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val fraction by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        label = "switchThumb"
+    )
+    val track by animateColorAsState(
+        targetValue = if (checked) SettingsBlue else SettingsSwitchOff,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "switchTrack"
+    )
     Box(
-        Modifier.size(width = 46.dp, height = 28.dp)
+        Modifier.size(width = 64.dp, height = 28.dp)
             .clip(RoundedCornerShape(50))
-            .background(if (checked) SettingsBlue else SettingsSwitchOff)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        track.copy(alpha = 0.82f), track
+                    )
+                )
+            )
+            .border(
+                1.dp, Color.White.copy(alpha = 0.28f),
+                RoundedCornerShape(50)
+            )
             .semantics {
                 role = Role.Switch
                 stateDescription = if (checked) "On" else "Off"
@@ -393,10 +641,82 @@ fun BlueSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) { onCheckedChange(!checked) }
-            .padding(3.dp),
-        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+            .padding(horizontal = 2.dp, vertical = 2.dp),
+        contentAlignment = Alignment.CenterStart
     ) {
-        Box(Modifier.size(22.dp).clip(CircleShape).background(Color.White))
+        Box(
+            Modifier.offset(x = (20f * fraction).dp)
+                .size(width = 40.dp, height = 24.dp).clip(CircleShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.White, Color(0xFFE8ECF2))
+                    )
+                )
+                .border(
+                    1.dp, Color.Black.copy(alpha = 0.06f), CircleShape
+                )
+        )
+    }
+}
+
+/** Glass segmented control with sliding selection (v4.2.20). */
+@Composable
+fun GlassSegmented(
+    options: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    val index = options.indexOf(selected).coerceAtLeast(0)
+    val animated by animateFloatAsState(
+        targetValue = index.toFloat(),
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 380f),
+        label = "segmentedSlide"
+    )
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(50))
+            .glassPill().padding(4.dp)
+    ) {
+        val segWidth = maxWidth / options.size
+        Box(
+            Modifier.offset(x = segWidth * animated)
+                .width(segWidth).height(38.dp)
+                .clip(RoundedCornerShape(50))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            SettingsBlue.copy(alpha = 0.85f),
+                            SettingsBlue
+                        )
+                    )
+                )
+                .border(
+                    1.dp, Color.White.copy(alpha = 0.35f),
+                    RoundedCornerShape(50)
+                )
+        )
+        Row(Modifier.fillMaxWidth()) {
+            options.forEach { option ->
+                Box(
+                    Modifier.weight(1f).height(38.dp)
+                        .clip(RoundedCornerShape(50))
+                        .semantics { role = Role.Button }
+                        .clickable(
+                            interactionSource =
+                                remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelect(option) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        option, fontSize = 14.sp,
+                        color = if (option == selected) Color.White
+                            else SettingsMuted,
+                        fontWeight = if (option == selected)
+                            FontWeight.Bold else FontWeight.Medium
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -941,7 +1261,7 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
         ).count { !it }
     }
     Column(
-        Modifier.fillMaxSize().background(SettingsBg)
+        Modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(bottom = 30.dp)
     ) {
@@ -1002,7 +1322,7 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp)
                     .height(MasterSwitchLogic.BANNER_DP.dp)
                     .clip(RoundedCornerShape(18.dp))
-                    .background(SettingsCardBg)
+                    .glassSurface()
                     .then(
                         if (missing > 0) Modifier
                             .semantics { role = Role.Button }
@@ -1048,7 +1368,7 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
             Modifier.fillMaxWidth().padding(horizontal = 20.dp)
                 .height(MasterSwitchLogic.POWER_CARD_DP.dp)
                 .clip(RoundedCornerShape(20.dp))
-                .background(SettingsCardBg),
+                .glassSurface(),
             contentAlignment = Alignment.Center
         ) {
             val glowBoxDp = MasterSwitchLogic.CIRCLE_DP +
@@ -1164,7 +1484,7 @@ private fun HomeNavRow(
         Modifier.fillMaxWidth().padding(horizontal = 20.dp)
             .height(MasterSwitchLogic.NAV_ROW_DP.dp)
             .clip(RoundedCornerShape(20.dp))
-            .background(SettingsCardBg)
+            .glassSurface()
             .semantics { role = Role.Button }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -1213,16 +1533,18 @@ fun AppearancePage(refresh: Int, onBack: () -> Unit, navigate: (Page) -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 30.dp)) {
         PageHeader("Appearance", onBack = onBack)
         SettingsCard {
-            SettingsRow(
-                "Theme", null,
-                trailing = {
-                    Text(theme, color = SettingsMuted, fontSize = 13.5.sp)
+            Column(Modifier.padding(vertical = 12.dp)) {
+                Text(
+                    "Theme", fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold, color = SettingsText
+                )
+                Spacer(Modifier.height(10.dp))
+                GlassSegmented(
+                    listOf("System", "Light", "Dark"), theme
+                ) {
+                    theme = it
+                    SettingsThemeState.updateMode(it)
                 }
-            ) {
-                theme = when (theme) {
-                    "System" -> "Light"; "Light" -> "Dark"; else -> "System"
-                }
-                SettingsThemeState.updateMode(theme)
             }
             SettingsRow(
                 "Pure black", null,
@@ -1845,16 +2167,22 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                         fontWeight = FontWeight.Medium, color = SettingsText,
                         modifier = Modifier.weight(1f)
                     )
-                    Text("${autoHide}s", color = SettingsAccentText, fontWeight = FontWeight.Bold)
+                    Text(
+                        NotifDisplayLogic.label(autoHide),
+                        color = SettingsAccentText,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
                 Slider(
-                    value = autoHide.toFloat(),
+                    value = NotifDisplayLogic
+                        .sliderPosition(autoHide).toFloat(),
                     onValueChange = {
-                        autoHide = it.toInt().coerceIn(1, 10)
+                        autoHide = NotifDisplayLogic
+                            .secondsForSlider(it.toInt())
                         Prefs.notificationAutoHideSeconds = autoHide
                     },
-                    valueRange = 1f..10f,
-                    steps = 8,
+                    valueRange = 1f..11f,
+                    steps = 9,
                     colors = SliderDefaults.colors(
                         thumbColor = SettingsBlue,
                         activeTrackColor = SettingsBlue,
@@ -2067,7 +2395,7 @@ fun ProfileCalibrationPage(profile: String, label: String, onBack: () -> Unit) {
         PageHeader(label, onBack = onBack)
         SettingsCard {
             SettingsRow(
-                "Custom position", null,
+                "Show island", null,
                 trailing = {
                     BlueSwitch(calib.enabled) {
                         calib = calib.copy(enabled = it); preview()

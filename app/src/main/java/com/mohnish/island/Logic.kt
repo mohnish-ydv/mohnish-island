@@ -556,6 +556,52 @@ object ActivityStores {
 // spaces, so "screen recording" could never match).
 // ---------------------------------------------------------------------------
 
+/**
+ * Per-orientation visibility (v4.2.20): the calibration profile's
+ * enabled toggle is the island on/off switch for that orientation
+ * (Expressive gate: shown only if calibration enabled for the
+ * current orientation). Owner turned Landscape/Unfolded off and
+ * the pill still showed sideways in YouTube fullscreen because
+ * enabled=false only reset calibration to defaults, never hid.
+ */
+object OrientationGate {
+    /** Foldable unfolded screens report smallest width >= 600dp. */
+    fun profile(landscape: Boolean, smallestWidthDp: Int): String {
+        val unfolded = smallestWidthDp >= 600
+        return when {
+            unfolded && landscape -> "unfolded_landscape"
+            unfolded -> "unfolded_portrait"
+            landscape -> "landscape"
+            else -> "portrait"
+        }
+    }
+
+    fun hidden(profileEnabled: Boolean): Boolean = !profileEnabled
+}
+
+/**
+ * Notification display time (v4.2.20): slider 1-10s, plus one
+ * extra stop at the end = until dismissed (stored 0), like
+ * dynamicSpot. Default unchanged (5s). Never = no auto-hide
+ * timer at all; swipe-dismiss/tombstone rules untouched.
+ */
+object NotifDisplayLogic {
+    const val NEVER_SECONDS = 0
+    const val SLIDER_MAX = 11 // 11th stop = until dismissed
+
+    fun isNever(seconds: Int): Boolean = seconds <= 0
+    fun sliderPosition(seconds: Int): Int =
+        if (isNever(seconds)) SLIDER_MAX else seconds.coerceIn(1, 10)
+    fun secondsForSlider(position: Int): Int =
+        if (position >= SLIDER_MAX) NEVER_SECONDS
+        else position.coerceIn(1, 10)
+    fun label(seconds: Int): String =
+        if (isNever(seconds)) "Until dismissed" else "${seconds}s"
+    /** Steal-guard window: a never-hide pill is always fresh. */
+    fun displayMs(seconds: Int): Long =
+        if (isNever(seconds)) Long.MAX_VALUE else seconds * 1000L
+}
+
 object PanelGate {
     const val TIMEOUT_MS = 3000L
 

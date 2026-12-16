@@ -3,6 +3,7 @@ package com.mohnish.island
 import android.animation.ValueAnimator
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -288,6 +289,8 @@ object OverlayController {
 
     fun refreshVisibility() {
         if (visualView == null) appContext?.let { attach(it) }
+        // Profile toggle flips must hide/show immediately too.
+        appContext?.let { updateGate(it) }
         val st = IslandState.state.value
         if (!st.expanded && st.sheet == null) {
             touchWanted = true
@@ -541,7 +544,31 @@ object OverlayController {
         }
     }
 
+    private var configCallbacksRegistered = false
+
     private fun startGatePolling(context: Context) {
+        if (!configCallbacksRegistered) {
+            configCallbacksRegistered = true
+            // Instant orientation gate: rotation must hide/show now,
+            // not on the 1s poller tick (v4.2.20 landscape bug).
+            try {
+                context.applicationContext.registerComponentCallbacks(
+                    object : ComponentCallbacks {
+                        override fun onConfigurationChanged(
+                            newConfig: Configuration
+                        ) {
+                            handler.post {
+                                appContext?.let { updateGate(it) }
+                                refreshVisibility()
+                            }
+                        }
+                        override fun onLowMemory() {}
+                    }
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "config callbacks", e)
+            }
+        }
         if (gatePoller != null) return // one watchdog only, even across re-attach
         if (!gateReceiverRegistered) {
             gateReceiverRegistered = true
@@ -640,8 +667,17 @@ object OverlayController {
         val km = context.getSystemService(KeyguardManager::class.java)
         val screenOn = pm?.isInteractive ?: true
         val locked = km?.isKeyguardLocked ?: false
+        val config = context.resources.configuration
+        val profile = OrientationGate.profile(
+            landscape = config.orientation ==
+                Configuration.ORIENTATION_LANDSCAPE,
+            smallestWidthDp = config.smallestScreenWidthDp
+        )
+        val orientationHidden = OrientationGate.hidden(
+            Prefs.calibration(profile).enabled
+        )
         val hidden = !screenOn || (locked && !Prefs.showOnLockScreen) ||
-            panelGateActive()
+            panelGateActive() || orientationHidden
         IslandState.setGateHidden(hidden)
         updateVisibility()
     }
@@ -909,7 +945,11 @@ private fun IslandRoot() {
     val screenWidthDp = metrics.widthPixels / metrics.density
     val screenHeightDp = metrics.heightPixels / metrics.density
     val orientation = context.resources.configuration.orientation
-    val profile = if (orientation == Configuration.ORIENTATION_LANDSCAPE) "landscape" else "portrait"
+    val profile = OrientationGate.profile(
+        landscape = orientation == Configuration.ORIENTATION_LANDSCAPE,
+        smallestWidthDp =
+            context.resources.configuration.smallestScreenWidthDp
+    )
     val calib = remember(state.calibrationTick, profile) { Prefs.calibration(profile) }
     val effectiveCalib = if (calib.enabled) calib else Prefs.Calibration()
 

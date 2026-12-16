@@ -108,8 +108,10 @@ object IslandState {
         }
     }
 
-    fun bumpCalibration() =
+    fun bumpCalibration() {
         _state.update { it.copy(calibrationTick = it.calibrationTick + 1) }
+        notifyChanged() // profile on/off flip re-evaluates the gate
+    }
 
     internal fun priorityIndex(card: CardData): Int {
         val order = try { Prefs.cardOrder } catch (e: Exception) { emptyList() }
@@ -185,8 +187,9 @@ object IslandState {
                 currentAgeMs = current?.let {
                     System.currentTimeMillis() - it.updatedAt
                 } ?: Long.MAX_VALUE,
-                notifDisplayMs =
-                    Prefs.notificationAutoHideSeconds * 1000L
+                notifDisplayMs = NotifDisplayLogic.displayMs(
+                    Prefs.notificationAutoHideSeconds
+                )
             )
             if (isNew && store == ActivityStores.Store.STATUS &&
                 !card.isPreview

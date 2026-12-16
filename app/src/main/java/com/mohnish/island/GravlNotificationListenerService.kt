@@ -2311,6 +2311,15 @@ class GravlNotificationListenerService : NotificationListenerService() {
 
     private fun scheduleAutoHide(cardId: String) {
         autoHide.remove(cardId)?.let { handler.removeCallbacks(it) }
+        if (NotifDisplayLogic.isNever(Prefs.notificationAutoHideSeconds)) {
+            // Until dismissed: no timer, swipe-dismiss only.
+            autoHideSequences.remove(cardId)
+            DiagLog.log(
+                DiagLog.NOTIF,
+                "auto-hide off (until dismissed) ${DiagLog.idField(cardId)}"
+            )
+            return
+        }
         // Identity + sequence guard (reference pattern): a stale timer
         // for an older presentation cannot dismiss a newer one.
         val sequence = ++autoHideCounter

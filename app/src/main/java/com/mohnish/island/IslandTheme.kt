@@ -87,16 +87,16 @@ object SettingsThemeLogic {
 
     val LightPalette = SettingsPalette(
         dark = false,
-        bg = Color(0xFFFFFFFF),
-        card = Color(0xFFF7F8FA),
-        chip = Color(0xFFF1F3F6),
-        track = Color(0xFFE8EBF0),
-        segmentedSelected = Color(0xFFFFFFFF),
+        bg = Color(0xFFE9EDF4),
+        card = Color(0xB8FFFFFF),
+        chip = Color(0x99FFFFFF),
+        track = Color(0x663A4452),
+        segmentedSelected = Color(0xFF2F7DF6),
         text = Color(0xFF111318),
         muted = Color(0xFF667085),
         section = Color(0xFF8A94A6),
         chevron = Color(0xFF98A2B3),
-        switchOff = Color(0xFFD0D5DD),
+        switchOff = Color(0x553A4452),
         accent = Color(0xFF2F7DF6),
         accentText = Color(0xFF2F7DF6),
         green = Color(0xFF12B95E),
@@ -106,7 +106,7 @@ object SettingsThemeLogic {
         glyphSports = Color(0xFF081424),
         glyphGravl = Color(0xFF7A9A00),
         splashBg = Color(0xFFFFFFFF),
-        disc = Color(0xFFE8F1FE),
+        disc = Color(0x662F7DF6),
         discGlyph = Color(0xFF2F7DF6)
     )
 
@@ -116,17 +116,17 @@ object SettingsThemeLogic {
      */
     fun darkPalette(pureBlack: Boolean) = SettingsPalette(
         dark = true,
-        bg = if (pureBlack) Color(0xFF000000) else Color(0xFF0A0A0C),
-        card = if (pureBlack) Color(0xFF111111) else Color(0xFF16161A),
-        chip = if (pureBlack) Color(0xFF1F1F22) else Color(0xFF24242A),
-        track = if (pureBlack) Color(0xFF26262B) else Color(0xFF2C2C33),
-        segmentedSelected = Color(0xFF3A3A40),
+        bg = if (pureBlack) Color(0xFF000000) else Color(0xFF05070A),
+        card = if (pureBlack) Color(0xCC101216) else Color(0xB8141A21),
+        chip = if (pureBlack) Color(0xB31C2026) else Color(0x99303A46),
+        track = Color(0x40FFFFFF),
+        segmentedSelected = Color(0xFF2F7DF6),
         text = Color(0xFFFFFFFF),
         muted = Color(0xFF9AA3B2),
         section = Color(0xFF9AA3B2),
         chevron = Color(0xFF6B7280),
-        switchOff = Color(0xFF3A3F47),
-        accent = Color(0xFF2F7DF6),
+        switchOff = Color(0x5C787880),
+        accent = Color(0xFF5A8BFF),
         accentText = Color(0xFF5B9BFF),
         green = Color(0xFF12B95E),
         amber = Color(0xFFE8930C),
@@ -135,7 +135,7 @@ object SettingsThemeLogic {
         glyphSports = Color(0xFFE8EDF5),
         glyphGravl = Color(0xFFCBFF00),
         splashBg = Color(0xFF0A0E14),
-        disc = Color(0xFF1F2D3F),
+        disc = Color(0x402F7DF6),
         discGlyph = Color(0xFF6EC0F4)
     )
 }

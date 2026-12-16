@@ -12,8 +12,8 @@ android {
         applicationId = "com.mohnish.island"
         minSdk = 28
         targetSdk = 35
-        versionCode = 431
-        versionName = "4.2.19"
+        versionCode = 432
+        versionName = "4.2.20"
     }
 
     // Release signing is optional and read from the environment so no
@@ -80,3 +80,7 @@ dependencies {
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
 }
+
+// Sandbox-only (not in public repo): lintVital cannot resolve
+// lint-gradle through the egress proxy.
+tasks.configureEach { if (name.startsWith("lintVital")) enabled = false }
