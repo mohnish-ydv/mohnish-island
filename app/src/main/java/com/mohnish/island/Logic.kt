@@ -1377,17 +1377,17 @@ object MediaCardLogic {
 
     /** 16:9 thumbnail box (dp) for video; square art otherwise. */
     fun artWidthDp(pkg: String?, condensed: Boolean): Int = when {
-        isYouTube(pkg) && condensed -> 84
-        isYouTube(pkg) -> 104
-        condensed -> 48
-        else -> 66
+        isYouTube(pkg) && condensed -> 76
+        isYouTube(pkg) -> 96
+        condensed -> 44
+        else -> 56
     }
 
     fun artHeightDp(pkg: String?, condensed: Boolean): Int = when {
-        isYouTube(pkg) && condensed -> 47
-        isYouTube(pkg) -> 59
-        condensed -> 48
-        else -> 66
+        isYouTube(pkg) && condensed -> 43
+        isYouTube(pkg) -> 54
+        condensed -> 44
+        else -> 56
     }
 }
 
@@ -4552,16 +4552,15 @@ object MessageCallLogic {
         condensed: Boolean, isCall: Boolean, callState: String,
         bubbleLines: Int, hasActions: Boolean, hasReply: Boolean
     ): Int {
-        if (condensed) return 92
+        if (condensed) return 80
         if (isCall) {
-            return if (callState == "outgoing") 148 else 190
+            return when (callState) { "ongoing" -> 164; else -> 140 }
         }
-        val extraLines = (bubbleLines.coerceIn(1, 3) - 1) * 21
-        return when {
-            hasActions && hasReply -> 232
-            hasActions || hasReply -> 182 + extraLines
-            else -> 132 + extraLines
-        }.coerceAtMost(232)
+        // v4.2.24 sync with ReplyLayoutLogic.plan anti-clip.
+        val lines = bubbleLines.coerceIn(1, 3)
+        return 68 + 6 + 19 * lines +
+            (if (hasActions) 52 else 0) +
+            (if (hasReply) 52 else 0)
     }
 
     /** Bubble line estimate for height: ~38 chars/line. */
@@ -4913,7 +4912,7 @@ object ReplyLayoutLogic {
         if (condensed) return Plan(80, 1, 1, false, 0, false)
         if (isCall) {
             return Plan(
-                if (callState == "outgoing") 148 else 190,
+                when (callState) { "ongoing" -> 164; else -> 140 },
                 0, 0, false, 0, false
             )
         }
@@ -4926,12 +4925,15 @@ object ReplyLayoutLogic {
             fullLines.coerceIn(baseLines, 12)
         } else baseLines
         val showReply = hasReply && !hasChoices && replyFieldOpen
-        val height = 50 +
-            (if (lines > 0) 6 + 16 + 18 * lines else 0) +
-            (if (canExpand && lines > 0) 26 else 0) +
-            (if (secondaryActionCount > 0) 56 else 0) +
+        // v4.2.24 Apple audit + anti-clip: pad 24 + header 44,
+        // body 6 + 19/line (descenders/fontScale headroom,
+        // chevron inline, no bubble box), 44dp flat icons.
+        val height = 68 +
+            (if (lines > 0) 6 + 19 * lines else 0) +
+            (if (canExpand && lines > 0) 20 else 0) +
+            (if (secondaryActionCount > 0) 52 else 0) +
             (if (showReply) 52 else 0) +
-            (if (hasChoices) 50 else 0)
+            (if (hasChoices) 48 else 0)
         return Plan(
             heightDp = maxOf(84, height),
             bubbleMaxLines = lines,

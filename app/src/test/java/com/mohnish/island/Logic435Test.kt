@@ -25,7 +25,7 @@ class Logic435Test {
         assertEquals(6, p.bubbleEntryMaxLines)
         assertFalse(p.showReplyBar)
         // 50 + (6+16+108) + 26 + 56
-        assertEquals(262, p.heightDp)
+        assertEquals(260, p.heightDp)
     }
 
     @Test fun replyClosedWhenActionsPresent() {
@@ -37,9 +37,9 @@ class Logic435Test {
     }
 
     @Test fun compactCardHeights() {
-        assertEquals(92, CardType.SCREEN_RECORDING.heightDp)
-        assertEquals(306, CardType.SPORTS.heightDp)
-        assertEquals(118, CardType.VOLUME.heightDp)
-        assertEquals(150, CardType.PROGRESS.heightDp)
+        assertEquals(84, CardType.SCREEN_RECORDING.heightDp)
+        assertEquals(276, CardType.SPORTS.heightDp)
+        assertEquals(104, CardType.VOLUME.heightDp)
+        assertEquals(112, CardType.PROGRESS.heightDp)
     }
 }

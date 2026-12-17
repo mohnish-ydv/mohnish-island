@@ -592,19 +592,19 @@ class MessageCall425Test {
     }
 
     @Test fun dynamicHeights() {
-        assertEquals(92, MessageCallLogic.heightDp(
+        assertEquals(80, MessageCallLogic.heightDp(
             true, false, "", 1, true, true))
-        assertEquals(132, MessageCallLogic.heightDp(
+        assertEquals(93, MessageCallLogic.heightDp(
             false, false, "", 1, false, false))
-        assertEquals(182, MessageCallLogic.heightDp(
+        assertEquals(145, MessageCallLogic.heightDp(
             false, false, "", 1, true, false))
-        assertEquals(232, MessageCallLogic.heightDp(
+        assertEquals(235, MessageCallLogic.heightDp(
             false, false, "", 3, true, true))
-        assertEquals(190, MessageCallLogic.heightDp(
+        assertEquals(140, MessageCallLogic.heightDp(
             false, true, "incoming", 1, true, false))
-        assertEquals(190, MessageCallLogic.heightDp(
+        assertEquals(164, MessageCallLogic.heightDp(
             false, true, "ongoing", 1, true, false))
-        assertEquals(148, MessageCallLogic.heightDp(
+        assertEquals(140, MessageCallLogic.heightDp(
             false, true, "outgoing", 1, true, false))
     }
 

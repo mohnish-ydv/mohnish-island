@@ -15,29 +15,29 @@ class ReplyLayout426Test {
         // v4.2.23: base 50; bubble 6+16+18L (max 2 default);
         // icon actions 56; reply 52; min 84.
         assertEquals(84, plan(0, 0, false).heightDp)
-        assertEquals(106, plan(0, 1, false).heightDp)
-        assertEquals(102, plan(0, 0, true).heightDp)
-        assertEquals(158, plan(0, 1, true).heightDp)
-        assertEquals(90, plan(1, 0, false).heightDp)
-        assertEquals(146, plan(1, 1, false).heightDp)
-        assertEquals(142, plan(1, 0, true).heightDp)
-        assertEquals(198, plan(1, 1, true).heightDp)
-        assertEquals(108, plan(2, 0, false).heightDp)
+        assertEquals(120, plan(0, 1, false).heightDp)
+        assertEquals(120, plan(0, 0, true).heightDp)
+        assertEquals(172, plan(0, 1, true).heightDp)
+        assertEquals(93, plan(1, 0, false).heightDp)
+        assertEquals(145, plan(1, 1, false).heightDp)
+        assertEquals(145, plan(1, 0, true).heightDp)
+        assertEquals(197, plan(1, 1, true).heightDp)
+        assertEquals(112, plan(2, 0, false).heightDp)
         assertEquals(164, plan(2, 1, false).heightDp)
-        assertEquals(160, plan(2, 0, true).heightDp)
+        assertEquals(164, plan(2, 0, true).heightDp)
         assertEquals(216, plan(2, 1, true).heightDp)
-        assertEquals(108, plan(3, 0, false).heightDp)
+        assertEquals(112, plan(3, 0, false).heightDp)
         assertEquals(164, plan(3, 1, false).heightDp)
-        assertEquals(160, plan(3, 0, true).heightDp)
+        assertEquals(164, plan(3, 0, true).heightDp)
         // Bubble caps at 2 lines (never clip the bar).
         assertEquals(216, plan(4, 2, true).heightDp)
         assertEquals(2, plan(4, 2, true).bubbleMaxLines)
         assertEquals(1, plan(4, 2, true).bubbleEntryMaxLines)
         assertEquals(80, ReplyLayoutLogic.plan(
             true, false, "", 3, 2, true).heightDp)
-        assertEquals(190, ReplyLayoutLogic.plan(
+        assertEquals(164, ReplyLayoutLogic.plan(
             false, true, "ongoing", 0, 0, false).heightDp)
-        assertEquals(148, ReplyLayoutLogic.plan(
+        assertEquals(140, ReplyLayoutLogic.plan(
             false, true, "outgoing", 0, 0, false).heightDp)
     }
 

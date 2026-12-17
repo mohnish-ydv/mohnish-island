@@ -689,10 +689,10 @@ class ScreenRecLogicTest {
             type = CardType.SCREEN_RECORDING,
             extra = mapOf("route" to "displayOnly")
         )
-        assertEquals(92, cardHeightDp(withActions, false))
-        assertEquals(80, cardHeightDp(withActions, true))
-        assertEquals(92, cardHeightDp(displayOnly, false))
-        assertEquals(80, cardHeightDp(displayOnly, true))
+        assertEquals(84, cardHeightDp(withActions, false))
+        assertEquals(76, cardHeightDp(withActions, true))
+        assertEquals(84, cardHeightDp(displayOnly, false))
+        assertEquals(76, cardHeightDp(displayOnly, true))
     }
 }
 

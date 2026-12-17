@@ -100,7 +100,7 @@ class Logic431Test {
             "com.google.android.youtube", condensed = false
         )
         assertTrue(w > h)
-        assertEquals(66, MediaCardLogic.artWidthDp("x", false))
+        assertEquals(56, MediaCardLogic.artWidthDp("x", false))
         // Dark bands are darker than music bands, never slate-blue.
         val px = IntArray(144) { 0xFF804020.toInt() }
         val dark = MediaArtLogic.darkBandColours(px, playing = true)

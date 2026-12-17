@@ -6,20 +6,20 @@ import android.graphics.drawable.Icon
 import androidx.compose.ui.graphics.Color
 
 enum class CardType(val key: String, val heightDp: Int, val condensedDp: Int) {
-    MEDIA("media", 232, 152), // taller than navigation (219)
+    MEDIA("media", 196, 140), // taller than navigation (219)
     GRAVL("gravl", 188, 100),
-    NAVIGATION("navigation", 219, 112),
-    FLASHLIGHT("flashlight", 140, 140),
-    CLOCK("clock", 148, 148),
-    SCREEN_RECORDING("screen_recording", 92, 80),
-    CHARGING("charging", 148, 148),
-    SPORTS("sports_score", 306, 112),
-    VOICE("voice_recorder", 124, 104),
-    PROGRESS("progress_indication", 150, 112),
-    UNINSTALL("app_uninstalled", 132, 104),
-    VOLUME("volume", 118, 118),
-    BRIGHTNESS("brightness", 118, 118),
-    WIDGET("widget", 183, 183);
+    NAVIGATION("navigation", 196, 104),
+    FLASHLIGHT("flashlight", 112, 112),
+    CLOCK("clock", 92, 92),
+    SCREEN_RECORDING("screen_recording", 84, 76),
+    CHARGING("charging", 124, 84),
+    SPORTS("sports_score", 276, 96),
+    VOICE("voice_recorder", 112, 92),
+    PROGRESS("progress_indication", 112, 96),
+    UNINSTALL("app_uninstalled", 100, 84),
+    VOLUME("volume", 104, 104),
+    BRIGHTNESS("brightness", 104, 104),
+    WIDGET("widget", 160, 160);
 
     companion object {
         fun fromKey(key: String): CardType? = entries.firstOrNull { it.key == key }
@@ -223,7 +223,7 @@ object Tokens {
     val FlashSlate = Color(0xFF3E4A5E)
     val ProgressCyan = Color(0xFF37A8FE) // progress ring/bar (study)
     val ProgressCheck = Color(0xFF00C677) // complete check (study)
-    const val CARD_RADIUS_DP = 38 // REA 42; Expressive 2026-12-14 frame ≈37-42dp
+    const val CARD_RADIUS_DP = 36 // REA 42; Expressive 2026-12-14 frame ≈37-42dp
     const val STACK_GAP_DP = 14 // 2026-12-14 frames: 18-24px ≈10-14dp
 }
 
@@ -232,10 +232,10 @@ fun cardHeightDp(card: CardData, condensed: Boolean): Int {
     if (card.type == CardType.SCREEN_RECORDING) {
         // v4.2.8 direct Pause/Resume + End (no Open controls):
         // fixed heights, no route-dependent button sets.
-        return if (condensed) 80 else 92
+        return if (condensed) 76 else 84
     }
     if (card.type == CardType.NAVIGATION) {
-        if (condensed) return 112
+        if (condensed) return 104
         // 219dp reference card; without a real Exit action the
         // action row is absent, never a dead hole (145dp).
         val hasExit = card.isPreview || card.extra["hasExit"] == "true" ||
@@ -243,7 +243,7 @@ fun cardHeightDp(card: CardData, condensed: Boolean): Int {
                 ActionMatch.classify(it.label, it.semanticAction) ==
                     ActionMatch.Kind.EXIT
             }
-        return if (hasExit) 219 else 145
+        return if (hasExit) 196 else 132
     }
     if (card.type == CardType.GRAVL &&
         card.extra["kind"] == RestTimerLogic.KIND
