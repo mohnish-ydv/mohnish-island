@@ -85,6 +85,8 @@ and install it, or build it yourself below.
 
 Get it on Obtainium: add https://github.com/mohnish-ydv/mohnish-island in the Obtainium app for automatic update notifications.
 
+F-Droid: add the Mohnish Island repository (https://mohnish-ydv.github.io/mohnish-island-fdroid/repo) in the F-Droid app to install and get automatic updates. Add-repo page with QR code: https://mohnish-ydv.github.io/mohnish-island-fdroid/ . This is the project's own repository, it is not in the F-Droid main repo yet.
+
 > **Upgrading from an older build?** From **v4.2.12** onward, official
 > releases are signed with the project's release key. If you installed
 > an older debug-signed build (v4.2.11 or earlier), Android will not
@@ -114,9 +116,10 @@ debug-signed build.
 
 Always install the latest release: https://github.com/mohnish-ydv/mohnish-island/releases/latest
 
-Older versions may contain bugs that are already fixed. Mohnish Island has no INTERNET permission, so it cannot check for updates by itself. Two easy ways to stay current:
+Older versions may contain bugs that are already fixed. Mohnish Island has no INTERNET permission, so it cannot check for updates by itself. Three easy ways to stay current:
 
 - Obtainium: install Obtainium, tap Add App, paste https://github.com/mohnish-ydv/mohnish-island and you will get a notification whenever a new release is published.
+- F-Droid: add the project's own repository, https://mohnish-ydv.github.io/mohnish-island-fdroid/repo , in the F-Droid app to install and get automatic updates. Add-repo page with QR code: https://mohnish-ydv.github.io/mohnish-island-fdroid/ . It is not in the F-Droid main repo yet.
 - GitHub: watch this repository (Watch > Custom > Releases) to get release emails.
 
 Installing a newer APK over the old one keeps your settings.
