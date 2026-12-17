@@ -37,7 +37,10 @@ data class IslandUiState(
     /** Message cards expanded to full text (v4.2.23 chevron). */
     val expandedMessageIds: Set<String> = emptySet(),
     /** Message cards with inline reply field open (v4.2.23). */
-    val replyOpenIds: Set<String> = emptySet()
+    val replyOpenIds: Set<String> = emptySet(),
+    /** Notification cards with long-press actions revealed
+     *  (v4.2.25): default card is clean, no visible buttons. */
+    val actionsRevealedIds: Set<String> = emptySet()
 ) {
     /** Merged view, priority order (Prefs.cardOrder). */
     val cards: List<CardData>
@@ -87,6 +90,14 @@ object IslandState {
                 if (id in it.expandedMessageIds) {
                     it.expandedMessageIds - id
                 } else it.expandedMessageIds + id)
+        }
+    }
+
+    fun setActionsRevealed(id: String, revealed: Boolean) {
+        _state.update {
+            it.copy(actionsRevealedIds =
+                if (revealed) it.actionsRevealedIds + id
+                else it.actionsRevealedIds - id)
         }
     }
 

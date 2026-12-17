@@ -14,23 +14,25 @@ class ReplyLayout426Test {
     @Test fun heightTableExact() {
         // v4.2.23: base 50; bubble 6+16+18L (max 2 default);
         // icon actions 56; reply 52; min 84.
+        // v4.2.25 clean default: no action row until long-press
+        // reveal (+14 hint dots when bubble + actions present).
         assertEquals(84, plan(0, 0, false).heightDp)
-        assertEquals(120, plan(0, 1, false).heightDp)
+        assertEquals(84, plan(0, 1, false).heightDp)
         assertEquals(120, plan(0, 0, true).heightDp)
-        assertEquals(172, plan(0, 1, true).heightDp)
+        assertEquals(120, plan(0, 1, true).heightDp)
         assertEquals(93, plan(1, 0, false).heightDp)
-        assertEquals(145, plan(1, 1, false).heightDp)
+        assertEquals(107, plan(1, 1, false).heightDp)
         assertEquals(145, plan(1, 0, true).heightDp)
-        assertEquals(197, plan(1, 1, true).heightDp)
+        assertEquals(145, plan(1, 1, true).heightDp)
         assertEquals(112, plan(2, 0, false).heightDp)
-        assertEquals(164, plan(2, 1, false).heightDp)
+        assertEquals(126, plan(2, 1, false).heightDp)
         assertEquals(164, plan(2, 0, true).heightDp)
-        assertEquals(216, plan(2, 1, true).heightDp)
+        assertEquals(164, plan(2, 1, true).heightDp)
         assertEquals(112, plan(3, 0, false).heightDp)
-        assertEquals(164, plan(3, 1, false).heightDp)
+        assertEquals(126, plan(3, 1, false).heightDp)
         assertEquals(164, plan(3, 0, true).heightDp)
         // Bubble caps at 2 lines (never clip the bar).
-        assertEquals(216, plan(4, 2, true).heightDp)
+        assertEquals(164, plan(4, 2, true).heightDp)
         assertEquals(2, plan(4, 2, true).bubbleMaxLines)
         assertEquals(1, plan(4, 2, true).bubbleEntryMaxLines)
         assertEquals(80, ReplyLayoutLogic.plan(

@@ -30,6 +30,10 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -2534,6 +2538,14 @@ fun RestTimerCard(card: CardData, condensed: Boolean) {
  * dynamic height, real actions only. Call states incoming /
  * outgoing / ongoing / screening with live duration.
  */
+private class NotifOption(
+    val label: String,
+    val glyph: Glyph?,
+    val danger: Boolean = false,
+    val archive: Boolean = false,
+    val onClick: () -> Unit
+)
+
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun NotificationCard(cardIn: CardData, condensed: Boolean) {
@@ -2699,6 +2711,22 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
             IslandState.setExpanded(false)
         }
     }
+    // v4.2.25: clean card, long-press reveals actions.
+    val uiState by IslandState.state.collectAsState()
+    val actionsRevealed = card.id in uiState.actionsRevealedIds
+    val hasNotifActions = !isCall &&
+        (otherActions.isNotEmpty() || replyAction != null)
+    fun revealActions() {
+        if (!hasNotifActions) return
+        Actions.haptic(context)
+        IslandState.setActionsRevealed(card.id, true)
+    }
+    fun cardTap() {
+        // Tap elsewhere collapses revealed options first.
+        if (actionsRevealed) {
+            IslandState.setActionsRevealed(card.id, false)
+        } else openApp()
+    }
 
     // Pure black shell (study): no tint/glow gradient.
     Box(
@@ -2772,7 +2800,10 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     Modifier.weight(1f)
-                        .noRippleClick("notif_open") { openApp() },
+                        .combinedClickable(
+                            onClick = { cardTap() },
+                            onLongClick = { revealActions() }
+                        ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AvatarBadge(
@@ -3158,21 +3189,37 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                 Box(
                     Modifier.fillMaxWidth()
                         .combinedClickable(
-                            onClick = { openApp() },
-                            onLongClick = {
-                                val clipboard = context.getSystemService(
-                                    android.content.ClipboardManager::class.java
-                                )
-                                clipboard?.setPrimaryClip(
-                                    android.content.ClipData.newPlainText(
-                                        "message", bubbleText
-                                    )
-                                )
-                                Toast.makeText(
-                                    context, "Copied", Toast.LENGTH_SHORT
-                                ).show()
-                            }
+                            onClick = { cardTap() },
+                            onLongClick = { revealActions() }
                         )
+                        // Swipe down = full message, up = fold.
+                        .pointerInput(card.id) {
+                            var acc = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = { acc = 0f },
+                                onVerticalDrag = { change, dragAmount ->
+                                    acc += dragAmount
+                                    val threshold = 40.dp.toPx()
+                                    val expandedNow = card.id in
+                                        IslandState.state.value
+                                            .expandedMessageIds
+                                    when {
+                                        acc > threshold && !expandedNow -> {
+                                            change.consume()
+                                            IslandState
+                                                .toggleMessageExpanded(card.id)
+                                            acc = 0f
+                                        }
+                                        acc < -threshold && expandedNow -> {
+                                            change.consume()
+                                            IslandState
+                                                .toggleMessageExpanded(card.id)
+                                            acc = 0f
+                                        }
+                                    }
+                                }
+                            )
+                        }
                         .padding(start = 56.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
                 ) {
                     if (grouped != null) {
@@ -3226,15 +3273,14 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                 Spacer(Modifier.weight(1f))
             }
 
-            // Expand chevron (v4.2.23, Dynamic Motion style):
-            // full message readable in island, no app open.
+            // Chevron / hint row (v4.2.25): chevron or swipe
+            // down expands full message; dots hint long-press.
             val groupedEntries = grouped?.split("\n") ?: emptyList()
-            if (ReplyLayoutLogic.canExpand(groupedEntries, bubbleText) &&
-                plan.bubbleMaxLines > 0
-            ) {
-                val expandedMsg = card.id in
-                    IslandState.state.collectAsState().value
-                        .expandedMessageIds
+            val canExpandMsg = ReplyLayoutLogic.canExpand(
+                groupedEntries, bubbleText
+            ) && plan.bubbleMaxLines > 0
+            if (canExpandMsg) {
+                val expandedMsg = card.id in uiState.expandedMessageIds
                 val chevRotation by animateFloatAsState(
                     if (expandedMsg) 180f else 0f,
                     spring(dampingRatio = 0.8f, stiffness = 400f),
@@ -3258,154 +3304,156 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                         )
                     }
                 }
-            }
-
-            if (plan.showActionRow && otherActions.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                // Icon actions (v4.2.23): compact by icons, 48dp
-                // targets kept. Unknown kinds keep a text pill.
+            } else if (hasNotifActions && !actionsRevealed &&
+                bubbleText.isNotBlank() && !plan.showReplyBar
+            ) {
+                // Subtle long-press hint: three dots.
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 56.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Modifier.fillMaxWidth().height(14.dp),
+                    horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    repeat(3) {
+                        Box(
+                            Modifier.padding(horizontal = 2.dp)
+                                .size(4.dp).clip(CircleShape)
+                                .background(
+                                    Color.White.copy(alpha = 0.28f)
+                                )
+                        )
+                    }
+                }
+            }
+
+            if (plan.showActionRow) {
+                Spacer(Modifier.height(8.dp))
+                // Long-press options (v4.2.25): glassy icon+label
+                // pills, staggered spring pop-in, Apple style.
+                val options = buildList {
+                    if (replyAction != null && !plan.showChoiceRow) {
+                        add(NotifOption("Reply", Glyph.REPLY) {
+                            IslandState.toggleReplyOpen(card.id)
+                        })
+                    }
                     otherActions.forEach { action ->
                         val kind = ActionMatch.classify(
                             action.label, action.semanticAction,
                             action.iconName
                         )
-                        val danger = kind == ActionMatch.Kind.DELETE
-                        val pillAccent = if (danger) {
+                        add(
+                            NotifOption(
+                                action.label,
+                                when (kind) {
+                                    ActionMatch.Kind.READ -> Glyph.CHECK
+                                    ActionMatch.Kind.MUTE,
+                                    ActionMatch.Kind.UNMUTE -> Glyph.MUTE
+                                    ActionMatch.Kind.REPLY -> Glyph.REPLY
+                                    ActionMatch.Kind.DELETE -> Glyph.CLOSE
+                                    else -> null
+                                },
+                                danger = kind ==
+                                    ActionMatch.Kind.DELETE,
+                                archive = kind ==
+                                    ActionMatch.Kind.ARCHIVE
+                            ) {
+                                IslandState.setActionsRevealed(
+                                    card.id, false
+                                )
+                                if (card.isPreview) {
+                                    IslandState.removeCard(card.id)
+                                } else {
+                                    fireAction(context, action, card.id)
+                                }
+                            }
+                        )
+                    }
+                    if (bubbleText.isNotBlank()) {
+                        add(NotifOption("Copy", null) {
+                            IslandState.setActionsRevealed(card.id, false)
+                            val clipboard = context.getSystemService(
+                                android.content.ClipboardManager::class.java
+                            )
+                            clipboard?.setPrimaryClip(
+                                android.content.ClipData.newPlainText(
+                                    "message", bubbleText
+                                )
+                            )
+                            Toast.makeText(
+                                context, "Copied", Toast.LENGTH_SHORT
+                            ).show()
+                        })
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 56.dp, end = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    options.forEachIndexed { index, option ->
+                        val pop = remember(card.id, option.label) {
+                            Animatable(0f)
+                        }
+                        LaunchedEffect(card.id, option.label) {
+                            delay(index * 50L)
+                            pop.animateTo(
+                                1f,
+                                spring(
+                                    dampingRatio = 0.55f,
+                                    stiffness = 500f
+                                )
+                            )
+                        }
+                        val interaction = remember(option.label) {
+                            MutableInteractionSource()
+                        }
+                        val tint = if (option.danger) {
                             Color(0xFFFF6B61)
                         } else accentLight
-                        val actionInteraction = remember(action.label) {
-                            MutableInteractionSource()
-                        }
-                        val glyph = when (kind) {
-                            ActionMatch.Kind.READ -> Glyph.CHECK
-                            ActionMatch.Kind.MUTE,
-                            ActionMatch.Kind.UNMUTE -> Glyph.MUTE
-                            ActionMatch.Kind.REPLY -> Glyph.REPLY
-                            ActionMatch.Kind.DELETE -> Glyph.CLOSE
-                            else -> null
-                        }
-                        if (glyph != null ||
-                            kind == ActionMatch.Kind.ARCHIVE
-                        ) {
-                            Box(
-                                Modifier.size(44.dp)
-                                    .pressScale(actionInteraction)
-                                    .clip(CircleShape)
-                                    .background(
-                                        (if (danger) Color(0xFFD93025)
-                                        else accent)
-                                            .copy(alpha = 0.16f)
-                                    )
-                                    .border(
-                                        1.dp,
-                                        (if (danger) Color(0xFFD93025)
-                                        else accent)
-                                            .copy(alpha = 0.35f),
-                                        CircleShape
-                                    )
-                                    .semantics {
-                                        contentDescription = action.label
-                                    }
-                                    .noRippleClick(
-                                        "notif_action", actionInteraction
-                                    ) {
-                                        if (card.isPreview) {
-                                            IslandState.removeCard(card.id)
-                                        } else {
-                                            fireAction(
-                                                context, action, card.id
-                                            )
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (kind == ActionMatch.Kind.ARCHIVE) {
-                                    ArchiveGlyph(pillAccent, 20.dp)
-                                } else if (glyph != null) {
-                                    GlyphIcon(glyph, pillAccent, 20.dp)
+                        Row(
+                            Modifier.height(44.dp)
+                                .graphicsLayer {
+                                    val v = pop.value
+                                    alpha = v.coerceIn(0f, 1f)
+                                    scaleX = 0.6f + 0.4f * v
+                                    scaleY = 0.6f + 0.4f * v
+                                    translationY = (1f - v) * 36f
                                 }
-                            }
-                        } else {
-                            Row(
-                                Modifier.height(44.dp)
-                                    .pressScale(actionInteraction)
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .background(
-                                        accent.copy(alpha = 0.16f)
-                                    )
-                                    .border(
-                                        1.dp,
-                                        accent.copy(alpha = 0.35f),
-                                        RoundedCornerShape(24.dp)
-                                    )
-                                    .noRippleClick(
-                                        "notif_action", actionInteraction
-                                    ) {
-                                        if (card.isPreview) {
-                                            IslandState.removeCard(card.id)
-                                        } else {
-                                            fireAction(
-                                                context, action, card.id
-                                            )
-                                        }
-                                    }
-                                    .padding(horizontal = 16.dp),
-                                verticalAlignment =
-                                    Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    action.label,
-                                    style = cardText(
-                                        13.5f, FontWeight.SemiBold,
-                                        pillAccent
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    // Reply icon opens inline field (height grows).
-                    if (replyAction != null && !plan.showChoiceRow) {
-                        val replyOpen = card.id in
-                            IslandState.state.collectAsState().value
-                                .replyOpenIds
-                        val replyInteraction = remember {
-                            MutableInteractionSource()
-                        }
-                        Box(
-                            Modifier.size(44.dp)
-                                .pressScale(replyInteraction)
-                                .clip(CircleShape)
+                                .pressScale(interaction)
+                                .clip(RoundedCornerShape(22.dp))
                                 .background(
-                                    if (replyOpen) accent
-                                    else accent.copy(alpha = 0.16f)
+                                    Color.White.copy(alpha = 0.10f)
                                 )
                                 .border(
-                                    1.dp, accent.copy(alpha = 0.35f),
-                                    CircleShape
+                                    1.dp,
+                                    Color.White.copy(alpha = 0.18f),
+                                    RoundedCornerShape(22.dp)
                                 )
                                 .semantics {
-                                    contentDescription = "Reply"
+                                    contentDescription = option.label
                                 }
                                 .noRippleClick(
-                                    "reply_open", replyInteraction
-                                ) {
-                                    IslandState.toggleReplyOpen(card.id)
-                                },
-                            contentAlignment = Alignment.Center
+                                    "notif_option", interaction
+                                ) { option.onClick() }
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            GlyphIcon(
-                                Glyph.REPLY,
-                                if (replyOpen) Color(0xFF06281A)
-                                else accentLight,
-                                20.dp
+                            if (option.archive) {
+                                ArchiveGlyph(tint, 18.dp)
+                                Spacer(Modifier.width(6.dp))
+                            } else if (option.glyph != null) {
+                                GlyphIcon(option.glyph, tint, 18.dp)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(
+                                option.label,
+                                style = cardText(
+                                    13.5f, FontWeight.SemiBold,
+                                    Color.White
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }

@@ -4907,7 +4907,8 @@ object ReplyLayoutLogic {
         bubbleVisualLines: Int, secondaryActionCount: Int,
         hasReply: Boolean, hasChoices: Boolean = false,
         expanded: Boolean = false, fullLines: Int = 0,
-        canExpand: Boolean = false, replyFieldOpen: Boolean = true
+        canExpand: Boolean = false, replyFieldOpen: Boolean = true,
+        actionsRevealed: Boolean = false
     ): Plan {
         if (condensed) return Plan(80, 1, 1, false, 0, false)
         if (isCall) {
@@ -4924,24 +4925,33 @@ object ReplyLayoutLogic {
         val lines = if (expanded) {
             fullLines.coerceIn(baseLines, 12)
         } else baseLines
+        // v4.2.25: clean default card — actions/reply/choices
+        // appear only after long-press reveal. Reply field stays
+        // once opened from the revealed options.
+        val hasActions = secondaryActionCount > 0 || hasReply
+        val showActionRow = actionsRevealed && hasActions
         val showReply = hasReply && !hasChoices && replyFieldOpen
+        val showChoices = hasChoices && actionsRevealed
         // v4.2.24 Apple audit + anti-clip: pad 24 + header 44,
         // body 6 + 19/line (descenders/fontScale headroom,
         // chevron inline, no bubble box), 44dp flat icons.
         val height = 68 +
             (if (lines > 0) 6 + 19 * lines else 0) +
             (if (canExpand && lines > 0) 20 else 0) +
-            (if (secondaryActionCount > 0) 52 else 0) +
+            // Long-press hint dots when no chevron row.
+            (if (!canExpand && lines > 0 && hasActions &&
+                !actionsRevealed && !showReply) 14 else 0) +
+            (if (showActionRow) 52 else 0) +
             (if (showReply) 52 else 0) +
-            (if (hasChoices) 48 else 0)
+            (if (showChoices) 48 else 0)
         return Plan(
             heightDp = maxOf(84, height),
             bubbleMaxLines = lines,
             bubbleEntryMaxLines = if (expanded) 6 else 1,
-            showActionRow = secondaryActionCount > 0,
+            showActionRow = showActionRow,
             actionRowCount = secondaryActionCount,
             showReplyBar = showReply,
-            showChoiceRow = hasChoices
+            showChoiceRow = showChoices
         )
     }
 

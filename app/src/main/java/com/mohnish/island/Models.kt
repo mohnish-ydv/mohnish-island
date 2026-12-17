@@ -305,7 +305,7 @@ fun replyPlanFor(card: CardData, condensed: Boolean): ReplyLayoutLogic.Plan {
         expanded = card.id in state.expandedMessageIds,
         fullLines = ReplyLayoutLogic.fullVisualLines(grouped, plain),
         canExpand = ReplyLayoutLogic.canExpand(grouped, plain),
-        replyFieldOpen = selection.secondaryIndices.isEmpty() ||
-            card.id in state.replyOpenIds
+        replyFieldOpen = card.id in state.replyOpenIds,
+        actionsRevealed = card.id in state.actionsRevealedIds
     )
 }
