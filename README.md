@@ -1,5 +1,9 @@
 # Mohnish Island
 
+[![License: MIT](https://img.shields.io/github/license/mohnish-ydv/mohnish-island)](https://github.com/mohnish-ydv/mohnish-island/blob/main/LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/mohnish-ydv/mohnish-island)](https://github.com/mohnish-ydv/mohnish-island/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/mohnish-ydv/mohnish-island/total)](https://github.com/mohnish-ydv/mohnish-island/releases/latest)
+
 A Dynamic Island-style live activity pill for Android. A small black pill
 sits at the top of your screen and shows what is happening right now -
 music, charging, calls, timers, navigation, downloads and more. Tap it
@@ -34,7 +38,7 @@ feature unlocked, no ads, no account, no tracking.
 **Live cards** (tap the pill to open, swipe to switch):
 
 - **Music** - album art, play/pause, next/previous, wavy seek bar
-- **Charging** - battery level with perimeter arc, real watts/volts,
+- **Charging** - battery level with perimeter arc, live watts/volts,
   temperature, time to full
 - **Notifications** - read and reply inline, swipe away; optionally hide
   the phone's own banner so only the island shows. Only fresh messages
@@ -79,6 +83,8 @@ There is no Play Store release yet. Download the latest APK from the
 [**Releases page**](https://github.com/mohnish-ydv/mohnish-island/releases/latest)
 and install it, or build it yourself below.
 
+Get it on Obtainium: add https://github.com/mohnish-ydv/mohnish-island in the Obtainium app for automatic update notifications.
+
 > **Upgrading from an older build?** From **v4.2.12** onward, official
 > releases are signed with the project's release key. If you installed
 > an older debug-signed build (v4.2.11 or earlier), Android will not
@@ -103,6 +109,17 @@ Or add it manually:
 Obtainium then checks GitHub Releases for new versions. The same
 one-time uninstall note above applies if you are coming from an older
 debug-signed build.
+
+## Updating
+
+Always install the latest release: https://github.com/mohnish-ydv/mohnish-island/releases/latest
+
+Older versions may contain bugs that are already fixed. Mohnish Island has no INTERNET permission, so it cannot check for updates by itself. Two easy ways to stay current:
+
+- Obtainium: install Obtainium, tap Add App, paste https://github.com/mohnish-ydv/mohnish-island and you will get a notification whenever a new release is published.
+- GitHub: watch this repository (Watch > Custom > Releases) to get release emails.
+
+Installing a newer APK over the old one keeps your settings.
 
 ## Permissions, in simple words
 
