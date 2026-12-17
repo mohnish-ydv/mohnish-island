@@ -2853,8 +2853,8 @@ object StackScrollLogic {
 /** One gesture arbiter for card + slider (FIX424-STACK-SCROLL §2.4). */
 object GestureArbiter {
     enum class Lock { NONE, VERTICAL, HORIZONTAL }
-    const val RATIO = 1.25f
-    const val FORCE_SLOP_MULTIPLE = 2f
+    const val RATIO = 1.15f
+    const val FORCE_SLOP_MULTIPLE = 1.6f
 
     fun lock(dx: Float, dy: Float, slop: Float): Lock {
         val adx = abs(dx); val ady = abs(dy)
@@ -4906,7 +4906,9 @@ object ReplyLayoutLogic {
     fun plan(
         condensed: Boolean, isCall: Boolean, callState: String,
         bubbleVisualLines: Int, secondaryActionCount: Int,
-        hasReply: Boolean, hasChoices: Boolean = false
+        hasReply: Boolean, hasChoices: Boolean = false,
+        expanded: Boolean = false, fullLines: Int = 0,
+        canExpand: Boolean = false, replyFieldOpen: Boolean = true
     ): Plan {
         if (condensed) return Plan(80, 1, 1, false, 0, false)
         if (isCall) {
@@ -4915,24 +4917,50 @@ object ReplyLayoutLogic {
                 0, 0, false, 0, false
             )
         }
-        val bothRows = secondaryActionCount > 0 && (hasReply || hasChoices)
-        // Compact (v4.2.22): max 2 bubble lines, tight rows.
-        // WhatsApp both-rows 260 -> ~204dp, YouTube 200 -> ~154dp.
-        val lines = bubbleVisualLines.coerceIn(0, 2)
+        // v4.2.23: 2 lines default, chevron expands to full text;
+        // icon action row (48dp targets), reply field only when
+        // opened (or no actions). Compact by icons, not by
+        // shrinking buttons (owner).
+        val baseLines = bubbleVisualLines.coerceIn(0, 2)
+        val lines = if (expanded) {
+            fullLines.coerceIn(baseLines, 12)
+        } else baseLines
+        val showReply = hasReply && !hasChoices && replyFieldOpen
         val height = 50 +
             (if (lines > 0) 6 + 16 + 18 * lines else 0) +
-            (if (secondaryActionCount > 0) 46 else 0) +
-            (if (hasReply || hasChoices) 50 else 0)
+            (if (canExpand && lines > 0) 26 else 0) +
+            (if (secondaryActionCount > 0) 56 else 0) +
+            (if (showReply) 52 else 0) +
+            (if (hasChoices) 50 else 0)
         return Plan(
             heightDp = maxOf(84, height),
             bubbleMaxLines = lines,
-            bubbleEntryMaxLines = if (bothRows) 1 else 2,
+            bubbleEntryMaxLines = if (expanded) 6 else 1,
             showActionRow = secondaryActionCount > 0,
             actionRowCount = secondaryActionCount,
-            showReplyBar = hasReply && !hasChoices,
+            showReplyBar = showReply,
             showChoiceRow = hasChoices
         )
     }
+
+    /** Full-text visual lines for expanded message (v4.2.23). */
+    fun fullVisualLines(groupedEntries: List<String>, plainText: String): Int {
+        if (groupedEntries.isNotEmpty()) {
+            return groupedEntries.sumOf { entry ->
+                if (entry.isBlank()) 0
+                else ((entry.length + 31) / 32).coerceAtLeast(1)
+            }.coerceIn(1, 12)
+        }
+        if (plainText.isBlank()) return 0
+        val byChars = (plainText.length + 31) / 32
+        val byNewlines = plainText.count { it == '\n' } + 1
+        return maxOf(byChars, byNewlines).coerceIn(1, 12)
+    }
+
+    /** Chevron needed when text truncates at 2 lines. */
+    fun canExpand(groupedEntries: List<String>, plainText: String): Boolean =
+        fullVisualLines(groupedEntries, plainText) > 2 ||
+            groupedEntries.size > 2
 }
 
 /** Novelty proof (FIX426-A §5.3): only NEW_MESSAGE may resurrect. */

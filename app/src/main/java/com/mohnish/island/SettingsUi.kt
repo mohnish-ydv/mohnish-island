@@ -76,6 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -222,7 +223,7 @@ enum class Page {
     ACTION_SINGLE, ACTION_LONG, APP_PICKER, NOTIFICATIONS, NOTIF_APPS,
     CAPSULE, CALIBRATION, PROFILE_PORTRAIT, PROFILE_LANDSCAPE,
     PROFILE_UNFOLDED_PORTRAIT, PROFILE_UNFOLDED_LANDSCAPE, BLUETOOTH,
-    PROGRESS_APPS, ACCESSIBILITY_WHY
+    PROGRESS_APPS, ACCESSIBILITY_WHY, COMMUNITIES
 }
 
 
@@ -236,7 +237,7 @@ private fun tabFor(page: Page): Int = when (page) {
     Page.ACTION_SINGLE, Page.ACTION_LONG, Page.APP_PICKER -> 1
     Page.SUPPORTED, Page.PROGRESS_APPS, Page.CAPSULE,
     Page.BLUETOOTH -> 2
-    Page.ADVANCED, Page.HELP -> 3
+    Page.ADVANCED, Page.HELP, Page.COMMUNITIES -> 3
 }
 
 @Composable
@@ -460,8 +461,10 @@ fun SettingsRoot() {
             ) { navigate(it) }
             Page.ADVANCED -> AdvancedPage(
                 refresh, onBack = { goBack() },
-                onHelp = { navigate(Page.HELP) }
+                onHelp = { navigate(Page.HELP) },
+                onCommunities = { navigate(Page.COMMUNITIES) }
             )
+            Page.COMMUNITIES -> CommunitiesPage(onBack = { goBack() })
             Page.HELP -> HelpPage(
                 onBack = { goBack() },
                 onWhyAccessibility = { whyFromHelp = true; navigate(Page.ACCESSIBILITY_WHY) }
@@ -565,7 +568,7 @@ private fun TelegramJoinPopup() {
     BackHandler(enabled = true) { if (canDismiss) dismiss() }
     Box(
         Modifier.fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.55f))
+            .background(Color.Black.copy(alpha = 0.72f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -574,7 +577,20 @@ private fun TelegramJoinPopup() {
     ) {
         Column(
             Modifier.padding(horizontal = 28.dp).fillMaxWidth()
-                .clip(RoundedCornerShape(26.dp)).glassSurface()
+                .shadow(28.dp, RoundedCornerShape(28.dp))
+                .clip(RoundedCornerShape(28.dp))
+                .background(
+                    if (LocalSettingsPalette.current.dark) {
+                        Color(0xFF171C26)
+                    } else Color.White
+                )
+                .border(
+                    1.dp,
+                    if (LocalSettingsPalette.current.dark) {
+                        Color.White.copy(alpha = 0.16f)
+                    } else Color.Black.copy(alpha = 0.08f),
+                    RoundedCornerShape(28.dp)
+                )
                 .clickable(
                     interactionSource = remember {
                         MutableInteractionSource()
@@ -584,6 +600,14 @@ private fun TelegramJoinPopup() {
                 .padding(22.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            Box(
+                Modifier.size(56.dp).clip(CircleShape)
+                    .background(Color(0xFF229ED9)),
+                contentAlignment = Alignment.Center
+            ) {
+                GlyphIcon(Glyph.SEND, Color.White, 26.dp)
+            }
+            Spacer(Modifier.height(14.dp))
             Text(
                 "Join Telegram", fontSize = 20.sp,
                 fontWeight = FontWeight.Bold, color = SettingsText
@@ -1306,6 +1330,46 @@ fun AccessibilityWhyPage(onBack: () -> Unit) {
     }
 }
 
+// ---------- Communities ----------
+@Composable
+fun CommunitiesPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    fun open(url: String) {
+        try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (e: Exception) { /* no browser */ }
+    }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(bottom = 28.dp)
+    ) {
+        PageHeader("Join communities", onBack = onBack)
+        SettingsCard {
+            SettingsRow(
+                "Telegram channel", "Updates + releases",
+                trailing = {
+                    GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp)
+                }
+            ) { open(TELEGRAM_URL) }
+            SettingsRow(
+                "Discussion group", "Chat + bug reports",
+                trailing = {
+                    GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp)
+                }
+            ) { open(TELEGRAM_CHAT_URL) }
+            SettingsRow(
+                "WhatsApp community", null,
+                trailing = {
+                    GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp)
+                }
+            ) { open(WHATSAPP_URL) }
+        }
+    }
+}
+
 // ---------- Help ----------
 @Composable
 fun HelpPage(onBack: () -> Unit, onWhyAccessibility: () -> Unit) {
@@ -1354,63 +1418,9 @@ fun HelpPage(onBack: () -> Unit, onWhyAccessibility: () -> Unit) {
                 "Something broken?",
                 "Advanced → Share diagnostics, and send the file."
             )
-            SettingsRow(
-                "Join Telegram", null,
-                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
-            ) {
-                try {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(TELEGRAM_URL))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                } catch (e: Exception) { /* no browser */ }
-            }
-            SettingsRow(
-                "Discussion group", null,
-                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
-            ) {
-                try {
-                    context.startActivity(
-                        Intent(
-                            Intent.ACTION_VIEW,
-                            Uri.parse(TELEGRAM_CHAT_URL)
-                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                } catch (e: Exception) { /* no browser */ }
-            }
-            SettingsRow(
-                "WhatsApp community", null,
-                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
-            ) {
-                try {
-                    context.startActivity(
-                        Intent(
-                            Intent.ACTION_VIEW, Uri.parse(WHATSAPP_URL)
-                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                } catch (e: Exception) { /* no browser */ }
-            }
-            SettingsRow(
-                "Check for update", null,
-                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
-            ) {
-                // No INTERNET permission by design: browser check.
-                try {
-                    context.startActivity(
-                        Intent(
-                            Intent.ACTION_VIEW,
-                            Uri.parse(GITHUB_RELEASES_URL)
-                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                } catch (e: Exception) { /* no browser */ }
-            }
             HelpItem(
                 "Auto-update",
                 "Add this app in Obtainium for automatic updates."
-            )
-            HelpItem(
-                "Open Source Credits",
-                "Liquid Glass engine by Kyant0 (Apache-2.0)"
             )
         }
     }
@@ -1787,7 +1797,10 @@ fun AppearancePage(refresh: Int, onBack: () -> Unit, navigate: (Page) -> Unit) {
 
 // ---------- Advanced ----------
 @Composable
-fun AdvancedPage(refresh: Int, onBack: () -> Unit, onHelp: () -> Unit) {
+fun AdvancedPage(
+    refresh: Int, onBack: () -> Unit, onHelp: () -> Unit,
+    onCommunities: () -> Unit = {}
+) {
     val context = LocalContext.current
     var swipeStop by remember(refresh) { mutableStateOf(Prefs.swipeToStop) }
     var burnIn by remember(refresh) { mutableStateOf(Prefs.burnInEnabled) }
@@ -1843,6 +1856,24 @@ fun AdvancedPage(refresh: Int, onBack: () -> Unit, onHelp: () -> Unit) {
                 }
             }
             SettingsRow("Share diagnostics") { DiagLog.share(context) }
+            SettingsRow(
+                "Check for update", null,
+                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
+            ) {
+                // No INTERNET permission by design: browser check.
+                try {
+                    context.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse(GITHUB_RELEASES_URL)
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (e: Exception) { /* no browser */ }
+            }
+            SettingsRow(
+                "Join communities", null,
+                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
+            ) { onCommunities() }
             SettingsRow("Help") { onHelp() }
         }
     }

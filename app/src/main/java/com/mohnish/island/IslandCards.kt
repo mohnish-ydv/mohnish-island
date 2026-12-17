@@ -19,6 +19,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -66,6 +67,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1262,7 +1265,9 @@ internal fun liveClockText(card: CardData): String =
  */
 @Composable
 fun ScreenRecordingCard(card: CardData, condensed: Boolean) {
-    val context = LocalContext.current
+    // v4.2.23 Dynamic Motion layout (owner video): compact black
+    // card, red dot + time + label left, pause + stop circles
+    // right. Real pause/end routes unchanged.
     var tick by remember(card.id) { mutableLongStateOf(0L) }
     LaunchedEffect(card.id) {
         while (true) {
@@ -1276,140 +1281,104 @@ fun ScreenRecordingCard(card: CardData, condensed: Boolean) {
             liveAnchorMs(card)
         )
     }
-
     val pendingVerb = card.extra["pendingVerb"] ?: ""
     fun onToggle() {
         if (card.isPreview) return
-        RecordingControlHub.onControlTap(
-            if (paused) "resume" else "pause"
-        )
+        RecordingControlHub.onControlTap(if (paused) "resume" else "pause")
     }
     fun onEnd() {
         if (card.isPreview) return
         RecordingControlHub.onControlTap("end")
     }
-
     CardShell(card, condensed) {
         Box(
             Modifier.fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFF1A0B10), Color(0xFF0C1017))
-                    )
-                )
+                .background(Color.Black)
                 .border(
                     1.dp, Color.White.copy(alpha = 0.08f),
                     RoundedCornerShape(Tokens.CARD_RADIUS_DP.dp)
                 )
         )
-        if (condensed) {
-            Row(
-                Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PulsingDot(
-                    Color(0xFFFF3B30), size = 7.dp, periodMs = 1200,
-                    active = !paused
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "Screen recording",
-                        style = cardText(12f, FontWeight.SemiBold, Color(0xFFFF6878)),
-                        maxLines = 1, softWrap = false
-                    )
-                    RollingTimeText(
-                        text = ElapsedAnchorLogic.formatCard(displayMs),
-                        fontSize = 26f
-                    )
-                }
-                CircleButton(
-                    if (paused) Glyph.PLAY else Glyph.PAUSE,
-                    size = 44.dp,
-                    bg = Color(0xFF2C3242),
-                    id = "recording_pause_resume"
-                ) { onToggle() }
-                Spacer(Modifier.width(8.dp))
-                CircleButton(
-                    Glyph.STOP, size = 44.dp,
-                    bg = Color(0xFF5A1620),
-                    id = "recording_end"
-                ) { onEnd() }
-            }
-        } else {
-            Column(
-                Modifier.fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 16.dp)
-            ) {
+        Row(
+            Modifier.fillMaxSize()
+                .padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PulsingDot(
-                        Color(0xFFFF3B30), size = 7.dp, periodMs = 1200,
-                        active = !paused
+                        Color(0xFFFF3B30), size = 7.dp,
+                        periodMs = 1200, active = !paused
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "Screen recording",
-                        style = cardText(
-                            13f, FontWeight.SemiBold, Color(0xFFFF6878)
-                        ),
-                        maxLines = 1, softWrap = false
-                    )
-                    if (paused) {
-                        Spacer(Modifier.width(8.dp))
-                        Box(
-                            Modifier.height(22.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(Color.White.copy(alpha = 0.08f))
-                                .padding(horizontal = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                "Paused",
-                                style = cardText(
-                                    11f, FontWeight.SemiBold,
-                                    Color(0xFFFFC107)
-                                ),
-                                maxLines = 1, softWrap = false
-                            )
-                        }
-                    }
-                }
-                Box(
-                    Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart
-                ) {
+                    Spacer(Modifier.width(7.dp))
                     Box(
                         Modifier.graphicsLayer {
                             alpha = if (paused) 0.65f else 1f
                         }
                     ) {
                         RollingTimeText(
-                            text = ElapsedAnchorLogic.formatCard(displayMs),
-                            fontSize = 38f
+                            text = ElapsedAnchorLogic
+                                .formatCard(displayMs),
+                            fontSize = if (condensed) 17f else 19f
+                        )
+                    }
+                    if (paused) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Paused",
+                            style = cardText(
+                                11f, FontWeight.SemiBold,
+                                Color(0xFFFFC107)
+                            ),
+                            maxLines = 1, softWrap = false
                         )
                     }
                 }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    PillActionButton(
-                        if (pendingVerb == "pause" ||
-                            pendingVerb == "resume"
-                        ) "…" else if (paused) "Resume" else "Pause",
-                        Modifier.weight(1f),
-                        glyph = if (paused) Glyph.PLAY else Glyph.PAUSE,
-                        bg = Color(0xFF1E2735), height = 48.dp,
-                        id = "recording_pause_resume"
-                    ) { onToggle() }
-                    PillActionButton(
-                        if (pendingVerb == "end") "…" else "End",
-                        Modifier.weight(1f),
-                        glyph = Glyph.STOP,
-                        bg = Color(0xFF5A1620), height = 48.dp,
-                        id = "recording_end"
-                    ) { onEnd() }
-                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "Screen Recording",
+                    style = cardText(
+                        13f, FontWeight.Medium,
+                        Color.White.copy(alpha = 0.85f)
+                    ),
+                    maxLines = 1, softWrap = false
+                )
+            }
+            val btn = if (condensed) 42.dp else 48.dp
+            CircleButton(
+                if (paused) Glyph.PLAY else Glyph.PAUSE,
+                size = btn, bg = Color(0xFF2C3242),
+                id = "recording_pause_resume"
+            ) { onToggle() }
+            Spacer(Modifier.width(10.dp))
+            // Stop: red square in white ring (reference).
+            val stopInteraction = remember { MutableInteractionSource() }
+            Box(
+                Modifier.size(btn)
+                    .pressScale(stopInteraction)
+                    .clip(CircleShape)
+                    .background(Color.Black)
+                    .border(2.dp, Color.White, CircleShape)
+                    .noRippleClick("recording_end", stopInteraction) {
+                        onEnd()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    Modifier.size(if (condensed) 13.dp else 15.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xFFFF3B30))
+                )
+            }
+            if (pendingVerb.isNotEmpty()) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "…",
+                    style = cardText(
+                        14f, FontWeight.Bold,
+                        Color.White.copy(alpha = 0.7f)
+                    )
+                )
             }
         }
     }
@@ -2368,7 +2337,7 @@ fun VolumeCard(card: CardData) {
                     }
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(10.dp))
             WavySlider(
                 fraction = card.progress.coerceIn(0f, 1f),
                 active = false,
@@ -2471,7 +2440,7 @@ fun BrightnessCard(card: CardData) {
                     }
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(10.dp))
             WavySlider(
                 fraction = card.progress.coerceIn(0f, 1f),
                 active = false,
@@ -3227,7 +3196,11 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                 ) {
                     if (grouped != null) {
                         Column {
-                            grouped.split("\n").forEach { line ->
+                            (if (card.id in IslandState.state.value
+                                .expandedMessageIds
+                            ) grouped.split("\n")
+                            else grouped.split("\n").takeLast(2)
+                            ).forEach { line ->
                                 val sender = line.substringBefore(
                                     ": ", ""
                                 )
@@ -3272,11 +3245,48 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                 Spacer(Modifier.weight(1f))
             }
 
+            // Expand chevron (v4.2.23, Dynamic Motion style):
+            // full message readable in island, no app open.
+            val groupedEntries = grouped?.split("\n") ?: emptyList()
+            if (ReplyLayoutLogic.canExpand(groupedEntries, bubbleText) &&
+                plan.bubbleMaxLines > 0
+            ) {
+                val expandedMsg = card.id in
+                    IslandState.state.collectAsState().value
+                        .expandedMessageIds
+                val chevRotation by animateFloatAsState(
+                    if (expandedMsg) 180f else 0f,
+                    spring(dampingRatio = 0.8f, stiffness = 400f),
+                    label = "msgChevron"
+                )
+                Box(
+                    Modifier.fillMaxWidth().height(26.dp)
+                        .noRippleClick("msg_expand") {
+                            IslandState.toggleMessageExpanded(card.id)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        Modifier.graphicsLayer {
+                            rotationZ = chevRotation
+                        }
+                    ) {
+                        GlyphIcon(
+                            Glyph.CHEVRON_DOWN,
+                            Color.White.copy(alpha = 0.65f), 20.dp
+                        )
+                    }
+                }
+            }
+
             if (plan.showActionRow && otherActions.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
+                // Icon actions (v4.2.23): compact by icons, 48dp
+                // targets kept. Unknown kinds keep a text pill.
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     otherActions.forEach { action ->
                         val kind = ActionMatch.classify(
@@ -3290,78 +3300,130 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                         val actionInteraction = remember(action.label) {
                             MutableInteractionSource()
                         }
-                        val actionBg by animateColorAsState(
-                            (if (danger) Color(0xFFD93025)
-                            else accent).copy(alpha = 0.15f),
-                            tween(240, easing = FastOutSlowIn),
-                            label = "actionPillBg"
-                        )
-                        val actionBorder by animateColorAsState(
-                            (if (danger) Color(0xFFD93025)
-                            else accent).copy(alpha = 0.35f),
-                            tween(240, easing = FastOutSlowIn),
-                            label = "actionPillBorder"
-                        )
-                        Row(
-                            Modifier.height(40.dp)
-                                .then(
-                                    if (otherActions.size == 1) {
-                                        Modifier.widthIn(min = 132.dp)
-                                    } else Modifier.weight(1f)
-                                )
-                                .pressScale(actionInteraction)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(actionBg)
-                                .border(
-                                    1.dp, actionBorder,
-                                    RoundedCornerShape(22.dp)
-                                )
-                                .noRippleClick(
-                                    "notif_action", actionInteraction
-                                ) {
-                                    if (card.isPreview) {
-                                        IslandState.removeCard(card.id)
-                                    } else {
-                                        fireAction(
-                                            context, action, card.id
-                                        )
-                                    }
-                                }
-                                .padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                        val glyph = when (kind) {
+                            ActionMatch.Kind.READ -> Glyph.CHECK
+                            ActionMatch.Kind.MUTE,
+                            ActionMatch.Kind.UNMUTE -> Glyph.MUTE
+                            ActionMatch.Kind.REPLY -> Glyph.REPLY
+                            ActionMatch.Kind.DELETE -> Glyph.CLOSE
+                            else -> null
+                        }
+                        if (glyph != null ||
+                            kind == ActionMatch.Kind.ARCHIVE
                         ) {
-                            when (kind) {
-                                ActionMatch.Kind.READ -> {
-                                    GlyphIcon(Glyph.CHECK, pillAccent, 15.dp)
-                                    Spacer(Modifier.width(5.dp))
+                            Box(
+                                Modifier.size(48.dp)
+                                    .pressScale(actionInteraction)
+                                    .clip(CircleShape)
+                                    .background(
+                                        (if (danger) Color(0xFFD93025)
+                                        else accent)
+                                            .copy(alpha = 0.16f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        (if (danger) Color(0xFFD93025)
+                                        else accent)
+                                            .copy(alpha = 0.35f),
+                                        CircleShape
+                                    )
+                                    .semantics {
+                                        contentDescription = action.label
+                                    }
+                                    .noRippleClick(
+                                        "notif_action", actionInteraction
+                                    ) {
+                                        if (card.isPreview) {
+                                            IslandState.removeCard(card.id)
+                                        } else {
+                                            fireAction(
+                                                context, action, card.id
+                                            )
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (kind == ActionMatch.Kind.ARCHIVE) {
+                                    ArchiveGlyph(pillAccent, 20.dp)
+                                } else if (glyph != null) {
+                                    GlyphIcon(glyph, pillAccent, 20.dp)
                                 }
-                                ActionMatch.Kind.MUTE,
-                                ActionMatch.Kind.UNMUTE -> {
-                                    GlyphIcon(Glyph.MUTE, pillAccent, 15.dp)
-                                    Spacer(Modifier.width(5.dp))
-                                }
-                                ActionMatch.Kind.REPLY -> {
-                                    GlyphIcon(Glyph.REPLY, pillAccent, 15.dp)
-                                    Spacer(Modifier.width(5.dp))
-                                }
-                                ActionMatch.Kind.ARCHIVE -> {
-                                    ArchiveGlyph(pillAccent, 15.dp)
-                                    Spacer(Modifier.width(5.dp))
-                                }
-                                ActionMatch.Kind.DELETE -> {
-                                    GlyphIcon(Glyph.CLOSE, pillAccent, 14.dp)
-                                    Spacer(Modifier.width(5.dp))
-                                }
-                                else -> Unit
                             }
-                            Text(
-                                action.label,
-                                style = cardText(
-                                    13.5f, FontWeight.SemiBold, pillAccent
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        } else {
+                            Row(
+                                Modifier.height(48.dp)
+                                    .pressScale(actionInteraction)
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(
+                                        accent.copy(alpha = 0.16f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        accent.copy(alpha = 0.35f),
+                                        RoundedCornerShape(24.dp)
+                                    )
+                                    .noRippleClick(
+                                        "notif_action", actionInteraction
+                                    ) {
+                                        if (card.isPreview) {
+                                            IslandState.removeCard(card.id)
+                                        } else {
+                                            fireAction(
+                                                context, action, card.id
+                                            )
+                                        }
+                                    }
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment =
+                                    Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    action.label,
+                                    style = cardText(
+                                        13.5f, FontWeight.SemiBold,
+                                        pillAccent
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    // Reply icon opens inline field (height grows).
+                    if (replyAction != null && !plan.showChoiceRow) {
+                        val replyOpen = card.id in
+                            IslandState.state.collectAsState().value
+                                .replyOpenIds
+                        val replyInteraction = remember {
+                            MutableInteractionSource()
+                        }
+                        Box(
+                            Modifier.size(48.dp)
+                                .pressScale(replyInteraction)
+                                .clip(CircleShape)
+                                .background(
+                                    if (replyOpen) accent
+                                    else accent.copy(alpha = 0.16f)
+                                )
+                                .border(
+                                    1.dp, accent.copy(alpha = 0.35f),
+                                    CircleShape
+                                )
+                                .semantics {
+                                    contentDescription = "Reply"
+                                }
+                                .noRippleClick(
+                                    "reply_open", replyInteraction
+                                ) {
+                                    IslandState.toggleReplyOpen(card.id)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            GlyphIcon(
+                                Glyph.REPLY,
+                                if (replyOpen) Color(0xFF06281A)
+                                else accentLight,
+                                20.dp
                             )
                         }
                     }

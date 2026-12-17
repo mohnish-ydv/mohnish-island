@@ -11,14 +11,14 @@ enum class CardType(val key: String, val heightDp: Int, val condensedDp: Int) {
     NAVIGATION("navigation", 219, 112),
     FLASHLIGHT("flashlight", 140, 140),
     CLOCK("clock", 148, 148),
-    SCREEN_RECORDING("screen_recording", 164, 112),
+    SCREEN_RECORDING("screen_recording", 92, 80),
     CHARGING("charging", 148, 148),
-    SPORTS("sports_score", 336, 112),
-    VOICE("voice_recorder", 135, 112),
-    PROGRESS("progress_indication", 166, 118),
-    UNINSTALL("app_uninstalled", 148, 112),
-    VOLUME("volume", 132, 132),
-    BRIGHTNESS("brightness", 132, 132),
+    SPORTS("sports_score", 306, 112),
+    VOICE("voice_recorder", 124, 104),
+    PROGRESS("progress_indication", 150, 112),
+    UNINSTALL("app_uninstalled", 132, 104),
+    VOLUME("volume", 118, 118),
+    BRIGHTNESS("brightness", 118, 118),
     WIDGET("widget", 183, 183);
 
     companion object {
@@ -232,7 +232,7 @@ fun cardHeightDp(card: CardData, condensed: Boolean): Int {
     if (card.type == CardType.SCREEN_RECORDING) {
         // v4.2.8 direct Pause/Resume + End (no Open controls):
         // fixed heights, no route-dependent button sets.
-        return if (condensed) 112 else 164
+        return if (condensed) 80 else 92
     }
     if (card.type == CardType.NAVIGATION) {
         if (condensed) return 112
@@ -290,15 +290,22 @@ fun replyPlanFor(card: CardData, condensed: Boolean): ReplyLayoutLogic.Plan {
     val selection = replySelectionFor(card)
     val grouped = card.extra["msgLines"]?.takeIf { it.isNotBlank() }
         ?.split("\n") ?: emptyList()
+    val plain = card.body.ifBlank { card.subtitle }
+    val state = IslandState.state.value
     return ReplyLayoutLogic.plan(
         condensed = condensed,
         isCall = card.extra["call"] == "true",
         callState = card.extra["callState"] ?: "",
         bubbleVisualLines = ReplyLayoutLogic.bubbleVisualLines(
-            grouped, card.body.ifBlank { card.subtitle }
+            grouped, plain
         ),
         secondaryActionCount = selection.secondaryIndices.size,
         hasReply = selection.replyIndex != null,
-        hasChoices = selection.choiceMode
+        hasChoices = selection.choiceMode,
+        expanded = card.id in state.expandedMessageIds,
+        fullLines = ReplyLayoutLogic.fullVisualLines(grouped, plain),
+        canExpand = ReplyLayoutLogic.canExpand(grouped, plain),
+        replyFieldOpen = selection.secondaryIndices.isEmpty() ||
+            card.id in state.replyOpenIds
     )
 }

@@ -33,7 +33,11 @@ data class IslandUiState(
      *  id + session identity. Hoisted here so slider/scroll/root can
      *  close it; tick resets the 4s timeout on touch. */
     val revealedCardKey: String? = null,
-    val revealTouchTick: Int = 0
+    val revealTouchTick: Int = 0,
+    /** Message cards expanded to full text (v4.2.23 chevron). */
+    val expandedMessageIds: Set<String> = emptySet(),
+    /** Message cards with inline reply field open (v4.2.23). */
+    val replyOpenIds: Set<String> = emptySet()
 ) {
     /** Merged view, priority order (Prefs.cardOrder). */
     val cards: List<CardData>
@@ -76,6 +80,23 @@ object IslandState {
     private var capsuleRunnable: Runnable? = null
     private var lastGuardLogAtMs: Long = 0L
     private val pendingRemovals = mutableSetOf<String>()
+
+    fun toggleMessageExpanded(id: String) {
+        _state.update {
+            it.copy(expandedMessageIds =
+                if (id in it.expandedMessageIds) {
+                    it.expandedMessageIds - id
+                } else it.expandedMessageIds + id)
+        }
+    }
+
+    fun toggleReplyOpen(id: String) {
+        _state.update {
+            it.copy(replyOpenIds =
+                if (id in it.replyOpenIds) it.replyOpenIds - id
+                else it.replyOpenIds + id)
+        }
+    }
 
     /** OverlayController hooks this: card arrival re-shows a GONE window. */
     @Volatile var onStateChanged: (() -> Unit)? = null

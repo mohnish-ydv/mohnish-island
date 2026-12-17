@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
@@ -1806,7 +1807,8 @@ private fun IslandRoot() {
                             stackScrollState,
                             enabled = expandedTarget && s >= 0.99f &&
                                 state.sheet == null &&
-                                state.replyCardId == null
+                                state.replyCardId == null &&
+                                !CardDragState.dragging
                         )
                 ) {
                     displayCards.forEachIndexed { index, (card, condensed, isExiting) ->
@@ -2579,6 +2581,12 @@ private fun StableIslandCard(
 
 private enum class SwipePhase { IDLE, DRAGGING, EXITING, COLLAPSING }
 
+/** True while a stack card is horizontal-dragging: parent scroll
+ *  disables so vertical scroll never fights the swipe (shake). */
+object CardDragState {
+    var dragging by mutableStateOf(false)
+}
+
 /**
  * Card swipe wrapper (v4.2.4, FIX424-LIVE-DISMISS + STACK-SCROLL):
  * - DIRECT_DISMISS (clearable notification): swipe either way past
@@ -2641,7 +2649,6 @@ private fun SwipeDismissCard(
     val gapDp = if (index > 0) IslandGeometry.STACK_GAP_DP else 0f
     val fullHeightDp = cardHeightDp(card, condensed) + gapDp
     val cardHeightOnlyDp = cardHeightDp(card, condensed).toFloat()
-    val offsetDp = with(density) { offsetPx.toDp().value }
     val revealOffsetPx = with(density) {
         LiveRevealLogic.REVEAL_WIDTH_DP.dp.toPx()
     }
@@ -2702,7 +2709,8 @@ private fun SwipeDismissCard(
     } else Modifier
     val glowDraw = Modifier.drawWithContent {
         drawContent()
-        val fade = glow.alpha
+        // No glow redraw while swipe-dragging: smoothness first.
+        val fade = if (CardDragState.dragging) 0f else glow.alpha
         if (fade > 0.001f) {
             val radiusPx = DragGlowLogic.RADIUS_DP.dp.toPx()
             val clipRadiusPx =
@@ -2741,7 +2749,7 @@ private fun SwipeDismissCard(
         ) {
             val anim = Animatable(offsetPx)
             anim.animateTo(
-                0f, spring(dampingRatio = 1.0f, stiffness = 400f)
+                0f, spring(dampingRatio = 0.92f, stiffness = 520f)
             ) { offsetPx = value }
         }
     }
@@ -2753,7 +2761,7 @@ private fun SwipeDismissCard(
                 val anim = Animatable(offsetPx)
                 anim.animateTo(
                     revealOffsetPx,
-                    spring(dampingRatio = 1.0f, stiffness = 400f)
+                    spring(dampingRatio = 0.92f, stiffness = 520f)
                 ) { offsetPx = value }
             }
         }
@@ -2806,7 +2814,7 @@ private fun SwipeDismissCard(
         anim.animateTo(
             targetPx,
             if (durationMs <= 0) {
-                spring(dampingRatio = 1.0f, stiffness = 400f)
+                spring(dampingRatio = 0.92f, stiffness = 520f)
             } else {
                 tween(durationMs, easing = FastOutSlowIn)
             },
@@ -2815,11 +2823,13 @@ private fun SwipeDismissCard(
     }
 
     fun springBack(velocityPx: Float = 0f) {
+        CardDragState.dragging = false
         phase = SwipePhase.IDLE
         scope.launch { animateOffsetTo(0f, 0, velocityPx) }
     }
 
     fun settleReveal(open: Boolean, velocityPx: Float = 0f) {
+        CardDragState.dragging = false
         phase = SwipePhase.IDLE
         if (open) {
             IslandState.setRevealed(revealKey)
@@ -2846,6 +2856,7 @@ private fun SwipeDismissCard(
 
     fun startDismiss(directionSign: Float, viaFling: Boolean) {
         if (phase == SwipePhase.EXITING || phase == SwipePhase.COLLAPSING) return
+        CardDragState.dragging = false
         phase = SwipePhase.EXITING
         dismissDirection = if (directionSign < 0) "left" else "right"
         dismissFling = viaFling
@@ -3014,6 +3025,7 @@ private fun SwipeDismissCard(
                                     GestureArbiter.Lock.HORIZONTAL -> {
                                         locked = true
                                         phase = SwipePhase.DRAGGING
+                                        CardDragState.dragging = true
                                         DiagLog.log(
                                             DiagLog.STATE,
                                             "gestureLock src=card dir=horizontal"
@@ -3158,9 +3170,20 @@ private fun SwipeDismissCard(
     Box(
         Modifier
             .fillMaxWidth()
-            .height(
-                (fullHeightDp * collapseFraction * heightFraction).dp
-            )
+            .layout { measurable, constraints ->
+                // collapseFraction read in layout phase only:
+                // no recomposition per collapse frame.
+                val hPx = (fullHeightDp * collapseFraction *
+                    heightFraction).dp.roundToPx()
+                val placeable = measurable.measure(
+                    constraints.copy(
+                        minHeight = hPx, maxHeight = hPx
+                    )
+                )
+                layout(placeable.width, hPx) {
+                    placeable.placeRelative(0, 0)
+                }
+            }
             .clipToBounds()
             .onGloballyPositioned {
                 wrapperPos.value = it.positionInWindow()
@@ -3174,8 +3197,7 @@ private fun SwipeDismissCard(
     ) {
         // Reveal tray behind the card (live cards only).
         if (live) {
-            val f = LiveRevealLogic.fraction(offsetDp)
-            if (f > 0.01f) {
+            run {
                 Box(
                     Modifier
                         .offset(y = gapDp.dp)
@@ -3188,30 +3210,37 @@ private fun SwipeDismissCard(
                                 .horizontalGradient(
                                     listOf(
                                         Color(0xFFFF2D55).copy(
-                                            alpha = 0.16f *
-                                                LiveRevealLogic.trayAlpha(f)
+                                            alpha = 0.16f
                                         ),
                                         Color.Transparent
                                     )
                                 )
                         )
-                        .graphicsLayer { alpha = trayFade.value },
+                        .graphicsLayer {
+                            val f = LiveRevealLogic.fraction(
+                                offsetPx / density.density
+                            )
+                            alpha = trayFade.value *
+                                LiveRevealLogic.trayAlpha(f)
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .graphicsLayer {
+                                val f = LiveRevealLogic.fraction(
+                                    offsetPx / density.density
+                                )
                                 val scale = LiveRevealLogic.trayScale(f)
                                 scaleX = scale; this.scaleY = scale
-                                translationX = with(density) {
-                                    LiveRevealLogic.trayTranslationDp(f)
-                                        .dp.toPx()
-                                }
+                                translationX =
+                                    LiveRevealLogic.trayTranslationDp(f) *
+                                        density.density
                                 alpha = LiveRevealLogic.trayAlpha(f)
                             }
                             .then(
-                                if (f > 0.5f) {
+                                if (revealOpen) {
                                     Modifier.semantics {
                                         contentDescription =
                                             "Dismiss ${card.type.key} card"
@@ -3248,8 +3277,7 @@ private fun SwipeDismissCard(
                         androidx.compose.material3.Text(
                             "Dismiss",
                             color = Color.White.copy(
-                                alpha = 0.85f *
-                                    LiveRevealLogic.labelAlpha(f)
+                                alpha = 0.85f
                             ),
                             fontFamily = IslandFont,
                             fontSize = androidx.compose.ui.unit.TextUnit(
@@ -3267,6 +3295,9 @@ private fun SwipeDismissCard(
         Box(
             Modifier.fillMaxWidth()
                 .graphicsLayer {
+                    // offsetPx read ONLY here (layer phase):
+                    // drag frames never recompose the card.
+                    val offsetDp = offsetPx / density.density
                     alpha = when {
                         phase == SwipePhase.EXITING ||
                             phase == SwipePhase.COLLAPSING ->

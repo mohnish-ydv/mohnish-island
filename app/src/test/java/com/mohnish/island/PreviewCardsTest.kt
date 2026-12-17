@@ -81,11 +81,11 @@ class PreviewCardsTest {
         )
     }
 
-    @Test fun cardHeightsMediaTallerThanNavProgress166() {
+    @Test fun cardHeightsMediaTallerThanNavProgress150() {
         assertTrue(
             CardType.MEDIA.heightDp > CardType.NAVIGATION.heightDp
         )
-        assertEquals(166, CardType.PROGRESS.heightDp)
+        assertEquals(150, CardType.PROGRESS.heightDp)
         val rest = CardData(
             type = CardType.GRAVL,
             extra = mapOf("kind" to RestTimerLogic.KIND)
