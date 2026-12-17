@@ -13,6 +13,8 @@ activities, swipe a card away to dismiss it.
 Built with Kotlin and Jetpack Compose. Free and open source - every
 feature unlocked, no ads, no account, no tracking.
 
+Community: [Telegram](https://t.me/mohnishisland) · [Discussion](https://t.me/mohnishislandchat) · [WhatsApp](https://chat.whatsapp.com/KnlAAfdBP76Aja5SGqq4MW)
+
 <p align="center">
   <a href="docs/teaser.mp4"><img src="docs/teaser-poster.jpg" width="270" alt="Watch the Mohnish Island teaser"></a>
 </p>
