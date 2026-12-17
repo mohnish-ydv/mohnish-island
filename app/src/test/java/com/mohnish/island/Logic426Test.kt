@@ -12,27 +12,28 @@ class ReplyLayout426Test {
     ) = ReplyLayoutLogic.plan(false, false, "", lines, actions, reply)
 
     @Test fun heightTableExact() {
-        // base 76; bubble 10+22+20L; actions 52; reply 60.
-        assertEquals(92, plan(0, 0, false).heightDp)
-        assertEquals(128, plan(0, 1, false).heightDp)
-        assertEquals(136, plan(0, 0, true).heightDp)
-        assertEquals(188, plan(0, 1, true).heightDp)
-        assertEquals(128, plan(1, 0, false).heightDp)
-        assertEquals(180, plan(1, 1, false).heightDp)
-        assertEquals(188, plan(1, 0, true).heightDp)
-        assertEquals(240, plan(1, 1, true).heightDp)
-        assertEquals(148, plan(2, 0, false).heightDp)
-        assertEquals(200, plan(2, 1, false).heightDp)
-        assertEquals(208, plan(2, 0, true).heightDp)
-        assertEquals(260, plan(2, 1, true).heightDp)
-        assertEquals(168, plan(3, 0, false).heightDp)
-        assertEquals(220, plan(3, 1, false).heightDp)
-        assertEquals(228, plan(3, 0, true).heightDp)
-        // Both rows cap bubble at 2 lines (never clip the bar).
-        assertEquals(260, plan(4, 2, true).heightDp)
+        // Compact v4.2.22: base 50; bubble 6+16+18L (max 2);
+        // actions 46; reply 50; min 84.
+        assertEquals(84, plan(0, 0, false).heightDp)
+        assertEquals(96, plan(0, 1, false).heightDp)
+        assertEquals(100, plan(0, 0, true).heightDp)
+        assertEquals(146, plan(0, 1, true).heightDp)
+        assertEquals(90, plan(1, 0, false).heightDp)
+        assertEquals(136, plan(1, 1, false).heightDp)
+        assertEquals(140, plan(1, 0, true).heightDp)
+        assertEquals(186, plan(1, 1, true).heightDp)
+        assertEquals(108, plan(2, 0, false).heightDp)
+        assertEquals(154, plan(2, 1, false).heightDp)
+        assertEquals(158, plan(2, 0, true).heightDp)
+        assertEquals(204, plan(2, 1, true).heightDp)
+        assertEquals(108, plan(3, 0, false).heightDp)
+        assertEquals(154, plan(3, 1, false).heightDp)
+        assertEquals(158, plan(3, 0, true).heightDp)
+        // Bubble caps at 2 lines (never clip the bar).
+        assertEquals(204, plan(4, 2, true).heightDp)
         assertEquals(2, plan(4, 2, true).bubbleMaxLines)
         assertEquals(1, plan(4, 2, true).bubbleEntryMaxLines)
-        assertEquals(92, ReplyLayoutLogic.plan(
+        assertEquals(80, ReplyLayoutLogic.plan(
             true, false, "", 3, 2, true).heightDp)
         assertEquals(190, ReplyLayoutLogic.plan(
             false, true, "ongoing", 0, 0, false).heightDp)

@@ -467,6 +467,24 @@ fun LiquidGlassToggle(
                     true
                 }
             }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(
+                            androidx.compose.ui.input.pointer
+                                .PointerEventPass.Initial
+                        )
+                        for (change in event.changes) {
+                            if ((change.pressed &&
+                                    !change.previousPressed) ||
+                                change.changedUpOrCanceled()
+                            ) {
+                                change.consume()
+                            }
+                        }
+                    }
+                }
+            }
             .then(dampedDragAnimation.modifier),
         contentAlignment = Alignment.CenterStart
     ) {

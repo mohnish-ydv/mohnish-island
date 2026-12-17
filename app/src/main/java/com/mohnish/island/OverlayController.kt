@@ -67,6 +67,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -934,9 +936,21 @@ private fun IslandRoot() {
         // ~200ms), collapse 220ms visibly faster, FastOutSlowIn,
         // zero overshoot.
         if (expandedTarget) {
-            progress.animateTo(1f, tween(AnimTokens.T_EXPAND_MS, easing = FastOutSlowIn))
+            progress.animateTo(
+                1f,
+                spring(
+                    dampingRatio = 0.88f, stiffness = 300f,
+                    visibilityThreshold = 0.001f
+                )
+            )
         } else if (progress.value > 0f) {
-            progress.animateTo(0f, tween(220, easing = FastOutSlowIn))
+            progress.animateTo(
+                0f,
+                spring(
+                    dampingRatio = 0.92f, stiffness = 420f,
+                    visibilityThreshold = 0.001f
+                )
+            )
         }
     }
 
@@ -1536,11 +1550,10 @@ private fun IslandRoot() {
         targetValue = targetExpandedHeight,
         // Add rides 260ms; remove 240ms starting 40ms after the
         // exit begins (§4). Reorder glides on the same tween.
-        animationSpec = if (exitingCards.isNotEmpty()) {
-            tween(240, delayMillis = 40, easing = FastOutSlowIn)
-        } else {
-            tween(260, easing = FastOutSlowIn)
-        },
+        animationSpec = spring(
+            dampingRatio = 0.90f, stiffness = 340f,
+            visibilityThreshold = 0.5f
+        ),
         label = "stackHeight"
     )
 
@@ -1572,7 +1585,6 @@ private fun IslandRoot() {
         expandedTopDp, t
     )
     val radiusDp = MorphMath.lerp(capsuleHeightDp / 2f, IslandGeometry.CARD_RADIUS_DP, t)
-    val dragDp = with(density) { OverlayController.dragOffsetPx.floatValue.toDp().value }
     val replying = state.replyCardId != null
     // Inline-reply glide (§11): card glides 300ms to above the
     // keyboard instead of teleporting via imePadding; IME height
@@ -1616,7 +1628,7 @@ private fun IslandRoot() {
         (screenWidthDp - widthDp) / 2f
     } else {
         centreX - widthDp / 2f +
-            (burnOffsetDp + dragDp + centreShiftDp.value) *
+            (burnOffsetDp + centreShiftDp.value) *
             (1f - t.coerceIn(0f, 1f))
     }
     val leftDp = effectiveLeftDp
@@ -1651,8 +1663,17 @@ private fun IslandRoot() {
     val contentAlpha = MorphMath.contentAlpha(s, expanding)
     // Drag affordance: content dips to 0.55 at swap threshold (§5).
     val dragThresholdDp = maxOf(pillWidthDp * 0.22f, 14f)
-    val dragDip = if (expandedTarget) 1f else {
-        PillTransitionLogic.dragContentAlpha(dragDp, dragThresholdDp)
+    // Drag dip computed in layer phase (see pill graphicsLayer).
+    val dragDip: () -> Float = {
+        if (expandedTarget) 1f else {
+            PillTransitionLogic.dragContentAlpha(
+                with(density) {
+                    OverlayController.dragOffsetPx.floatValue
+                        .toDp().value
+                },
+                dragThresholdDp
+            )
+        }
     }
     val capsuleExitAlpha = if (
         shownCapsule != null &&
@@ -1662,7 +1683,7 @@ private fun IslandRoot() {
         CapsulePolishLogic.exitContentAlphaAt(capsuleExitElapsedMs)
     } else 1f
     val pillAlpha = MorphMath.pillAlpha(s) *
-        pillContentFactor.value * dragDip * capsuleExitAlpha *
+        pillContentFactor.value * capsuleExitAlpha *
         if (PillCutoutLogic.contentVisibleAtWidth(capsuleWidthDp)) {
             1f
         } else 0f
@@ -1730,9 +1751,14 @@ private fun IslandRoot() {
             )
         }
 
+        val dragScale = 1f - t.coerceIn(0f, 1f)
         val stackModifier = Modifier.offset {
+            // Drag read in layout phase only: no recomposition
+            // per pointer move (v4.2.22 shake fix).
             IntOffset(
-                with(density) { leftDp.dp.roundToPx() },
+                with(density) { leftDp.dp.roundToPx() } +
+                    (OverlayController.dragOffsetPx.floatValue *
+                        dragScale).toInt(),
                 with(density) { effectiveTopDp.dp.roundToPx() }
             )
         }
@@ -1740,7 +1766,8 @@ private fun IslandRoot() {
             stackModifier
                 .size(widthDp.dp, heightDp.dp)
                 .shadow(
-                    MorphMath.lerp(6f, 12f, t.coerceIn(0f, 1f)).dp,
+                    if (Prefs.pureBlackIsland) 0.dp else
+                        MorphMath.lerp(6f, 12f, t.coerceIn(0f, 1f)).dp,
                     RoundedCornerShape(radiusDp.dp)
                 )
                 .clip(RoundedCornerShape(radiusDp.dp))
@@ -1807,7 +1834,12 @@ private fun IslandRoot() {
                                         )
                                         enter.animateTo(
                                             1f,
-                                            tween(240, easing = FastOutSlowIn)
+                                            spring(
+                                                dampingRatio = 0.86f,
+                                                stiffness = 320f,
+                                                visibilityThreshold =
+                                                    0.001f
+                                            )
                                         )
                                     }
                                     else -> enter.snapTo(1f)
@@ -1863,7 +1895,11 @@ private fun IslandRoot() {
                                 if (isExiting) {
                                     exitFraction.animateTo(
                                         0f,
-                                        tween(200, easing = FastOutSlowIn)
+                                        spring(
+                                            dampingRatio = 0.92f,
+                                            stiffness = 460f,
+                                            visibilityThreshold = 0.001f
+                                        )
                                     )
                                     exitingCards = exitingCards.filterNot {
                                         it.first.id == card.id
@@ -2028,7 +2064,9 @@ private fun IslandRoot() {
                             .requiredSize(
                                 capsuleWidthDp.dp, capsuleHeightDp.dp
                             )
-                            .alpha(pillAlpha)
+                            .graphicsLayer {
+                                alpha = pillAlpha * dragDip()
+                            }
                     ) {
                         when {
                             shownCapsule != null -> AnimatedContent(
@@ -2259,9 +2297,10 @@ private fun IslandRoot() {
                                     capsuleWidthDp.dp,
                                     capsuleHeightDp.dp
                                 )
-                                .alpha(
-                                    MorphMath.pillAlpha(s) * dragDip
-                                )
+                                .graphicsLayer {
+                                    alpha = MorphMath.pillAlpha(s) *
+                                        dragDip()
+                                }
                         ) {
                             val inset = PillOutlineLogic.INSET_DP.dp.toPx()
                             val path = stadiumPerimeterPath(size, inset)
@@ -2509,6 +2548,35 @@ private class DragGlowState {
     }
 }
 
+/** Equals by card identity+version so Compose can skip the
+ *  expensive card subtree when nothing about it changed. */
+@androidx.compose.runtime.Stable
+private class CardHolder(val card: CardData) {
+    override fun equals(other: Any?): Boolean =
+        other is CardHolder && other.card.id == card.id &&
+            other.card.updatedAt == card.updatedAt &&
+            other.card === card || (other is CardHolder &&
+            other.card.id == card.id &&
+            other.card.updatedAt == card.updatedAt &&
+            other.card.title == card.title &&
+            other.card.subtitle == card.subtitle &&
+            other.card.percent == card.percent &&
+            other.card.isPlaying == card.isPlaying &&
+            other.card.isOn == card.isOn &&
+            other.card.progress == card.progress &&
+            other.card.artBitmap === card.artBitmap &&
+            other.card.iconBitmap === card.iconBitmap)
+    override fun hashCode(): Int =
+        31 * card.id.hashCode() + card.updatedAt.hashCode()
+}
+
+@Composable
+private fun StableIslandCard(
+    holder: CardHolder, condensed: Boolean, isTop: Boolean
+) {
+    IslandCard(holder.card, condensed = condensed, isTop = isTop)
+}
+
 private enum class SwipePhase { IDLE, DRAGGING, EXITING, COLLAPSING }
 
 /**
@@ -2541,7 +2609,14 @@ private fun SwipeDismissCard(
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val state by IslandState.state.collectAsState()
+    // Only revealed key: collecting whole state recomposed every
+    // card on every timer/media tick (v4.2.22 shake fix).
+    val revealedCardKey by remember {
+        IslandState.state.map { it.revealedCardKey }
+            .distinctUntilChanged()
+    }.collectAsState(
+        initial = IslandState.state.value.revealedCardKey
+    )
     var offsetPx by remember(card.id) { mutableFloatStateOf(0f) }
     var collapseFraction by remember(card.id) { mutableFloatStateOf(1f) }
     var phase by remember(card.id) { mutableStateOf(SwipePhase.IDLE) }
@@ -2551,14 +2626,18 @@ private fun SwipeDismissCard(
     var dismissFling by remember(card.id) { mutableStateOf(false) }
     val velocityTracker = remember(card.id) { VelocityTracker() }
     var hapticArmed by remember(card.id) { mutableStateOf(true) }
-    var wrapperPosInWindow by remember(card.id) { mutableStateOf(Offset.Zero) }
+    // Plain holder: snapshot state here recomposed the card on
+    // every scroll/layout pass (v4.2.22 shake fix).
+    val wrapperPos = remember(card.id) {
+        object { var value: Offset = Offset.Zero }
+    }
     val exitAlpha = remember(card.id) { Animatable(1f) }
     val trayFade = remember(card.id) { Animatable(1f) }
     val direct = gesture == CardGestureLogic.Gesture.DIRECT_DISMISS
     val live = gesture == CardGestureLogic.Gesture.LIVE_REVEAL
     val revealKey = card.id + ":" +
         (card.extra["sbnKey"] ?: card.extra["liveSession"] ?: card.type.key)
-    val revealOpen = live && state.revealedCardKey == revealKey
+    val revealOpen = live && revealedCardKey == revealKey
     val gapDp = if (index > 0) IslandGeometry.STACK_GAP_DP else 0f
     val fullHeightDp = cardHeightDp(card, condensed) + gapDp
     val cardHeightOnlyDp = cardHeightDp(card, condensed).toFloat()
@@ -2831,10 +2910,10 @@ private fun SwipeDismissCard(
                     val downOnSlider = sliderRect != null &&
                         SwipeDismissLogic.downInsideSlider(
                             downX = downPos.x, downY = downPos.y,
-                            left = sliderRect.left - wrapperPosInWindow.x,
-                            top = sliderRect.top - wrapperPosInWindow.y,
-                            right = sliderRect.right - wrapperPosInWindow.x,
-                            bottom = sliderRect.bottom - wrapperPosInWindow.y,
+                            left = sliderRect.left - wrapperPos.value.x,
+                            top = sliderRect.top - wrapperPos.value.y,
+                            right = sliderRect.right - wrapperPos.value.x,
+                            bottom = sliderRect.bottom - wrapperPos.value.y,
                             pad = padPx
                         )
                     val wasOpen = revealOpen
@@ -3084,7 +3163,7 @@ private fun SwipeDismissCard(
             )
             .clipToBounds()
             .onGloballyPositioned {
-                wrapperPosInWindow = it.positionInWindow()
+                wrapperPos.value = it.positionInWindow()
             }
             .graphicsLayer {
                 alpha = cardAlpha
@@ -3237,7 +3316,7 @@ private fun SwipeDismissCard(
         ) {
             Column {
                 if (index > 0) Spacer(Modifier.height(gapDp.dp))
-                IslandCard(card, condensed = condensed, isTop = index == 0)
+                StableIslandCard(CardHolder(card), condensed, index == 0)
             }
         }
     }

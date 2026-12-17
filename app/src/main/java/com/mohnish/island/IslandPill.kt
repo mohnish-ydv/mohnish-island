@@ -135,23 +135,57 @@ fun PillContent(
     ) {
         when (card.type) {
             CardType.MEDIA -> {
+                val isYouTube =
+                    MediaCardLogic.isYouTube(card.packageName)
+                val ytRed = Color(0xFFFF2B2B)
                 LeftSlot {
-                    if (card.artBitmap != null) {
-                        Image(
-                            card.artBitmap.asImageBitmap(), null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(28.dp).clip(CircleShape)
-                        )
-                    } else {
-                        Box(
-                            Modifier.size(28.dp).clip(CircleShape)
-                                .background(Tokens.MediaLayer2),
-                            contentAlignment = Alignment.Center
-                        ) { GlyphIcon(Glyph.WAVE, Color.White, 15.dp) }
+                    Box(contentAlignment = Alignment.BottomEnd) {
+                        if (card.artBitmap != null) {
+                            Image(
+                                card.artBitmap.asImageBitmap(), null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(28.dp)
+                                    .clip(CircleShape)
+                                    .then(
+                                        if (isYouTube) Modifier.border(
+                                            1.5.dp, ytRed, CircleShape
+                                        ) else Modifier
+                                    )
+                            )
+                        } else {
+                            Box(
+                                Modifier.size(28.dp).clip(CircleShape)
+                                    .background(
+                                        if (isYouTube) ytRed
+                                        else Tokens.MediaLayer2
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                GlyphIcon(
+                                    if (isYouTube) Glyph.PLAY
+                                    else Glyph.WAVE,
+                                    Color.White, 15.dp
+                                )
+                            }
+                        }
+                        if (isYouTube && card.artBitmap != null) {
+                            Box(
+                                Modifier.size(13.dp).clip(CircleShape)
+                                    .background(ytRed),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                GlyphIcon(
+                                    Glyph.PLAY, Color.White, 8.dp
+                                )
+                            }
+                        }
                     }
                 }
                 RightSlot(centred = true, layout = layout) {
-                    EqBars(playing = card.isPlaying)
+                    EqBars(
+                        playing = card.isPlaying,
+                        color = if (isYouTube) ytRed else Color.White
+                    )
                 }
             }
             CardType.CHARGING -> {

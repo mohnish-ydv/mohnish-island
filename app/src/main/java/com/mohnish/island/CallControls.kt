@@ -622,13 +622,22 @@ object CallControlHub {
                 attempt(index + 1)
                 return
             }
-            val timeout = when (route) {
+            val timeout = when {
+                // Notification-action mute/speaker (WhatsApp):
+                // repost confirmation can lag; wait before any
+                // fallback route fires (v4.2.22).
+                route == "N" && control in setOf(
+                    CallControlLogic.Control.MUTE,
+                    CallControlLogic.Control.SPEAKER
+                ) -> 3_000L
+                else -> when (route) {
                 // Route flips take 1-3s on ColorOS; 800ms cancelled
                 // our own request before it could land.
                 "A" -> 3_000L
                 "C", "D" -> 2_500L
                 "T", "S" -> 2_500L
                 else -> 1_500L
+                }
             }
             fun check() {
                 val elapsed = SystemClock.elapsedRealtime() - startedAt

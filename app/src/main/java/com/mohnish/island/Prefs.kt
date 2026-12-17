@@ -158,6 +158,18 @@ object Prefs {
         get() = sp.getBoolean("pure_black", false)
         set(v) = sp.edit().putBoolean("pure_black", v).apply()
 
+    /** Pure black island (v4.2.22, user request): island/cards
+     *  fully black, no grey outline. Separate from settings
+     *  pure black theme. Default off = current look. */
+    var pureBlackIsland: Boolean
+        get() = sp.getBoolean("pure_black_island", false)
+        set(v) = sp.edit().putBoolean("pure_black_island", v).apply()
+
+    /** Telegram join popup shown once (v4.2.22). */
+    var telegramPopupShown: Boolean
+        get() = sp.getBoolean("telegram_popup_shown", false)
+        set(v) = sp.edit().putBoolean("telegram_popup_shown", v).apply()
+
     var showOnLockScreen: Boolean
         get() = sp.getBoolean("show_on_lock_screen", false)
         set(v) = sp.edit().putBoolean("show_on_lock_screen", v).apply()

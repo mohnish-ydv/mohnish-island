@@ -28,6 +28,7 @@ object Actions {
 
     fun run(context: Context, actionId: String) {
         val app = context.applicationContext
+        DiagLog.log(DiagLog.STATE, "tapAction run $actionId")
         when (actionId) {
             "screenshot" -> {
                 val taken = ExpressiveIslandAccessibilityService.takeScreenshot()
@@ -59,15 +60,44 @@ object Actions {
                 }
             }
             "assistant" -> {
-                val intent = Intent(Intent.ACTION_VOICE_COMMAND)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                try { app.startActivity(intent) } catch (e: Exception) {
+                // v4.2.22: ACTION_VOICE_COMMAND alone is dead on
+                // many phones (no handler / OEM assistant). Try
+                // every standard route, verify a handler exists,
+                // and say so honestly if none does.
+                val routes = listOf(
+                    Intent(Intent.ACTION_ASSIST),
+                    Intent(Intent.ACTION_VOICE_COMMAND),
+                    Intent("android.intent.action.VOICE_ASSIST"),
+                    Intent(SearchManager.INTENT_ACTION_GLOBAL_SEARCH)
+                )
+                var opened = false
+                for (route in routes) {
+                    route.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val handler = try {
+                        app.packageManager.resolveActivity(route, 0)
+                    } catch (e: Exception) { null }
+                    if (handler == null) continue
                     try {
-                        app.startActivity(
-                            Intent(SearchManager.INTENT_ACTION_GLOBAL_SEARCH)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        app.startActivity(route)
+                        opened = true
+                        DiagLog.log(
+                            DiagLog.STATE,
+                            "tapAction assistant ok via ${route.action}"
                         )
-                    } catch (e2: Exception) { /* ignore */ }
+                        break
+                    } catch (e: Exception) {
+                        DiagLog.log(
+                            DiagLog.STATE,
+                            "tapAction assistant fail ${route.action} " +
+                                e.javaClass.simpleName
+                        )
+                    }
+                }
+                if (!opened) {
+                    DiagLog.log(DiagLog.STATE, "tapAction assistant no-handler")
+                    Toast.makeText(
+                        app, "No assistant app found", Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
             "toggle_flashlight" -> FlashlightSource.toggle(app)

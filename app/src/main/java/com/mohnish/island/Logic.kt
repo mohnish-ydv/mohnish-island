@@ -4522,10 +4522,19 @@ object MessageCallLogic {
         wallNowMs: Long, elapsedNowMs: Long
     ): Long {
         if (existingAnchorMs != null && existingAnchorMs > 0) {
-            val answered = existingState == "incoming" &&
+            // v4.2.22: duration starts at ANSWER, not dial/ring.
+            // Any non-ongoing -> ongoing transition re-anchors,
+            // unless chronometer/text proves connect time.
+            val answered = existingState != "ongoing" &&
                 newState == CallState.ONGOING
             if (!answered) return existingAnchorMs
-            return elapsedNowMs
+            return when {
+                showChronometer && whenMs > 0 && whenMs <= wallNowMs ->
+                    elapsedNowMs - (wallNowMs - whenMs)
+                textOffsetMs != null && textOffsetMs > 0 ->
+                    elapsedNowMs - textOffsetMs
+                else -> elapsedNowMs
+            }
         }
         return when {
             showChronometer && whenMs > 0 && whenMs <= wallNowMs ->
@@ -4899,7 +4908,7 @@ object ReplyLayoutLogic {
         bubbleVisualLines: Int, secondaryActionCount: Int,
         hasReply: Boolean, hasChoices: Boolean = false
     ): Plan {
-        if (condensed) return Plan(92, 1, 1, false, 0, false)
+        if (condensed) return Plan(80, 1, 1, false, 0, false)
         if (isCall) {
             return Plan(
                 if (callState == "outgoing") 148 else 190,
@@ -4907,13 +4916,15 @@ object ReplyLayoutLogic {
             )
         }
         val bothRows = secondaryActionCount > 0 && (hasReply || hasChoices)
-        val lines = bubbleVisualLines.coerceIn(0, if (bothRows) 2 else 3)
-        val height = 76 +
-            (if (lines > 0) 10 + 22 + 20 * lines else 0) +
-            (if (secondaryActionCount > 0) 52 else 0) +
-            (if (hasReply || hasChoices) 60 else 0)
+        // Compact (v4.2.22): max 2 bubble lines, tight rows.
+        // WhatsApp both-rows 260 -> ~204dp, YouTube 200 -> ~154dp.
+        val lines = bubbleVisualLines.coerceIn(0, 2)
+        val height = 50 +
+            (if (lines > 0) 6 + 16 + 18 * lines else 0) +
+            (if (secondaryActionCount > 0) 46 else 0) +
+            (if (hasReply || hasChoices) 50 else 0)
         return Plan(
-            heightDp = maxOf(92, height),
+            heightDp = maxOf(84, height),
             bubbleMaxLines = lines,
             bubbleEntryMaxLines = if (bothRows) 1 else 2,
             showActionRow = secondaryActionCount > 0,
@@ -5348,7 +5359,11 @@ object CallControlLogic {
             if (pkgClass != PkgClass.PSTN &&
                 (audioMode == 3 || (audioMode == 0 && audioModeInCall))
             ) add("A")
-            if (a11yBound && pkgClass != PkgClass.PSTN) add("D")
+            // D clicks the app's own toggle: after N already
+            // fired it would toggle back (WhatsApp latency/
+            // never-applied reports, v4.2.22). Only without N.
+            if (a11yBound && pkgClass != PkgClass.PSTN &&
+                !hasNotifAction) add("D")
         }
         Control.HOLD ->
             if (holdVisible(pkgClass, state, companionCapHold, hasNotifAction)) {

@@ -23,6 +23,16 @@ object ShizukuHelper {
      *  DeadObjectException on the owner phone. */
     val shellLock = Any()
     @Volatile private var lastBindPhaseFailure = false
+
+    // Circuit breaker (v4.2.22): owner diagnostics showed
+    // bind-died/retry looping ~1s for minutes (1s battery poll
+    // re-binding a dead shell process), janking the island.
+    // After 3 consecutive bind failures, fail fast for a
+    // backoff window (30s doubling to 5min); success resets.
+    @Volatile private var consecutiveBindFailures = 0
+    @Volatile private var circuitOpenUntilMs = 0L
+    @Volatile private var circuitBackoffMs = 30_000L
+    @Volatile private var circuitLogMs = 0L
     @Volatile private var deadListenerInstalled = false
     private val deadHooks = mutableListOf<() -> Unit>()
 
@@ -74,6 +84,18 @@ object ShizukuHelper {
         context: Context, timeoutMs: Long = 4_000,
         block: (IShellService) -> T
     ): T? = synchronized(shellLock) {
+        val nowMs = System.currentTimeMillis()
+        if (nowMs < circuitOpenUntilMs) {
+            if (nowMs - circuitLogMs > 60_000) {
+                circuitLogMs = nowMs
+                DiagLog.log(
+                    DiagLog.SOURCE,
+                    "shizuku circuit open, failing fast for " +
+                        "${(circuitOpenUntilMs - nowMs) / 1000}s"
+                )
+            }
+            return@synchronized null
+        }
         // One retry on dead-object / bind timeout (v4.2.8).
         var result: T? = null
         var attempt = 0
@@ -91,6 +113,24 @@ object ShizukuHelper {
                 )
                 try { Thread.sleep(400) } catch (e: Exception) { }
             } else break
+        }
+        if (result != null || !lastBindPhaseFailure) {
+            consecutiveBindFailures = 0
+            circuitBackoffMs = 30_000L
+        } else {
+            consecutiveBindFailures++
+            if (consecutiveBindFailures >= 3) {
+                circuitOpenUntilMs =
+                    System.currentTimeMillis() + circuitBackoffMs
+                DiagLog.log(
+                    DiagLog.SOURCE,
+                    "shizuku circuit OPEN ${circuitBackoffMs / 1000}s " +
+                        "after $consecutiveBindFailures bind failures"
+                )
+                circuitBackoffMs =
+                    (circuitBackoffMs * 2).coerceAtMost(300_000L)
+                consecutiveBindFailures = 0
+            }
         }
         result
     }

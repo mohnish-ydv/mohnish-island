@@ -22,6 +22,7 @@ class GravlNotificationListenerService : NotificationListenerService() {
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private var lastTransportShownLogMs = 0L
     private val autoHide = mutableMapOf<String, Runnable>()
     private val autoHideSequences = mutableMapOf<String, Int>()
     private var autoHideCounter = 0
@@ -750,12 +751,17 @@ class GravlNotificationListenerService : NotificationListenerService() {
                 return
             }
             if (extras.containsKey("android.mediaSession")) {
-                DiagLog.log(
-                    DiagLog.NOTIF,
-                    "branch=media_transport_shown pkg=$pkg " +
-                        "music=${Prefs.integrationEnabled("media")} " +
-                        "reason=media_card_not_rendering"
-                )
+                // Throttled: transport reposts arrive ~1s apart.
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastTransportShownLogMs > 60_000) {
+                    lastTransportShownLogMs = nowMs
+                    DiagLog.log(
+                        DiagLog.NOTIF,
+                        "branch=media_transport_shown pkg=$pkg " +
+                            "music=${Prefs.integrationEnabled("media")} " +
+                            "reason=media_card_not_rendering"
+                    )
+                }
             }
         }
 

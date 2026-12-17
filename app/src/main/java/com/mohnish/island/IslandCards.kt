@@ -138,7 +138,7 @@ fun CardShell(
     Box(
         modifier.fillMaxWidth().height(cardHeightDp(card, condensed).dp)
             .clip(RoundedCornerShape(Tokens.CARD_RADIUS_DP.dp))
-            .background(bg)
+            .background(if (Prefs.pureBlackIsland) Color.Black else bg)
     ) { content() }
 }
 
@@ -284,12 +284,15 @@ fun MediaCard(card: CardData, condensed: Boolean) {
         label = "artSaturation"
     )
     CardShell(card, condensed) {
-        Box(
-            Modifier.fillMaxSize().background(Brush.verticalGradient(bandColours))
-        )
+        if (!Prefs.pureBlackIsland) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(Brush.verticalGradient(bandColours))
+            )
+        }
         // REA white overlay 12% -> 4.5% -> 2.5% (music only;
         // YouTube keeps its dark cinematic tint).
-        if (!isYouTube) {
+        if (!isYouTube && !Prefs.pureBlackIsland) {
             Box(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
@@ -301,7 +304,7 @@ fun MediaCard(card: CardData, condensed: Boolean) {
                     )
                 )
             )
-        } else {
+        } else if (!Prefs.pureBlackIsland) {
             // Soft red glow top-left, tasteful accent.
             Box(
                 Modifier.fillMaxSize().background(
@@ -2754,11 +2757,11 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
         if (condensed) {
             Row(
                 Modifier.fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
                     .noRippleClick("notif_open") { openApp() },
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AvatarBadge(card, 44.dp)
+                AvatarBadge(card, 36.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -2806,7 +2809,7 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
 
         Column(
             Modifier.fillMaxSize()
-                .padding(horizontal = 18.dp, vertical = 14.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             // Header: avatar + name/meta, ghost chevron top-right.
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2821,7 +2824,7 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                             isCall && callState == "incoming" -> 64.dp
                             isCall && callState == "ongoing" -> 56.dp
                             isCall -> 52.dp
-                            else -> 48.dp
+                            else -> 40.dp
                         },
                         pulseRing = isCall && callState == "incoming"
                     )
@@ -3194,7 +3197,7 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                 ?.takeIf { it.isNotBlank() }
             val bubbleText = grouped ?: card.body.ifBlank { card.subtitle }
             if (bubbleText.isNotBlank() && plan.bubbleMaxLines > 0) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(6.dp))
                 Box(
                     Modifier.fillMaxWidth()
                         .weight(1f, fill = false)
@@ -3220,7 +3223,7 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                                 ).show()
                             }
                         )
-                        .padding(horizontal = 14.dp, vertical = 11.dp)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     if (grouped != null) {
                         Column {
@@ -3245,9 +3248,9 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                                         append(rest)
                                     },
                                     style = cardText(
-                                        15f, FontWeight.Medium,
+                                        14f, FontWeight.Medium,
                                         Color.White.copy(alpha = 0.96f)
-                                    ).copy(lineHeight = 20.sp),
+                                    ).copy(lineHeight = 18.sp),
                                     maxLines = plan.bubbleEntryMaxLines,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -3257,9 +3260,9 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                         Text(
                             bubbleText,
                             style = cardText(
-                                15f, FontWeight.Medium,
+                                14f, FontWeight.Medium,
                                 Color.White.copy(alpha = 0.96f)
-                            ).copy(lineHeight = 20.sp),
+                            ).copy(lineHeight = 18.sp),
                             maxLines = plan.bubbleMaxLines,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -3300,7 +3303,7 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                             label = "actionPillBorder"
                         )
                         Row(
-                            Modifier.height(44.dp)
+                            Modifier.height(40.dp)
                                 .then(
                                     if (otherActions.size == 1) {
                                         Modifier.widthIn(min = 132.dp)
@@ -3389,7 +3392,7 @@ fun NotificationCard(cardIn: CardData, condensed: Boolean) {
                                 label = "choicePillBorder"
                             )
                             Row(
-                                Modifier.height(44.dp).weight(1f)
+                                Modifier.height(40.dp).weight(1f)
                                     .pressScale(choiceInteraction)
                                     .clip(RoundedCornerShape(22.dp))
                                     .background(choiceBg)
@@ -3581,7 +3584,7 @@ private fun InlineReplyField(card: CardData, action: CardAction) {
     )
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
-            Modifier.weight(1f).height(52.dp)
+            Modifier.weight(1f).height(44.dp)
                 .clip(RoundedCornerShape(26.dp))
                 .background(Color.White.copy(alpha = 0.08f))
                 .border(1.dp, borderColour, RoundedCornerShape(26.dp))
@@ -3638,7 +3641,7 @@ private fun InlineReplyField(card: CardData, action: CardAction) {
         )
         val sendInteraction = remember { MutableInteractionSource() }
         Box(
-            Modifier.size(52.dp)
+            Modifier.size(44.dp)
                 .pressScale(sendInteraction)
                 .clip(CircleShape)
                 .background(

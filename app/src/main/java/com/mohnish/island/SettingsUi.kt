@@ -24,6 +24,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import com.kyant.backdrop.Backdrop
@@ -209,6 +210,13 @@ fun Modifier.glassPill(): Modifier {
         )
 }
 
+const val TELEGRAM_URL = "https://t.me/mohnishisland"
+const val TELEGRAM_CHAT_URL = "https://t.me/mohnishislandchat"
+const val WHATSAPP_URL =
+    "https://chat.whatsapp.com/KnlAAfdBP76Aja5SGqq4MW"
+const val GITHUB_RELEASES_URL =
+    "https://github.com/mohnish-ydv/mohnish-island/releases/latest"
+
 enum class Page {
     SETUP, HOME, APPEARANCE, ADVANCED, HELP, SUPPORTED, SHORTCUTS,
     ACTION_SINGLE, ACTION_LONG, APP_PICKER, NOTIFICATIONS, NOTIF_APPS,
@@ -291,9 +299,25 @@ private fun GlassBottomNav(page: Page, backdrop: Backdrop, onTab: (Page) -> Unit
 @Composable
 fun SettingsRoot() {
     val context = LocalContext.current
-    var page by remember {
-        mutableStateOf(if (Prefs.setupComplete) Page.HOME else Page.SETUP)
+    // Page-by-page back stack (v4.2.22): system back pops one
+    // page, exits only at root. Previously no BackHandler, so
+    // back closed the whole app from any page.
+    val pageStack = remember {
+        androidx.compose.runtime.mutableStateListOf(
+            if (Prefs.setupComplete) Page.HOME else Page.SETUP
+        )
     }
+    val page = pageStack.last()
+    fun navigate(target: Page) {
+        if (pageStack.last() != target) pageStack.add(target)
+    }
+    fun goBack() {
+        if (pageStack.size > 1) pageStack.removeAt(pageStack.lastIndex)
+    }
+    fun resetTo(target: Page) {
+        pageStack.clear(); pageStack.add(target)
+    }
+    BackHandler(enabled = pageStack.size > 1) { goBack() }
     var whyFromHelp by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -422,52 +446,52 @@ fun SettingsRoot() {
                 onDone = {
                     Prefs.setupComplete = true
                     HeadsUpBlock.reconcile(context, "setup-continue")
-                    page = Page.HOME
+                    resetTo(Page.HOME)
                 },
-                onBack = if (Prefs.setupComplete) ({ page = Page.HOME }) else null,
-                onWhyAccessibility = { whyFromHelp = false; page = Page.ACCESSIBILITY_WHY }
+                onBack = if (Prefs.setupComplete) ({ goBack() }) else null,
+                onWhyAccessibility = { whyFromHelp = false; navigate(Page.ACCESSIBILITY_WHY) }
             )
             Page.ACCESSIBILITY_WHY -> AccessibilityWhyPage {
-                page = if (whyFromHelp) Page.HELP else Page.SETUP
+                goBack()
             }
-            Page.HOME -> HomePage(refresh) { page = it }
+            Page.HOME -> HomePage(refresh) { navigate(it) }
             Page.APPEARANCE -> AppearancePage(
-                refresh, onBack = { page = Page.HOME }
-            ) { page = it }
+                refresh, onBack = { goBack() }
+            ) { navigate(it) }
             Page.ADVANCED -> AdvancedPage(
-                refresh, onBack = { page = Page.HOME },
-                onHelp = { page = Page.HELP }
+                refresh, onBack = { goBack() },
+                onHelp = { navigate(Page.HELP) }
             )
             Page.HELP -> HelpPage(
-                onBack = { page = Page.ADVANCED },
-                onWhyAccessibility = { whyFromHelp = true; page = Page.ACCESSIBILITY_WHY }
+                onBack = { goBack() },
+                onWhyAccessibility = { whyFromHelp = true; navigate(Page.ACCESSIBILITY_WHY) }
             )
-            Page.SUPPORTED -> SupportedAppsPage(refresh, onBack = { page = Page.HOME }) { page = Page.PROGRESS_APPS }
-            Page.SHORTCUTS -> ShortcutsPage(refresh, onBack = { page = Page.HOME }) { page = it }
-            Page.ACTION_SINGLE -> ActionPickerPage(single = true, onBack = { page = Page.SHORTCUTS }) {
-                page = Page.APP_PICKER
+            Page.SUPPORTED -> SupportedAppsPage(refresh, onBack = { goBack() }) { navigate(Page.PROGRESS_APPS) }
+            Page.SHORTCUTS -> ShortcutsPage(refresh, onBack = { goBack() }) { navigate(it) }
+            Page.ACTION_SINGLE -> ActionPickerPage(single = true, onBack = { goBack() }) {
+                navigate(Page.APP_PICKER)
             }
-            Page.ACTION_LONG -> ActionPickerPage(single = false, onBack = { page = Page.SHORTCUTS }) {
-                page = Page.APP_PICKER
+            Page.ACTION_LONG -> ActionPickerPage(single = false, onBack = { goBack() }) {
+                navigate(Page.APP_PICKER)
             }
             Page.APP_PICKER -> AppPickerPage(
                 title = "Choose app",
                 selected = setOf(Prefs.launchAppPackage),
                 singleSelect = true,
-                onBack = { page = Page.SHORTCUTS }
+                onBack = { goBack() }
             ) { pkg, _ ->
                 Prefs.launchAppPackage = pkg
-                page = Page.SHORTCUTS
+                goBack()
             }
-            Page.NOTIFICATIONS -> NotificationsPage(refresh, onBack = { page = Page.HOME }) {
-                page = Page.NOTIF_APPS
+            Page.NOTIFICATIONS -> NotificationsPage(refresh, onBack = { goBack() }) {
+                navigate(Page.NOTIF_APPS)
             }
             Page.NOTIF_APPS -> AppPickerPage(
                 title = "Choose apps",
                 selected = Prefs.notificationApps,
                 allSelected = !Prefs.notificationAppsConfigured,
                 singleSelect = false,
-                onBack = { page = Page.NOTIFICATIONS },
+                onBack = { goBack() },
                 onToggleAll = { allPkgs, enable ->
                     Prefs.notificationApps = NotificationGate.setAll(
                         Prefs.notificationAppsConfigured,
@@ -483,36 +507,169 @@ fun SettingsRoot() {
                 )
                 refresh++
             }
-            Page.CAPSULE -> CapsulePage(refresh, onBack = { page = Page.HOME }) {
-                page = Page.BLUETOOTH
+            Page.CAPSULE -> CapsulePage(refresh, onBack = { goBack() }) {
+                navigate(Page.BLUETOOTH)
             }
-            Page.CALIBRATION -> CalibrationPage(onBack = { page = Page.APPEARANCE }) { page = it }
+            Page.CALIBRATION -> CalibrationPage(onBack = { goBack() }) { navigate(it) }
             Page.PROFILE_PORTRAIT -> ProfileCalibrationPage("portrait", "Portrait") {
-                page = Page.CALIBRATION
+                goBack()
             }
             Page.PROFILE_LANDSCAPE -> ProfileCalibrationPage("landscape", "Landscape") {
-                page = Page.CALIBRATION
+                goBack()
             }
             Page.PROFILE_UNFOLDED_PORTRAIT ->
                 ProfileCalibrationPage("unfolded_portrait", "Unfolded Portrait") {
-                    page = Page.CALIBRATION
+                    navigate(Page.CALIBRATION)
                 }
             Page.PROFILE_UNFOLDED_LANDSCAPE ->
                 ProfileCalibrationPage("unfolded_landscape", "Unfolded Landscape") {
-                    page = Page.CALIBRATION
+                    navigate(Page.CALIBRATION)
                 }
-            Page.BLUETOOTH -> BluetoothPage(refresh) { page = Page.CAPSULE }
-            Page.PROGRESS_APPS -> ProgressAppsPage(refresh) { page = Page.SUPPORTED }
+            Page.BLUETOOTH -> BluetoothPage(refresh) { goBack() }
+            Page.PROGRESS_APPS -> ProgressAppsPage(refresh) { goBack() }
         }
         }
         if (showNav) {
             GlassBottomNav(
                 page,
                 rememberCombinedBackdrop(bgBackdrop, contentBackdrop)
-            ) { page = it }
+            ) { resetTo(it) }
         }
+        TelegramJoinPopup()
     }
     }
+    }
+}
+
+/**
+ * Telegram join popup (v4.2.22, owner spec): on launch, first
+ * 5s cannot be dismissed, then Later appears. "Do not show
+ * this again" checked + dismissed = never again; unchecked =
+ * shows next launch.
+ */
+@Composable
+private fun TelegramJoinPopup() {
+    val context = LocalContext.current
+    var show by remember { mutableStateOf(!Prefs.telegramPopupShown) }
+    if (!show) return
+    var canDismiss by remember { mutableStateOf(false) }
+    var dontShow by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(5000)
+        canDismiss = true
+    }
+    fun dismiss() {
+        if (dontShow) Prefs.telegramPopupShown = true
+        show = false
+    }
+    BackHandler(enabled = true) { if (canDismiss) dismiss() }
+    Box(
+        Modifier.fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { if (canDismiss) dismiss() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            Modifier.padding(horizontal = 28.dp).fillMaxWidth()
+                .clip(RoundedCornerShape(26.dp)).glassSurface()
+                .clickable(
+                    interactionSource = remember {
+                        MutableInteractionSource()
+                    },
+                    indication = null
+                ) {}
+                .padding(22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                "Join Telegram", fontSize = 20.sp,
+                fontWeight = FontWeight.Bold, color = SettingsText
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Updates + bug reports",
+                color = SettingsMuted, fontSize = 14.sp
+            )
+            Spacer(Modifier.height(18.dp))
+            Box(
+                Modifier.fillMaxWidth().height(50.dp)
+                    .clip(RoundedCornerShape(25.dp))
+                    .background(SettingsBlue)
+                    .clickable(
+                        interactionSource = remember {
+                            MutableInteractionSource()
+                        },
+                        indication = null
+                    ) {
+                        try {
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse(TELEGRAM_URL)
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        } catch (e: Exception) { /* no browser */ }
+                        if (canDismiss) dismiss() else {
+                            if (dontShow) {
+                                Prefs.telegramPopupShown = true
+                            }
+                            show = false
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "Join", color = Color.White, fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(
+                Modifier.fillMaxWidth().clickable(
+                    interactionSource = remember {
+                        MutableInteractionSource()
+                    },
+                    indication = null
+                ) { if (canDismiss) dontShow = !dontShow }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier.size(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (dontShow) SettingsBlue
+                            else SettingsDisc
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (dontShow) {
+                        GlyphIcon(Glyph.CHECK, Color.White, 14.dp)
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Do not show this again",
+                    color = SettingsText, fontSize = 14.sp
+                )
+            }
+            if (canDismiss) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Later", color = SettingsMuted, fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable(
+                        interactionSource = remember {
+                            MutableInteractionSource()
+                        },
+                        indication = null
+                    ) { dismiss() }.padding(8.dp)
+                )
+            }
+        }
     }
 }
 
@@ -1152,6 +1309,7 @@ fun AccessibilityWhyPage(onBack: () -> Unit) {
 // ---------- Help ----------
 @Composable
 fun HelpPage(onBack: () -> Unit, onWhyAccessibility: () -> Unit) {
+    val context = LocalContext.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
         PageHeader("Help", onBack = onBack)
         SettingsCard {
@@ -1195,6 +1353,60 @@ fun HelpPage(onBack: () -> Unit, onWhyAccessibility: () -> Unit) {
             HelpItem(
                 "Something broken?",
                 "Advanced → Share diagnostics, and send the file."
+            )
+            SettingsRow(
+                "Join Telegram", null,
+                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
+            ) {
+                try {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(TELEGRAM_URL))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (e: Exception) { /* no browser */ }
+            }
+            SettingsRow(
+                "Discussion group", null,
+                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
+            ) {
+                try {
+                    context.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse(TELEGRAM_CHAT_URL)
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (e: Exception) { /* no browser */ }
+            }
+            SettingsRow(
+                "WhatsApp community", null,
+                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
+            ) {
+                try {
+                    context.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW, Uri.parse(WHATSAPP_URL)
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (e: Exception) { /* no browser */ }
+            }
+            SettingsRow(
+                "Check for update", null,
+                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
+            ) {
+                // No INTERNET permission by design: browser check.
+                try {
+                    context.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse(GITHUB_RELEASES_URL)
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (e: Exception) { /* no browser */ }
+            }
+            HelpItem(
+                "Auto-update",
+                "Add this app in Obtainium for automatic updates."
             )
             HelpItem(
                 "Open Source Credits",
@@ -1548,6 +1760,17 @@ fun AppearancePage(refresh: Int, onBack: () -> Unit, navigate: (Page) -> Unit) {
                     BlueSwitch(pureBlack) {
                         pureBlack = it
                         SettingsThemeState.updatePureBlack(it)
+                    }
+                }
+            )
+            SettingsRow(
+                "Pure black island", null,
+                trailing = {
+                    var pureIsland by remember(refresh) {
+                        mutableStateOf(Prefs.pureBlackIsland)
+                    }
+                    BlueSwitch(pureIsland) {
+                        pureIsland = it; Prefs.pureBlackIsland = it
                     }
                 }
             )

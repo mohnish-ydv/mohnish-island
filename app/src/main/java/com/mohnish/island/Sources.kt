@@ -723,7 +723,8 @@ object FlashlightSource {
         if (discoveryDone) return
         val cm = app.getSystemService(CameraManager::class.java) ?: return
         data class Cand(
-            val id: String, val max: Int, val def: Int, val logical: Boolean
+            val id: String, val max: Int, val def: Int, val logical: Boolean,
+            val back: Boolean = true
         )
         val candidates = mutableListOf<Cand>()
         try {
@@ -811,10 +812,14 @@ object FlashlightSource {
                             )
                         }
                     } catch (e: Exception) { /* keys unavailable */ }
-                    if (isBackFlash) {
+                    // v4.2.22: some phones don't label the flash
+                    // camera LENS_FACING_BACK — torch tap was dead
+                    // there. Keep every flash camera; back wins.
+                    if (flash == true) {
                         val max = maxOf(maxOld, maxTorch35).coerceAtLeast(1)
                         candidates += Cand(
-                            id, max, defOld.coerceAtLeast(1), logical
+                            id, max, defOld.coerceAtLeast(1), logical,
+                            back = isBackFlash
                         )
                     }
                 } catch (e: Exception) {
@@ -838,11 +843,12 @@ object FlashlightSource {
             return
         }
         if (candidates.isEmpty()) {
-            DiagLog.log(DiagLog.TORCH, "discovery: no back-flash camera found")
+            DiagLog.log(DiagLog.TORCH, "discovery: no flash camera found")
             return
         }
         val chosen = candidates.maxWithOrNull(
-            compareBy<Cand> { it.max }.thenBy { it.logical }
+            compareBy<Cand> { it.back }.thenBy { it.max }
+                .thenBy { it.logical }
         ) ?: candidates.first()
         backFlashIds.clear(); backFlashIds.addAll(candidates.map { it.id })
         levelsById.clear(); candidates.forEach { levelsById[it.id] = it.max }
@@ -1016,6 +1022,10 @@ object FlashlightSource {
             val id = cameraId
             if (id == null) {
                 DiagLog.log(DiagLog.TORCH, "setTorch on=true FAILED no chosen camera")
+                android.widget.Toast.makeText(
+                    app, "Torch not available on this phone",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
                 publish(); return
             }
             when {
