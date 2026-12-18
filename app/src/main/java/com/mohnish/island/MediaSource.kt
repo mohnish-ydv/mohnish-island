@@ -32,6 +32,12 @@ object MediaSource {
     private var pendingTrackKey: String = ""
     private var artCacheKey: String = ""
     private var artCache: Bitmap? = null
+    // v4.2.26: last published visible signature (position excluded,
+    // derived locally from the anchor) + tick state for backoff.
+    private var lastPublishedSig: String? = null
+    private var hasSession = false
+    private var artMissing = false
+    private var tickRunnable: Runnable? = null
 
     fun start(context: Context) {
         appContext = context.applicationContext
@@ -40,14 +46,37 @@ object MediaSource {
         val tick = object : Runnable {
             override fun run() {
                 refresh(app)
-                handler.postDelayed(this, 1000)
+                // v4.2.26 backoff: callbacks carry track/play
+                // changes; poll only discovers session switches
+                // and late art. Gate-hidden/master-off/no-session
+                // all slow down (screen-on refreshes instantly
+                // via refreshNow from the gate receiver).
+                handler.postDelayed(
+                    this,
+                    PollBackoffLogic.mediaDelayMs(
+                        masterEnabled = Prefs.masterEnabled,
+                        integrationEnabled =
+                            Prefs.integrationEnabled("media"),
+                        gateHidden = IslandState.state.value.gateHidden,
+                        hasSession = hasSession,
+                        artMissing = artMissing
+                    )
+                )
             }
         }
+        tickRunnable = tick
         // Latch only once the poll is actually posted (v4.2.1).
         if (handler.post(tick)) {
             started = true
             DiagLog.log(DiagLog.SOURCE, "media poll started")
         }
+    }
+
+    /** Immediate refresh (screen-on / transport notification):
+     *  the backed-off tick must never delay a visible pill. */
+    fun refreshNow() {
+        val app = appContext ?: return
+        handler.post { refresh(app) }
     }
 
     private fun activeSessions(context: Context): List<MediaController> {
@@ -113,8 +142,11 @@ object MediaSource {
         val master = Prefs.masterEnabled
         val music = Prefs.integrationEnabled("media")
         if (!master || !music) return false
-        // Ensure the poll that renders it is running.
+        // Ensure the poll that renders it is running, and refresh
+        // now: the no-session tick backs off to 4s (v4.2.26), a
+        // just-posted transport notification must not wait for it.
         start(context)
+        refreshNow()
         val chosen = chosenSession(context)
         val meta = chosen?.metadata
         val title = titleOf(meta)
@@ -147,15 +179,23 @@ object MediaSource {
     }
 
     private fun refresh(context: Context) {
-        // A media preview must survive the 1s tick with no live session
+        // A media preview must survive the tick with no live session
         // (v4.0.1: preview died in ~0.6s).
         if (IslandState.hasPreview(CardType.MEDIA)) return
         if (!Prefs.integrationEnabled("media") || !Prefs.masterEnabled) {
+            hasSession = false
+            lastPublishedSig = null
             IslandState.removeType(CardType.MEDIA); return
         }
+        // Screen off / gate hidden: nothing visible to update.
+        // Screen-on calls refreshNow(), so wake is never stale.
+        if (IslandState.state.value.gateHidden) return
         val chosen = chosenSession(context)
 
         if (chosen == null) {
+            hasSession = false
+            artMissing = false
+            lastPublishedSig = null
             if (lastLoggedSession != "none") {
                 lastLoggedSession = "none"
                 DiagLog.log(DiagLog.SOURCE, "media session none -> removeCard")
@@ -189,6 +229,8 @@ object MediaSource {
                 private fun onSessionDestroyedInner() {
                     controller = null
                     currentPackage = ""
+                    hasSession = false
+                    lastPublishedSig = null
                     LiveHide.clear("media", "sessionDestroyed")
                     if (!IslandState.hasPreview(CardType.MEDIA)) {
                         IslandState.removeType(CardType.MEDIA)
@@ -198,10 +240,11 @@ object MediaSource {
             callback = cb
             try { chosen.registerCallback(cb, handler) } catch (e: Exception) { /* ignore */ }
         }
+        hasSession = true
         publish(context)
     }
 
-    private fun publish(context: Context) {
+    private fun publish(context: Context, force: Boolean = false) {
         val c = controller ?: return
         val meta = c.metadata
         val state = c.playbackState
@@ -265,6 +308,7 @@ object MediaSource {
             "media:${c.packageName}|$title|$artist|$duration"
         )
         if (!LiveHide.mediaGate(mediaSession, playing)) {
+            lastPublishedSig = null
             IslandState.removeType(CardType.MEDIA)
             return
         }
@@ -283,6 +327,24 @@ object MediaSource {
                 artCache = it
             }
         }
+        artMissing = art == null
+        // v4.2.26 dedupe: identical visible state (position-only
+        // change) never republishes — expanded card derives the
+        // position from the anchor below. Seek pending / forced
+        // publishes always go through (optimistic thumb).
+        val sig = MediaPositionLogic.signature(
+            pkg = c.packageName ?: "", title = title, artist = artist,
+            durationMs = duration, playing = playing,
+            spoken = isSpokenAudio(c),
+            artKey = art?.let { "${it.width}x${it.height}" } ?: "none"
+        )
+        val seekPending = pending is SeekScrubLogic.PendingSeek
+        if (!force && !seekPending && sig == lastPublishedSig &&
+            IslandState.cardOf(CardType.MEDIA) != null
+        ) {
+            return
+        }
+        lastPublishedSig = sig
         val mediaIsNew = IslandState.cardOf(CardType.MEDIA) == null
         IslandState.upsertCard(
             CardData(
@@ -298,7 +360,11 @@ object MediaSource {
                 extra = mapOf(
                     "spoken" to isSpokenAudio(c).toString(),
                     "liveSession" to mediaSession,
-                    "liveState" to if (playing) "playing" else "paused"
+                    "liveState" to if (playing) "playing" else "paused",
+                    // Position anchor: card adds elapsed time
+                    // locally while playing (v4.2.26).
+                    "posAnchorElapsedMs" to
+                        SystemClock.elapsedRealtime().toString()
                 )
             )
         )
@@ -407,7 +473,7 @@ object MediaSource {
         c.transportControls.seekTo(target)
         // Publish the optimistic position immediately so the thumb
         // stays where it was dropped (no snap-back frame).
-        appContext?.let { publish(it) }
+        appContext?.let { publish(it, force = true) }
     }
 
     fun seekBy(deltaMs: Long) {

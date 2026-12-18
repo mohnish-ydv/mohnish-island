@@ -139,16 +139,53 @@ object Prefs {
     fun setIntegrationEnabled(key: String, v: Boolean) =
         sp.edit().putBoolean("${key}_enabled", v).apply()
 
+    // v4.2.26: cardOrder parse cached by stored string — it was
+    // re-split/re-merged on every priorityIndex() call (per card,
+    // per sort, per recomposition). Index map cached alongside.
+    @Volatile private var cardOrderCacheKey: String? = null
+    @Volatile private var cardOrderCache: List<String> = emptyList()
+    @Volatile private var cardOrderIndexCache: Map<String, Int> =
+        emptyMap()
+
     /** Priority order of integration keys. */
     var cardOrder: List<String>
         get() {
             val stored = sp.getString("card_order", null)
-            val parsed = stored?.split(",")?.filter { it.isNotBlank() } ?: emptyList()
+            if (stored == cardOrderCacheKey &&
+                cardOrderCache.isNotEmpty()
+            ) {
+                return cardOrderCache
+            }
+            val parsed = stored?.split(",")
+                ?.filter { it.isNotBlank() } ?: emptyList()
             val defaults = DEFAULT_ORDER
-            val merged = (parsed.filter { it in defaults } + defaults.filter { it !in parsed })
+            val merged = (parsed.filter { it in defaults } +
+                defaults.filter { it !in parsed })
+            cardOrderCacheKey = stored
+            cardOrderCache = merged
+            cardOrderIndexCache = merged.withIndex()
+                .associate { (i, k) -> k to i }
             return merged
         }
-        set(v) = sp.edit().putString("card_order", v.joinToString(",")).apply()
+        set(v) {
+            cardOrderCacheKey = null
+            cardOrderCache = emptyList()
+            cardOrderIndexCache = emptyMap()
+            sp.edit().putString("card_order", v.joinToString(","))
+                .apply()
+        }
+
+    /** Priority index of [key] in cardOrder, or -1. Cached. */
+    fun cardOrderIndex(key: String): Int {
+        cardOrder // ensure cache warm
+        return cardOrderIndexCache[key] ?: -1
+    }
+
+    /** OTP copy pill (v4.2.26): default ON, opt-out in
+     *  Notifications settings. Code is in-memory only. */
+    var otpCopyEnabled: Boolean
+        get() = sp.getBoolean("otp_copy_enabled", true)
+        set(v) = sp.edit().putBoolean("otp_copy_enabled", v).apply()
 
     var themeMode: String
         get() = sp.getString("theme_mode", "System") ?: "System"

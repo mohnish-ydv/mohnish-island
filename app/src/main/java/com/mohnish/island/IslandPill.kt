@@ -429,6 +429,24 @@ fun PillContent(
                             "···", style = pillTextStyle(15f),
                             maxLines = 1
                         )
+                        card.extra["otpCode"] != null &&
+                            Prefs.otpCopyEnabled -> {
+                            // OTP copy pill (v4.2.26): code right,
+                            // tap/long-press copies. Uniform pill,
+                            // app avatar left as always.
+                            val code = card.extra["otpCode"] ?: ""
+                            Text(
+                                code,
+                                style = pillTextStyle(
+                                    pillTimeFontSp(layout, code.length)
+                                ).copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.5.sp
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         else -> {
                             val (label, isCount) =
                                 MessageCallLogic.pillLabel(

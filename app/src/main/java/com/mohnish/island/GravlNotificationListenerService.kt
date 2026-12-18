@@ -1979,6 +1979,16 @@ class GravlNotificationListenerService : NotificationListenerService() {
         }
         val firstShown = existingCard?.extra?.get("firstShownElapsedMs")
             ?: SystemClock.elapsedRealtime().toString()
+        // v4.2.26 OTP copy pill: keyword-gated extraction from
+        // this just-arrived notification only (freshness gate
+        // above already passed; rescan/replay of old codes is
+        // suppressed there). In-memory card extra only — never
+        // logged (length only), never persisted, dies with card.
+        val otpCode = if (Prefs.otpCopyEnabled && !isOngoing) {
+            OtpLogic.extractFrom(
+                text, bigText, title, latestEntry?.text ?: ""
+            )
+        } else null
         val published = publish(
             CardData(
                 type = CardType.GRAVL, id = cardId,
@@ -2003,7 +2013,8 @@ class GravlNotificationListenerService : NotificationListenerService() {
                     "stableFp" to fp,
                     "identityHash" to identityHash,
                     "firstShownElapsedMs" to firstShown
-                ),
+                ) + (otpCode?.let { mapOf("otpCode" to it) }
+                    ?: emptyMap()),
                 isOngoing = isOngoing
             ), fp, sbn, isNew,
             novelty = novelty, noveltyGate = !isOngoing
@@ -2049,7 +2060,8 @@ class GravlNotificationListenerService : NotificationListenerService() {
             DiagLog.NOTIF,
             "branch=generic pkg=$pkg ongoing=$isOngoing " +
                 "msgCount=$msgCount hasAvatar=${avatar != null} " +
-                "style=$styleOutcome loud=$loud"
+                "style=$styleOutcome loud=$loud " +
+                "otpPill=${otpCode != null} otpLen=${otpCode?.length ?: 0}"
         )
         Prefs.noteRecentNotifPkg(pkg)
         // Silent updates never steal the pill / reset the timer /

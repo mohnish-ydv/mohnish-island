@@ -2190,6 +2190,7 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
     var hideBanners by remember(refresh) { mutableStateOf(Prefs.blockAndroidBanner) }
     var mode by remember(refresh) { mutableStateOf(Prefs.notificationMode) }
     var autoHide by remember(refresh) { mutableIntStateOf(Prefs.notificationAutoHideSeconds) }
+    var otpCopy by remember(refresh) { mutableStateOf(Prefs.otpCopyEnabled) }
     var bannerTick by remember { mutableIntStateOf(0) }
     val listenerGranted = remember(refresh) {
         GravlNotificationListenerService.isEnabled(context)
@@ -2440,6 +2441,15 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                     )
                 )
             }
+            SettingsRow(
+                "OTP copy", "Tap pill to copy code",
+                trailing = {
+                    BlueSwitch(otpCopy) {
+                        otpCopy = it
+                        Prefs.otpCopyEnabled = it
+                    }
+                }
+            )
             SettingsRow(
                 "Choose apps", null,
                 trailing = {

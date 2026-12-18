@@ -5891,3 +5891,124 @@ object MasterSwitchLogic {
     fun colorArgb(onFraction: Float): Int =
         lerpArgb(RED_ARGB, GREEN_ARGB, onFraction)
 }
+
+/**
+ * v4.2.26 OTP copy pill: extract a one-time code from a
+ * just-arrived notification. Keyword context is REQUIRED (a bare
+ * number is never a code), digits only, 4-8 long. Pure; the caller
+ * keeps the result in memory only — never logged, never persisted.
+ */
+object OtpLogic {
+    private val KEYWORDS = listOf(
+        "otp", "one-time", "one time", "verification code",
+        "verify code", "security code", "login code",
+        "confirmation code", "auth code", "authentication code",
+        "passcode", "your code", "code is", "code:", "use code",
+        "enter code", "verification pin", "otp is"
+    )
+
+    // 4-8 digits, optionally grouped once by space/hyphen
+    // ("123 456", "123-456"), never part of a longer digit run.
+    private val CODE = Regex(
+        """(?<!\d)(\d{4,8}|\d{3,4}[ -]\d{3,4})(?!\d)"""
+    )
+
+    /** Code in [text], or null. Keyword must sit within 48 chars
+     *  before the code or 32 chars after it. */
+    fun extract(text: String): String? {
+        if (text.isBlank()) return null
+        val lower = text.lowercase()
+        val keywordSpans = KEYWORDS.flatMap { kw ->
+            generateSequence(lower.indexOf(kw)) { prev ->
+                lower.indexOf(kw, prev + 1).takeIf { it >= 0 }
+            }.takeWhile { it >= 0 }
+                .map { it to it + kw.length }.toList()
+        }
+        if (keywordSpans.isEmpty()) return null
+        for (m in CODE.findAll(text)) {
+            val digits = m.value.filter { it.isDigit() }
+            if (digits.length !in 4..8) continue
+            // Money / percent / date shapes are not codes even
+            // near a keyword ("code applied: 50% off 1234").
+            val before = text.substring(
+                maxOf(0, m.range.first - 3), m.range.first
+            )
+            val after = text.getOrNull(m.range.last + 1)
+            if (before.any { it in "₹$€£" } || after == '%') continue
+            val near = keywordSpans.any { (ks, ke) ->
+                (ke <= m.range.first && m.range.first - ke <= 48) ||
+                    (ks > m.range.last && ks - m.range.last <= 32)
+            }
+            if (near) return digits
+        }
+        return null
+    }
+
+    /** First code across fields, in order. */
+    fun extractFrom(vararg fields: String): String? {
+        for (f in fields) extract(f)?.let { return it }
+        return null
+    }
+}
+
+/** v4.2.26 polling backoff: healthy/idle states poll slower;
+ *  anything unhealthy keeps the fast 1s heal loop. Pure. */
+object PollBackoffLogic {
+    fun gateDelayMs(
+        masterEnabled: Boolean, screenOn: Boolean, healthy: Boolean
+    ): Long = when {
+        !masterEnabled -> 5_000L
+        !screenOn -> 5_000L
+        healthy -> 3_000L
+        else -> 1_000L
+    }
+
+    /** Media tick: callbacks carry changes; the poll only
+     *  discovers session switches / late art. */
+    fun mediaDelayMs(
+        masterEnabled: Boolean, integrationEnabled: Boolean,
+        gateHidden: Boolean, hasSession: Boolean,
+        artMissing: Boolean
+    ): Long = when {
+        !masterEnabled || !integrationEnabled -> 5_000L
+        gateHidden -> 5_000L
+        !hasSession -> 4_000L
+        artMissing -> 1_000L
+        else -> 5_000L
+    }
+
+    /** Banner verify: drift observer is instant; this is the
+     *  belt-and-braces check, so healthy streaks back off. */
+    fun bannerVerifyDelayMs(healthyStreak: Int): Long = when {
+        healthyStreak >= 3 -> 240_000L
+        healthyStreak >= 1 -> 120_000L
+        else -> 60_000L
+    }
+}
+
+/** v4.2.26 media position: derived locally from the publish
+ *  anchor so the 1s republish is gone. Pure. */
+object MediaPositionLogic {
+    fun currentMs(
+        positionMs: Long, anchorElapsedMs: Long,
+        nowElapsedMs: Long, playing: Boolean, durationMs: Long
+    ): Long {
+        var pos = positionMs
+        if (playing && anchorElapsedMs > 0 &&
+            nowElapsedMs > anchorElapsedMs
+        ) {
+            pos += nowElapsedMs - anchorElapsedMs
+        }
+        if (durationMs > 0) pos = pos.coerceIn(0, durationMs)
+        return pos.coerceAtLeast(0)
+    }
+
+    /** Publish dedupe signature: everything VISIBLE except the
+     *  position (derived locally) and the anchor. */
+    fun signature(
+        pkg: String, title: String, artist: String,
+        durationMs: Long, playing: Boolean, spoken: Boolean,
+        artKey: String
+    ): String =
+        "$pkg|$title|$artist|$durationMs|$playing|$spoken|$artKey"
+}

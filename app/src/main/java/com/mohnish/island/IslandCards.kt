@@ -211,34 +211,57 @@ fun MediaCard(card: CardData, condensed: Boolean) {
     val displayFraction = remember {
         Animatable(if (card.progress >= 0f) card.progress else 0f)
     }
+    // v4.2.26: position derived locally from the publish anchor
+    // (no 1s republish). Anchor + positionMs are as of publish;
+    // playing adds elapsed time, however long ago that was.
+    val posAnchorMs = card.extra["posAnchorElapsedMs"]
+        ?.toLongOrNull() ?: 0L
     LaunchedEffect(
-        card.positionMs, card.isPlaying, scrubFraction,
+        card.positionMs, posAnchorMs, card.isPlaying, scrubFraction,
         card.durationMs, card.title
     ) {
         val scrub = scrubFraction
-        val base = if (card.progress >= 0f) card.progress else 0f
+        val nowPosMs = MediaPositionLogic.currentMs(
+            positionMs = card.positionMs,
+            anchorElapsedMs = posAnchorMs,
+            nowElapsedMs = android.os.SystemClock.elapsedRealtime(),
+            playing = card.isPlaying,
+            durationMs = card.durationMs
+        )
+        val base = if (card.durationMs > 0) {
+            nowPosMs.toFloat() / card.durationMs
+        } else if (card.progress >= 0f) card.progress else 0f
         when {
             scrub != null -> displayFraction.snapTo(scrub)
-            card.isPlaying -> {
-                // Correct drift each poll, then predict one poll
-                // ahead for continuous motion.
+            card.isPlaying && card.durationMs > 0 -> {
                 if (kotlin.math.abs(displayFraction.value - base) > 0.02f) {
                     displayFraction.snapTo(base)
                 }
-                displayFraction.animateTo(
-                    SeekScrubLogic.predictionFraction(
-                        base, card.durationMs, playing = true,
-                        scrubbingOrPending = false
-                    ),
-                    tween(1000, easing = androidx.compose.animation.core.LinearEasing)
-                )
+                // Glide to the end over the remaining time; any
+                // callback publish (pause/seek/track) re-anchors.
+                val remainingMs = (card.durationMs - nowPosMs)
+                    .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                if (remainingMs > 0) {
+                    displayFraction.animateTo(
+                        1f,
+                        tween(
+                            remainingMs,
+                            easing = androidx.compose.animation.core.LinearEasing
+                        )
+                    )
+                } else {
+                    displayFraction.snapTo(1f)
+                }
             }
             else -> displayFraction.snapTo(base)
         }
     }
     val shownPositionMs = scrubFraction?.let {
         (it * card.durationMs).toLong().coerceIn(0L, card.durationMs)
-    } ?: card.positionMs
+    } ?: if (card.durationMs > 0) {
+        (displayFraction.value * card.durationMs).toLong()
+            .coerceIn(0L, card.durationMs)
+    } else card.positionMs
     val rawBandColours = remember(
         card.artBitmap, card.isPlaying, isYouTube
     ) {

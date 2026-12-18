@@ -170,6 +170,7 @@ object OverlayController {
     private var panelSetAtMs = 0L
     private var panelSource = ""
     private var pollerTicks = 0
+    private var lastCrashArmMs = 0L
     private var lastNoWindowLogMs = 0L
     // No-permission attach throttle (QA defect 2026-12-14): without a
     // legal window type, non-forced attach attempts (1s poller,
@@ -576,7 +577,16 @@ object OverlayController {
         if (!gateReceiverRegistered) {
             gateReceiverRegistered = true
             val receiver = object : BroadcastReceiver() {
-                override fun onReceive(c: Context, intent: Intent) = updateGate(context)
+                override fun onReceive(c: Context, intent: Intent) {
+                    updateGate(context)
+                    // Wake: media poll backs off while gate-hidden,
+                    // so refresh it now instead of on its next tick.
+                    if (intent.action == Intent.ACTION_SCREEN_ON ||
+                        intent.action == Intent.ACTION_USER_PRESENT
+                    ) {
+                        MediaSource.refreshNow()
+                    }
+                }
             }
             try {
                 context.registerReceiver(receiver, IntentFilter().apply {
@@ -589,6 +599,7 @@ object OverlayController {
         val poller = object : Runnable {
             override fun run() {
                 pollerTicks++
+                var healthy = false
                 if (Prefs.masterEnabled) {
                     // Periodic recheck: if the accessibility service
                     // connects late (or ColorOS finally rebinds it),
@@ -634,7 +645,9 @@ object OverlayController {
                     }
                     // Crash net: keep a restart alarm armed while healthy
                     // (refreshed here, so it only fires if we actually die).
-                    if (pollerTicks % 20 == 0) {
+                    // Time-based (v4.2.26): tick interval now varies.
+                    if (now - lastCrashArmMs >= 20_000L) {
+                        lastCrashArmMs = now
                         IslandService.armCrashNet(context)
                     }
                     // Visibility mismatch heal.
@@ -646,6 +659,13 @@ object OverlayController {
                     if (visualView != null && expectedVisible != actualVisible) {
                         updateVisibility()
                     }
+                    // Healthy = attached on the preferred window
+                    // type with matching visibility: back off.
+                    // Anything else keeps the 1s heal loop.
+                    healthy = view != null && view.parent != null &&
+                        preferred != null &&
+                        windowTypeUsed == preferred &&
+                        expectedVisible == actualVisible
                 }
                 // Touch watchdog: collapsed/idle => visual window MUST be
                 // FLAG_NOT_TOUCHABLE; never block the user's phone.
@@ -655,10 +675,24 @@ object OverlayController {
                     lastVisualFlags and WindowSpec.FLAG_NOT_TOUCHABLE == 0
                 ) {
                     Log.w(TAG, "touch watchdog: forcing visual window not-touchable")
+                    healthy = false
                     updateVisualWindow(expandedIn = false, progress = 0f, replying = false)
                 }
                 updateGate(context)
-                handler.postDelayed(this, 1000) // 1s: less battery blame than 250ms
+                // v4.2.26 backoff: screen-off/master-off 5s,
+                // healthy 3s, unhealthy 1s heal. Instant paths
+                // (config callback, screen receiver, state
+                // changes) are unaffected.
+                val screenOn = try {
+                    context.getSystemService(PowerManager::class.java)
+                        ?.isInteractive ?: true
+                } catch (e: Exception) { true }
+                handler.postDelayed(
+                    this,
+                    PollBackoffLogic.gateDelayMs(
+                        Prefs.masterEnabled, screenOn, healthy
+                    )
+                )
             }
         }
         gatePoller = poller
@@ -1299,21 +1333,27 @@ private fun IslandRoot() {
             ActionMatch.classify(it.label, it.semanticAction) ==
                 ActionMatch.Kind.ANSWER
         } && !expandedTarget
-    val breathTransition =
-        androidx.compose.animation.core.rememberInfiniteTransition(
-            label = "callBreath"
-        )
-    val breathPhase by breathTransition.animateFloat(
-        initialValue = 0f, targetValue = (2 * Math.PI).toFloat(),
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = tween(
-                1600,
-                easing = androidx.compose.animation.core.LinearEasing
+    // v4.2.26: infinite transition exists ONLY while ringing.
+    // Before, it ran forever and breathPhase was read in
+    // composition, recomposing IslandRoot every frame always.
+    val breathPhase = if (ringing) {
+        val breathTransition =
+            androidx.compose.animation.core.rememberInfiniteTransition(
+                label = "callBreath"
+            )
+        val phase by breathTransition.animateFloat(
+            initialValue = 0f, targetValue = (2 * Math.PI).toFloat(),
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = tween(
+                    1600,
+                    easing = androidx.compose.animation.core.LinearEasing
+                ),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Restart
             ),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Restart
-        ),
-        label = "breathPhase"
-    )
+            label = "breathPhase"
+        )
+        phase
+    } else 0f
     // Ringing emphasis is outline alpha only — pill width never
     // breathes (FIX424-PILL-SIZE §5.1, uniform token).
     val ringingAlpha = if (ringing) {
@@ -2278,20 +2318,28 @@ private fun IslandRoot() {
                             )
                         }
                     } else arcAnim.value
-                    // Energy-flow phase: 3.2s Linear loop.
-                    val flowTransition = androidx.compose.animation.core
-                        .rememberInfiniteTransition(label = "energyFlow")
-                    val flowPhase by flowTransition.animateFloat(
-                        initialValue = 0f, targetValue = 1f,
-                        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                            animation = tween(
-                                3200,
-                                easing = androidx.compose.animation.core.LinearEasing
+                    // Energy-flow phase: 3.2s Linear loop, charging
+                    // only (v4.2.26: was an always-running infinite
+                    // transition for every pill type).
+                    val flowPhase = if (isChargingPill) {
+                        val flowTransition = androidx.compose.animation.core
+                            .rememberInfiniteTransition(label = "energyFlow")
+                        val phase by flowTransition.animateFloat(
+                            initialValue = 0f, targetValue = 1f,
+                            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                                animation = tween(
+                                    3200,
+                                    easing = androidx.compose.animation.core.LinearEasing
+                                ),
+                                repeatMode = androidx.compose.animation.core.RepeatMode.Restart
                             ),
-                            repeatMode = androidx.compose.animation.core.RepeatMode.Restart
-                        ),
-                        label = "flowPhase"
-                    )
+                            label = "flowPhase"
+                        )
+                        phase
+                    } else 0f
+                    // v4.2.26: stadium paths/measures cached per
+                    // size+inset; segment paths reuse one scratch.
+                    val outlineCache = remember { StadiumOutlineCache() }
                     if (arcFraction > 0f) {
                         Canvas(
                             Modifier.align(Alignment.TopCenter)
@@ -2305,40 +2353,30 @@ private fun IslandRoot() {
                                 }
                         ) {
                             val inset = PillOutlineLogic.INSET_DP.dp.toPx()
-                            val path = stadiumPerimeterPath(size, inset)
-                            val measure = PathMeasure()
-                            measure.setPath(path, false)
+                            val measure = outlineCache.measure(size, inset)
                             val length = measure.length
                             val filled = length * animatedArc.coerceIn(0f, 1f)
-                            fun segment(from: Float, to: Float): Path {
-                                val seg = Path()
-                                if (to > from) measure.getSegment(
-                                    from.coerceAtLeast(0f),
-                                    to.coerceAtMost(length), seg, true
+                            // Scratch path reused: drawPath consumes
+                            // it synchronously before the next call.
+                            fun segment(from: Float, to: Float): Path =
+                                outlineCache.segment(
+                                    measure, from, to
                                 )
-                                return seg
-                            }
                             // Envelope layers: inset per stroke so
                             // every outer extent is 2dp from edge.
                             fun layerSegment(
                                 strokeDp: Float, fromFrac: Float,
                                 toFrac: Float
                             ): Path {
-                                val layerPath = stadiumPerimeterPath(
+                                val m = outlineCache.measure(
                                     size,
                                     PillOutlineLogic
                                         .insetForStroke(strokeDp).dp.toPx()
                                 )
-                                val m = PathMeasure()
-                                m.setPath(layerPath, false)
-                                val seg = Path()
-                                val from = m.length * fromFrac
-                                val to = m.length * toFrac
-                                if (to > from) m.getSegment(
-                                    from.coerceAtLeast(0f),
-                                    to.coerceAtMost(m.length), seg, true
+                                return outlineCache.segment(
+                                    m, m.length * fromFrac,
+                                    m.length * toFrac
                                 )
-                                return seg
                             }
                             val arcFrac = animatedArc.coerceIn(0f, 1f)
                             if (isChargingPill) {
@@ -2388,13 +2426,10 @@ private fun IslandRoot() {
                                         0.8f * length
                                     )
                                     val head = -comet + flowPhase * (filled + comet)
-                                    val passes = listOf(
-                                        Triple(8f, 0.14f, 0.84f),
-                                        Triple(5.2f, 0.30f, 0.93f),
-                                        Triple(3.2f, 0.62f, 0.97f),
-                                        Triple(0.8f, 1.0f, 0.99f)
-                                    )
-                                    val segments = 32
+                                    val passes = COMET_PASSES
+                                    // 14 segments: envelope is smooth,
+                                    // 32 was pure allocation/draw cost.
+                                    val segments = 14
                                     for (i in 0 until segments) {
                                         val f0 = i.toFloat() / segments
                                         val f1 = (i + 1).toFloat() / segments
@@ -2494,6 +2529,47 @@ private fun IslandRoot() {
 }
 
 
+
+/** Comet glow passes: strokeDp, alphaScale, whiteLerp. */
+private val COMET_PASSES = listOf(
+    Triple(8f, 0.14f, 0.84f),
+    Triple(5.2f, 0.30f, 0.93f),
+    Triple(3.2f, 0.62f, 0.97f),
+    Triple(0.8f, 1.0f, 0.99f)
+)
+
+/**
+ * v4.2.26 outline cache: stadium Path + PathMeasure per
+ * (size, inset), one reusable scratch segment path. Before, the
+ * charging comet allocated ~128 Path/PathMeasure per frame.
+ * Bounded: morph frames churn sizes, so the map clears past 32.
+ */
+private class StadiumOutlineCache {
+    private val measures =
+        HashMap<Triple<Float, Float, Float>, PathMeasure>()
+    private val scratch = Path()
+
+    fun measure(size: Size, inset: Float): PathMeasure {
+        val key = Triple(size.width, size.height, inset)
+        measures[key]?.let { return it }
+        if (measures.size >= 32) measures.clear()
+        val m = PathMeasure()
+        m.setPath(stadiumPerimeterPath(size, inset), false)
+        measures[key] = m
+        return m
+    }
+
+    fun segment(m: PathMeasure, from: Float, to: Float): Path {
+        scratch.reset()
+        if (to > from) {
+            m.getSegment(
+                from.coerceAtLeast(0f),
+                to.coerceAtMost(m.length), scratch, true
+            )
+        }
+        return scratch
+    }
+}
 
 /**
  * Drag-glow state for one expanded card. [centre]/[alpha] are
@@ -3436,7 +3512,39 @@ private fun statusBarHeightDp(context: Context): Float {
     } else 36f
 }
 
+/** OTP copy (v4.2.26): clipboard only, code never logged. */
+private fun copyOtpIfPresent(context: Context): Boolean {
+    val state = IslandState.state.value
+    if (state.capsule != null || !Prefs.otpCopyEnabled) return false
+    val code = state.currentCard?.extra?.get("otpCode") ?: return false
+    return try {
+        val cm = context.getSystemService(
+            android.content.ClipboardManager::class.java
+        ) ?: return false
+        cm.setPrimaryClip(
+            android.content.ClipData.newPlainText("code", code)
+        )
+        Actions.haptic(context)
+        // Android 13+ shows its own clipboard confirmation.
+        if (Build.VERSION.SDK_INT < 33) {
+            android.widget.Toast.makeText(
+                context, "Copied", android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+        DiagLog.log(DiagLog.NOTIF, "otpPill copied len=${code.length}")
+        true
+    } catch (e: Exception) {
+        DiagLog.log(
+            DiagLog.NOTIF,
+            "otpPill copy FAILED ${e.javaClass.simpleName}"
+        )
+        false
+    }
+}
+
 private fun onPillTap(context: Context) {
+    // OTP pill: tap copies instead of expanding.
+    if (copyOtpIfPresent(context)) return
     val state = IslandState.state.value
     if (state.capsule != null) {
         // Capsule showing: shortcut only, sheet actions suppressed (spec)
@@ -3465,6 +3573,8 @@ private fun onPillTap(context: Context) {
 }
 
 private fun onPillLongPress(context: Context) {
+    // OTP pill: long-press copies instead of opening the app.
+    if (copyOtpIfPresent(context)) return
     val state = IslandState.state.value
     val current = state.currentCard
     var opened = false

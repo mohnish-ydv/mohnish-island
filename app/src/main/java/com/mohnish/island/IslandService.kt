@@ -38,12 +38,26 @@ import androidx.core.app.NotificationCompat
  */
 class IslandService : Service() {
     private val verifyHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var bannerHealthyStreak = 0
     private val bannerVerify = object : Runnable {
         override fun run() {
             // Cheap periodic verify while service alive (banner
             // persistence v4.2.2): read + rewrite only if reset.
+            // v4.2.26: healthy streaks back off 60s -> 120s ->
+            // 240s (drift observer + anchors still instant);
+            // any unhealthy read resets to 60s. Permanence
+            // unchanged: reapply still runs every verify.
             HeadsUpBlock.reapply(this@IslandService, "service-verify")
-            verifyHandler.postDelayed(this, 60_000L)
+            val healthy = !HeadsUpBlock.desired() ||
+                HeadsUpBlock.isBlocked(this@IslandService)
+            bannerHealthyStreak =
+                if (healthy) bannerHealthyStreak + 1 else 0
+            verifyHandler.postDelayed(
+                this,
+                PollBackoffLogic.bannerVerifyDelayMs(
+                    bannerHealthyStreak
+                )
+            )
         }
     }
 

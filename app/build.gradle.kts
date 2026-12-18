@@ -12,8 +12,8 @@ android {
         applicationId = "com.mohnish.island"
         minSdk = 28
         targetSdk = 35
-        versionCode = 437
-        versionName = "4.2.25"
+        versionCode = 438
+        versionName = "4.2.26"
     }
 
     // Release signing is optional and read from the environment so no

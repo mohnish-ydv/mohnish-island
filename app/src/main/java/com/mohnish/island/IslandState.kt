@@ -42,10 +42,30 @@ data class IslandUiState(
      *  (v4.2.25): default card is clean, no visible buttons. */
     val actionsRevealedIds: Set<String> = emptySet()
 ) {
+    // v4.2.26: merged/sorted views cached per state instance.
+    // cards was re-sorted on EVERY access (IslandRoot reads it
+    // many times per recomposition). Cache key includes the
+    // Prefs.cardOrder list identity, so a reorder in settings
+    // invalidates instantly. Body vars: not in equals/copy.
+    @Transient private var cardsCache: List<CardData>? = null
+    @Transient private var cardsCacheOrder: List<String>? = null
+    @Transient private var orderedCache: List<CardData>? = null
+    @Transient private var orderedCacheFor: List<CardData>? = null
+
     /** Merged view, priority order (Prefs.cardOrder). */
     val cards: List<CardData>
-        get() = (statusActivities.values + notificationActivities.values)
-            .sortedBy { IslandState.priorityIndex(it) }
+        get() {
+            val order = try { Prefs.cardOrder }
+            catch (e: Exception) { emptyList() }
+            val hit = cardsCache
+            if (hit != null && cardsCacheOrder === order) return hit
+            val sorted = (statusActivities.values +
+                notificationActivities.values)
+                .sortedBy { IslandState.priorityIndex(it) }
+            cardsCache = sorted
+            cardsCacheOrder = order
+            return sorted
+        }
     val currentCard: CardData?
         get() = cards.firstOrNull { it.id == currentCardId }
             ?: statusActivities.values.minByOrNull { IslandState.priorityIndex(it) }
@@ -55,8 +75,14 @@ data class IslandUiState(
     val orderedCards: List<CardData>
         get() {
             val all = cards
-            val cur = currentCard ?: return all
-            return listOf(cur) + all.filter { it.id != cur.id }
+            val hit = orderedCache
+            if (hit != null && orderedCacheFor === all) return hit
+            val cur = currentCard
+            val ordered = if (cur == null) all
+            else listOf(cur) + all.filter { it.id != cur.id }
+            orderedCache = ordered
+            orderedCacheFor = all
+            return ordered
         }
     val hasActivity: Boolean
         get() = statusActivities.isNotEmpty() ||
@@ -146,9 +172,12 @@ object IslandState {
     }
 
     internal fun priorityIndex(card: CardData): Int {
-        val order = try { Prefs.cardOrder } catch (e: Exception) { emptyList() }
-        val idx = order.indexOf(card.type.key)
-        return if (idx >= 0) idx else order.size + card.type.ordinal
+        val idx = try { Prefs.cardOrderIndex(card.type.key) }
+        catch (e: Exception) { -1 }
+        if (idx >= 0) return idx
+        val size = try { Prefs.cardOrder.size }
+        catch (e: Exception) { 0 }
+        return size + card.type.ordinal
     }
 
     private fun sortedIds(map: Map<String, CardData>): List<String> =
