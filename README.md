@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/github/license/mohnish-ydv/mohnish-island)](https://github.com/mohnish-ydv/mohnish-island/blob/main/LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/mohnish-ydv/mohnish-island)](https://github.com/mohnish-ydv/mohnish-island/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/mohnish-ydv/mohnish-island/total)](https://github.com/mohnish-ydv/mohnish-island/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/mohnish-ydv/mohnish-island/total)](https://github.com/mohnish-ydv/mohnish-island/releases/latest) [![Product Hunt](https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1367297&theme=light)](https://www.producthunt.com/products/mohnish-island)
 
 A Dynamic Island-style live activity pill for Android. A small black pill
 sits at the top of your screen and shows what is happening right now -
