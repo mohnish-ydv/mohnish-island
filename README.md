@@ -57,6 +57,25 @@ Community: [Telegram](https://t.me/mohnishisland) · [Discussion](https://t.me/m
 - Volume/brightness, downloads/uploads and other progress, sports
   scores, and a home-screen widget shown as an island card
 
+**New in v4.2.40** (15 builds since v4.2.25, in one update):
+
+- **OTP pill** - opens directly with grouped digits, one-tap Copy,
+  Delete with Undo, Compact option
+- **Long-press toolbox** - customisable control-centre style tiles
+- **QR and document scanner** - built in, fully offline
+- **Storage and Library** - scans, photos, links, documents, saved
+  pins, Bin
+- **Pomodoro, timer wheel, countdown** - presets and a date picker
+- **Draw tool** - pen, pencil, highlighter, eraser, shapes; save to
+  Storage
+- **Payment success animation** - off by default, opt-in with a
+  disclaimer; depends on bank alerts
+- Wider media support, download completion tick, assistant tile,
+  redesigned volume and brightness sliders, delivery and rides live
+  progress, Maps navigation pill (improving), permission repair
+  screen, per-app hide rules, cutout calibration, settings backup
+  and restore, animation presets
+
 **Quick alerts** - a brief animated pill, then gone: low battery (the
 battery drains inside the pill), Wi-Fi, Bluetooth, airplane mode,
 hotspot, VPN, Do Not Disturb, silent/vibrate, unlock, app updated (the
@@ -83,7 +102,8 @@ are less tested, and aggressive battery managers may need the in-app
 
 There is no Play Store release yet. Download the latest APK from the
 [**Releases page**](https://github.com/mohnish-ydv/mohnish-island/releases/latest)
-and install it, or build it yourself below.
+and install it, or build it yourself below. The APK is about 9.3 MB
+now because the QR and document scanner is built in and works offline.
 
 Get it on Obtainium: add https://github.com/mohnish-ydv/mohnish-island in the Obtainium app for automatic update notifications.
 
@@ -138,6 +158,9 @@ draw the pill over other apps:
 | Accessibility service | Detects torch/recording state, taps recorder controls, keeps the pill alive |
 | Bluetooth | Connect/disconnect alerts |
 | Modify system settings (optional) | Hides the phone's banner so only the island shows |
+| Camera (new in v4.2.40) | Used only by the built-in QR/document scanner while you scan |
+| Receive SMS (new in v4.2.40, optional toggle) | Powers the optional "Read SMS for OTP" toggle for the OTP pill; with no INTERNET permission, codes never leave your phone |
+| Set alarm (new in v4.2.40) | Timers and alarms |
 
 **Shizuku (optional, recommended):** a few things Android does not let
 normal apps do - hiding phone banners permanently, silent-mode and
