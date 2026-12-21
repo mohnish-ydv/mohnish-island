@@ -109,6 +109,8 @@ Get it on Obtainium: add https://github.com/mohnish-ydv/mohnish-island in the Ob
 
 F-Droid: add the Mohnish Island repository (https://mohnish-ydv.github.io/mohnish-island-fdroid/repo) in the F-Droid app to install and get automatic updates. Add-repo page with QR code: https://mohnish-ydv.github.io/mohnish-island-fdroid/ . This is the project's own repository, it is not in the F-Droid main repo yet.
 
+<a href="https://www.openapk.net/mohnish-island/com.mohnish.island/"><img src="https://www.openapk.net/images/openapk-badge.png" height="82" alt="OpenAPK.net"></a>
+
 > **Upgrading from an older build?** From **v4.2.12** onward, official
 > releases are signed with the project's release key. If you installed
 > an older debug-signed build (v4.2.11 or earlier), Android will not
