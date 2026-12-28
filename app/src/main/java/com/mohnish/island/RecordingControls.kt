@@ -342,9 +342,9 @@ object RecordingControlHub {
         val ctx = appContext ?: return
         handler.post {
             try {
-                android.widget.Toast.makeText(
-                    ctx, msg, android.widget.Toast.LENGTH_SHORT
-                ).show()
+                ImportantPopupHub.show(
+                    ctx, "recording_control_failed", msg,
+                    "Open the recorder from your phone to control it.")
             } catch (e: Exception) { }
         }
     }

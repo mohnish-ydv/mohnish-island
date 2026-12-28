@@ -100,7 +100,7 @@ class Logic431Test {
             "com.google.android.youtube", condensed = false
         )
         assertTrue(w > h)
-        assertEquals(56, MediaCardLogic.artWidthDp("x", false))
+        assertEquals(60, MediaCardLogic.artWidthDp("x", false))
         // Dark bands are darker than music bands, never slate-blue.
         val px = IntArray(144) { 0xFF804020.toInt() }
         val dark = MediaArtLogic.darkBandColours(px, playing = true)
@@ -136,7 +136,8 @@ class Logic431Test {
         assertEquals("C", end.first())
     }
 
-    // 6) Download complete: tick briefly, then gone, no resurrect
+    // 6) Download complete: tick held for the user-set display
+    // time, then gone, no resurrect
     @Test fun progressCompleteActions() {
         assertEquals(
             ProgressCompleteLogic.Action.RUNNING,
@@ -159,7 +160,12 @@ class Logic431Test {
             ProgressCompleteLogic.Action.SUPPRESS_REPOST,
             ProgressCompleteLogic.action(100, false, false, false)
         )
-        assertTrue(ProgressCompleteLogic.COMPLETE_HOLD_MS in 1_000..2_500)
+        // Hold = user-set notification display time exactly;
+        // 0 = until dismissed (no timer).
+        assertEquals(5_000L, ProgressCompleteLogic.holdMs(5))
+        assertEquals(1_000L, ProgressCompleteLogic.holdMs(1))
+        assertEquals(10_000L, ProgressCompleteLogic.holdMs(10))
+        assertEquals(null, ProgressCompleteLogic.holdMs(0))
         assertTrue(
             ProgressCompleteLogic.isCompleteText(
                 "Download complete", "file.apk"

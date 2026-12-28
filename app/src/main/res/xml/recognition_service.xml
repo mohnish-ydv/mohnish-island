@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Stub recognizer completing the assistant trio.
+     selectableAsDefault=false: never offered as the
+     phone's voice recognizer; we never listen and hold
+     no RECORD_AUDIO permission. -->
+<recognition-service
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:selectableAsDefault="false" />

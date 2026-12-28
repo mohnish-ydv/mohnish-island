@@ -11,7 +11,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.telecom.Call
 import android.telecom.TelecomManager
-import android.widget.Toast
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -261,13 +260,32 @@ object CallControlHub {
         polling = true
         handler.post(object : Runnable {
             override fun run() {
-                refresh()
-                if (callCards().isEmpty()) {
-                    polling = false
-                    cleanup("no-call-card")
-                    return
+                // Throwable guard + finally repost (v446
+                // P0-4): refresh() is LaunchGuard-wrapped but
+                // callCards()/cleanup() were not; a throw
+                // must not crash or leave polling=true with
+                // no live chain.
+                var repost = true
+                try {
+                    refresh()
+                    if (callCards().isEmpty()) {
+                        polling = false
+                        repost = false
+                        cleanup("no-call-card")
+                    }
+                } catch (t: Throwable) {
+                    try {
+                        DiagLog.log(
+                            DiagLog.STATE,
+                            "callDiag poll FAILED " +
+                                t.javaClass.simpleName
+                        )
+                    } catch (ignored: Throwable) { }
+                } finally {
+                    if (repost && polling) {
+                        handler.postDelayed(this, 500L)
+                    }
                 }
-                handler.postDelayed(this, 500L)
             }
         })
     }
@@ -941,36 +959,39 @@ object CallControlHub {
                     card.packageName, mode,
                     card.extra["callState"] ?: "ongoing", control
                 )
-                Toast.makeText(
+                // Queued behind the live call by the hub;
+                // readable after, never over the call.
+                ImportantPopupHub.show(
                     ctx,
+                    "call_control_${control.name}",
                     when (control) {
                         CallControlLogic.Control.MUTE -> "Couldn't mute"
                         CallControlLogic.Control.SPEAKER ->
                             "Couldn't change speaker"
                         else -> "Couldn't hold"
                     },
-                    Toast.LENGTH_SHORT
-                ).show()
+                    "Use the Phone app for this call control.")
             }
             CallControlLogic.Control.ANSWER -> {
-                Toast.makeText(
-                    ctx, "Couldn't answer — opening Phone",
-                    Toast.LENGTH_SHORT
-                ).show()
+                ImportantPopupHub.show(
+                    ctx, "call_answer_failed",
+                    "Couldn't answer here",
+                    "Opening Phone so you can answer there.")
                 fireContentIntent(ctx, card, "call_answer_fallback")
             }
             CallControlLogic.Control.DECLINE,
             CallControlLogic.Control.END -> {
-                Toast.makeText(
-                    ctx, "Couldn't end — opening Phone",
-                    Toast.LENGTH_SHORT
-                ).show()
+                ImportantPopupHub.show(
+                    ctx, "call_end_failed",
+                    "Couldn't end here",
+                    "Opening Phone so you can end there.")
                 fireContentIntent(ctx, card, "call_end_fallback")
             }
             CallControlLogic.Control.VIDEO -> {
-                Toast.makeText(
-                    ctx, "Couldn't open video", Toast.LENGTH_SHORT
-                ).show()
+                ImportantPopupHub.show(
+                    ctx, "call_video_failed",
+                    "Couldn't open video",
+                    "Open the call app to start video.")
             }
         }
         refresh()

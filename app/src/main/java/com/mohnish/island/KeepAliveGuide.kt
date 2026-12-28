@@ -118,6 +118,14 @@ object KeepAliveGuide {
         return attempts.any { tryStart(context, it) }
     }
 
+    /** Restricted settings lives in app-info ⋮ menu. */
+    fun openRestrictedSettings(context: Context): Boolean =
+        openAppDetails(context)
+
+    /** Cleanup / quick-freeze exception: power manager. */
+    fun openCleanupException(context: Context): Boolean =
+        openQuickFreeze(context)
+
     fun openNotifications(context: Context): Boolean {
         val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
             .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -176,19 +184,24 @@ object ShizukuProtect {
             .substringBefore("==OPS==")
         val ops = output.substringAfter("==OPS==", "")
         fun opAllow(op: String): Boolean? {
-            val line = ops.lineSequence()
-                .firstOrNull { it.contains(op) } ?: return null
-            return when {
-                line.contains("allow", ignoreCase = true) &&
-                    !line.contains("ignore", ignoreCase = true) -> true
-                line.contains("ignore", true) ||
-                    line.contains("deny", true) ||
-                    line.contains("default", true) -> false
+            // Exact-token matching (v4.2.26): op name must be the
+            // token before ':' / whitespace, value token exact.
+            val line = ops.lineSequence().firstOrNull { l ->
+                l.trim().substringBefore(':').substringBefore(' ')
+                    .trim() == op
+            } ?: return null
+            val value = line.substringAfter(':', "")
+                .trim().substringBefore(';').substringBefore(' ')
+                .lowercase()
+            return when (value) {
+                "allow" -> true
+                "ignore", "deny", "default" -> false
                 else -> null
             }
         }
         return Result(
-            whitelist = wl.contains(pkg),
+            whitelist = wl.split(Regex("[,\\s]+"))
+                .any { it.trim() == pkg },
             runInBackground = opAllow("RUN_IN_BACKGROUND") == true,
             runAnyInBackground =
                 opAllow("RUN_ANY_IN_BACKGROUND") == true,

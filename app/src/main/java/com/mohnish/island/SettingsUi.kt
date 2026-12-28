@@ -8,9 +8,12 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
@@ -18,13 +21,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import com.kyant.backdrop.Backdrop
@@ -64,6 +68,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -149,7 +155,9 @@ val SettingsGlyphGravl: Color
 // Layered translucency + hairline highlight instead of real blur:
 // same look, 60fps on his phone. Island overlay untouched.
 @Composable
-fun Modifier.glassSurface(radius: Int = 22): Modifier {
+fun Modifier.glassSurface(
+    radius: Int = DesignTokens.SettingsCardRadiusDp
+): Modifier {
     val dark = LocalSettingsPalette.current.dark
     val top = if (dark) Color.White.copy(alpha = 0.10f)
         else Color.White.copy(alpha = 0.55f)
@@ -223,36 +231,47 @@ enum class Page {
     ACTION_SINGLE, ACTION_LONG, APP_PICKER, NOTIFICATIONS, NOTIF_APPS,
     CAPSULE, CALIBRATION, PROFILE_PORTRAIT, PROFILE_LANDSCAPE,
     PROFILE_UNFOLDED_PORTRAIT, PROFILE_UNFOLDED_LANDSCAPE, BLUETOOTH,
-    PROGRESS_APPS, ACCESSIBILITY_WHY, COMMUNITIES
+    PROGRESS_APPS, ACCESSIBILITY_WHY, COMMUNITIES, PER_APP, PER_APP_PICKER, REPAIR, BACKUP, LIBRARY, TOOLBOX, TOOLBOX_PICKER,
+    COUNTDOWN, MYQR, PET, PET_GALLERY, ALERT_COLOURS,
+    SENSE_SCAN, STANDBY
 }
 
 
 // ---- Floating liquid-glass bottom nav (v4.2.20) ----
+// 4 tabs: Home | Library | Toolbox | Settings.
+// Customize + Features live as Home rows, not tabs.
+// Every subpage belongs to the tab it is reached from.
 private fun tabFor(page: Page): Int = when (page) {
-    Page.HOME, Page.SETUP, Page.ACCESSIBILITY_WHY,
-    Page.NOTIFICATIONS, Page.NOTIF_APPS -> 0
+    Page.HOME -> 0
     Page.APPEARANCE, Page.CALIBRATION, Page.PROFILE_PORTRAIT,
     Page.PROFILE_LANDSCAPE, Page.PROFILE_UNFOLDED_PORTRAIT,
     Page.PROFILE_UNFOLDED_LANDSCAPE, Page.SHORTCUTS,
-    Page.ACTION_SINGLE, Page.ACTION_LONG, Page.APP_PICKER -> 1
-    Page.SUPPORTED, Page.PROGRESS_APPS, Page.CAPSULE,
-    Page.BLUETOOTH -> 2
-    Page.ADVANCED, Page.HELP, Page.COMMUNITIES -> 3
+    Page.ACTION_SINGLE, Page.ACTION_LONG, Page.APP_PICKER,
+    Page.PER_APP, Page.PER_APP_PICKER,
+    Page.SUPPORTED, Page.PROGRESS_APPS, Page.CAPSULE, Page.MYQR,
+    Page.BLUETOOTH, Page.NOTIFICATIONS, Page.NOTIF_APPS,
+    Page.PET, Page.PET_GALLERY, Page.ALERT_COLOURS,
+    Page.SENSE_SCAN, Page.STANDBY -> 0
+    Page.LIBRARY -> 1
+    Page.TOOLBOX, Page.TOOLBOX_PICKER,
+    Page.COUNTDOWN -> 2
+    Page.ADVANCED, Page.HELP, Page.COMMUNITIES, Page.REPAIR,
+    Page.BACKUP, Page.SETUP, Page.ACCESSIBILITY_WHY -> 3
 }
 
 @Composable
 private fun GlassBottomNav(page: Page, backdrop: Backdrop, onTab: (Page) -> Unit) {
     val tabs = listOf(
         Triple(Glyph.HOME, Page.HOME, "Home"),
-        Triple(Glyph.TUNE, Page.APPEARANCE, "Customize"),
-        Triple(Glyph.APPS, Page.SUPPORTED, "Features"),
+        Triple(Glyph.FOLDER, Page.LIBRARY, "Library"),
+        Triple(Glyph.WIDGETS, Page.TOOLBOX, "Toolbox"),
         Triple(Glyph.SETTINGS, Page.ADVANCED, "Settings")
     )
     val selected = tabFor(page)
     val dark = LocalSettingsPalette.current.dark
     Box(
         Modifier.fillMaxSize().padding(
-            start = 26.dp, end = 26.dp, bottom = 14.dp
+            start = 14.dp, end = 14.dp, bottom = 14.dp
         ),
         contentAlignment = Alignment.BottomCenter
     ) {
@@ -274,12 +293,13 @@ private fun GlassBottomNav(page: Page, backdrop: Backdrop, onTab: (Page) -> Unit
                         if (dark) Color.White.copy(alpha = 0.46f)
                         else SettingsMuted.copy(alpha = 0.70f)
                     },
-                    animationSpec = tween(220),
+                    animationSpec = spring(
+                        dampingRatio = 1f, stiffness = 520f),
                     label = "navTint"
                 )
                 val iconScale by animateFloatAsState(
                     targetValue = if (active) 1.10f else 0.96f,
-                    animationSpec = spring(dampingRatio = 0.56f, stiffness = 460f),
+                    animationSpec = IslandMotion.pop(),
                     label = "navIconScale"
                 )
                 LiquidGlassTab(label = label, onClick = { onTab(target) }) {
@@ -319,6 +339,31 @@ fun SettingsRoot() {
         pageStack.clear(); pageStack.add(target)
     }
     BackHandler(enabled = pageStack.size > 1) { goBack() }
+    // HUD "Open in app" deep link: land on the Toolbox
+    // tab root, cold start or already-running alike.
+    val pendingPage by AppNav.pendingPage
+    LaunchedEffect(pendingPage) {
+        if (pendingPage == "toolbox" ||
+            pendingPage == "toolbox_edit"
+        ) {
+            if (pendingPage == "toolbox_edit") {
+                AppNav.toolboxEditRequested.value = true
+            }
+            AppNav.pendingPage.value = null
+            resetTo(Page.TOOLBOX)
+        }
+        if (pendingPage == "features") {
+            AppNav.pendingPage.value = null
+            resetTo(Page.SUPPORTED)
+        }
+        if (pendingPage == "qr") {
+            // Island/toolbox QR button: land on the QR page,
+            // back goes Home (page-by-page).
+            AppNav.pendingPage.value = null
+            resetTo(Page.HOME)
+            navigate(Page.MYQR)
+        }
+    }
     var whyFromHelp by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -330,20 +375,22 @@ fun SettingsRoot() {
             }
             if (event == Lifecycle.Event.ON_RESUME) {
                 refresh++
-                if (Prefs.masterEnabled) {
-                    IslandService.start(context)
-                    OverlayController.attach(context)
+                LaunchGuard.run("settings-resume-service") {
+                    if (Prefs.masterEnabled) {
+                        IslandService.start(context)
+                        OverlayController.attach(context)
+                    }
                 }
-                // Warn if permissions revoked
-                if (Prefs.setupComplete &&
-                    !ExpressiveIslandAccessibilityService.isEnabled(context) &&
-                    !Settings.canDrawOverlays(context)
-                ) {
-                    Toast.makeText(
-                        context,
-                        "Mohnish Island needs Accessibility or Show over apps.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                // Warn if permissions revoked (v4.2.43: grace
+                // + confirm state machine — the old synchronous
+                // check fired before the async bind landed and
+                // false-warned on cold open. Single delayed
+                // recheck chain, toast once per episode.)
+                // Always: first-run Setup needs the live
+                // snapshot too (coordinator suppresses toasts
+                // until setup is complete).
+                LaunchGuard.run("settings-resume-permWarn") {
+                    PermissionWarningCoordinator.onResume(context)
                 }
                 // NOTE (v4.2.1 UI simplify, auditor flag 3): permission
                 // requests are deliberately NOT deferred — MainActivity
@@ -419,28 +466,28 @@ fun SettingsRoot() {
     ) {
         val showNav = page != Page.SETUP &&
             page != Page.ACCESSIBILITY_WHY
+        val motionReduced = rememberMotionReduced()
         AnimatedContent(
-            targetState = page,
+            // Depth in the state: push slides forward, back
+            // slides back (tab order alone sent Back the
+            // wrong way inside one tab).
+            targetState = page to pageStack.size,
             transitionSpec = {
-                val dir = if (tabFor(targetState) >= tabFor(initialState)) 1 else -1
-                (fadeIn(tween(170, easing = FastOutSlowInEasing)) +
-                    scaleIn(
-                        tween(240, easing = FastOutSlowInEasing),
-                        initialScale = 0.975f
-                    ) +
-                    slideInHorizontally(
-                        tween(240, easing = FastOutSlowInEasing)
-                    ) { dir * it / 8 }) togetherWith
-                    (fadeOut(tween(130, easing = FastOutSlowInEasing)) +
-                        slideOutHorizontally(
-                            tween(190, easing = FastOutSlowInEasing)
-                        ) { -dir * it / 10 })
+                val dir = when {
+                    targetState.second > initialState.second -> 1
+                    targetState.second < initialState.second -> -1
+                    tabFor(targetState.first) >=
+                        tabFor(initialState.first) -> 1
+                    else -> -1
+                }
+                MotionUi.pageEnter(dir, reduced = motionReduced) togetherWith
+                    MotionUi.pageExit(dir, reduced = motionReduced)
             },
             label = "pageSwitch",
             modifier = Modifier.fillMaxSize()
                 .layerBackdrop(contentBackdrop)
                 .padding(bottom = if (showNav) 92.dp else 0.dp)
-        ) { currentPage ->
+        ) { (currentPage, _) ->
         when (currentPage) {
             Page.SETUP -> SetupPage(
                 refresh,
@@ -457,19 +504,38 @@ fun SettingsRoot() {
             }
             Page.HOME -> HomePage(refresh) { navigate(it) }
             Page.APPEARANCE -> AppearancePage(
-                refresh, onBack = { goBack() }
+                refresh,
+                onBack = if (pageStack.size > 1) {
+                    { goBack() }
+                } else null
             ) { navigate(it) }
+            Page.ALERT_COLOURS -> AlertColoursPage(
+                refresh,
+                onBack = if (pageStack.size > 1) {
+                    { goBack() }
+                } else null
+            )
             Page.ADVANCED -> AdvancedPage(
-                refresh, onBack = { goBack() },
+                refresh,
+                onBack = if (pageStack.size > 1) {
+                    { goBack() }
+                } else null,
                 onHelp = { navigate(Page.HELP) },
-                onCommunities = { navigate(Page.COMMUNITIES) }
+                onCommunities = { navigate(Page.COMMUNITIES) },
+                onBackup = { navigate(Page.BACKUP) },
+                onPermissions = { navigate(Page.REPAIR) }
             )
             Page.COMMUNITIES -> CommunitiesPage(onBack = { goBack() })
             Page.HELP -> HelpPage(
                 onBack = { goBack() },
                 onWhyAccessibility = { whyFromHelp = true; navigate(Page.ACCESSIBILITY_WHY) }
             )
-            Page.SUPPORTED -> SupportedAppsPage(refresh, onBack = { goBack() }) { navigate(Page.PROGRESS_APPS) }
+            Page.SUPPORTED -> SupportedAppsPage(
+                refresh,
+                onBack = if (pageStack.size > 1) {
+                    { goBack() }
+                } else null
+            ) { navigate(it) }
             Page.SHORTCUTS -> ShortcutsPage(refresh, onBack = { goBack() }) { navigate(it) }
             Page.ACTION_SINGLE -> ActionPickerPage(single = true, onBack = { goBack() }) {
                 navigate(Page.APP_PICKER)
@@ -530,6 +596,63 @@ fun SettingsRoot() {
                 }
             Page.BLUETOOTH -> BluetoothPage(refresh) { goBack() }
             Page.PROGRESS_APPS -> ProgressAppsPage(refresh) { goBack() }
+            Page.PER_APP -> PerAppPage(refresh, onBack = { goBack() }) {
+                navigate(Page.PER_APP_PICKER)
+            }
+            Page.PER_APP_PICKER -> AppPickerPage(
+                title = "Hide island in",
+                selected = Prefs.hiddenApps,
+                singleSelect = false,
+                onBack = { goBack() }
+            ) { pkg, _ ->
+                Prefs.hiddenApps = if (pkg in Prefs.hiddenApps) {
+                    Prefs.hiddenApps - pkg
+                } else Prefs.hiddenApps + pkg
+                refresh++
+            }
+            Page.REPAIR -> RepairPage(refresh, onBack = { goBack() }) {
+                navigate(Page.SETUP)
+            }
+            Page.BACKUP -> BackupPage(onBack = { goBack() })
+            Page.LIBRARY -> LibraryTabPage(refresh)
+            Page.TOOLBOX -> ToolboxTabPage(
+                refresh,
+                onAddApp = { navigate(Page.TOOLBOX_PICKER) },
+                onCountdown = { navigate(Page.COUNTDOWN) },
+                editRequested =
+                    AppNav.toolboxEditRequested.value,
+                onEditConsumed = {
+                    AppNav.toolboxEditRequested.value = false
+                }
+            )
+            Page.COUNTDOWN -> CountdownPage(
+                refresh, onBack = { goBack() }
+            )
+            Page.MYQR -> QrLibraryPage(onBack = { goBack() })
+            Page.SENSE_SCAN -> SenseScanPage(
+                refresh, onBack = { goBack() }
+            ) { navigate(it) }
+            Page.STANDBY -> StandByPage(
+                refresh, onBack = { goBack() })
+            // Dedicated Pet page (Piku foundation);
+            // gallery folds into it until it earns a page.
+            Page.PET, Page.PET_GALLERY -> PetPage(
+                refresh, onBack = { goBack() }
+            )
+            Page.TOOLBOX_PICKER -> AppPickerPage(
+                title = "Add app tool",
+                selected = Prefs.toolboxTools
+                    .filter { it.startsWith("app:") }
+                    .map { it.removePrefix("app:") }.toSet(),
+                singleSelect = false,
+                onBack = { goBack() }
+            ) { pkg, _ ->
+                val key = "app:$pkg"
+                Prefs.toolboxTools = if (key in Prefs.toolboxTools) {
+                    Prefs.toolboxTools - key
+                } else Prefs.toolboxTools + key
+                refresh++
+            }
         }
         }
         if (showNav) {
@@ -539,6 +662,9 @@ fun SettingsRoot() {
             ) { resetTo(it) }
         }
         TelegramJoinPopup()
+        // Important messages: readable popup with X, above
+        // nav + Telegram popup, system-theme liquid glass.
+        ImportantPopupHost()
     }
     }
     }
@@ -566,9 +692,20 @@ private fun TelegramJoinPopup() {
         show = false
     }
     BackHandler(enabled = true) { if (canDismiss) dismiss() }
+    // Same spring pop as ImportantPopup/Save (was: instant).
+    val pop = remember {
+        androidx.compose.animation.core.Animatable(0f)
+    }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        pop.animateTo(1f, IslandMotion.popup())
+    }
     Box(
         Modifier.fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f))
+            // Strong scrim: dims page + glass nav behind the card.
+            .background(
+                Color.Black.copy(
+                    alpha = 0.84f *
+                        pop.value.coerceIn(0f, 1f)))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -576,20 +713,27 @@ private fun TelegramJoinPopup() {
         contentAlignment = Alignment.Center
     ) {
         Column(
-            Modifier.padding(horizontal = 28.dp).fillMaxWidth()
-                .shadow(28.dp, RoundedCornerShape(28.dp))
-                .clip(RoundedCornerShape(28.dp))
+            Modifier.padding(horizontal = 24.dp).fillMaxWidth()
+                .graphicsLayer {
+                    val sc = 0.86f + 0.14f * pop.value
+                    scaleX = sc; scaleY = sc
+                    alpha = pop.value.coerceIn(0f, 1f)
+                    translationY = (1f - pop.value) * 18f
+                }
+                // Solid elevated card, no glass (v4.2.27).
+                .shadow(36.dp, RoundedCornerShape(30.dp))
+                .clip(RoundedCornerShape(30.dp))
                 .background(
                     if (LocalSettingsPalette.current.dark) {
-                        Color(0xFF171C26)
+                        Color(0xFF1C2432)
                     } else Color.White
                 )
                 .border(
                     1.dp,
                     if (LocalSettingsPalette.current.dark) {
-                        Color.White.copy(alpha = 0.16f)
-                    } else Color.Black.copy(alpha = 0.08f),
-                    RoundedCornerShape(28.dp)
+                        Color.White.copy(alpha = 0.22f)
+                    } else Color.Black.copy(alpha = 0.10f),
+                    RoundedCornerShape(30.dp)
                 )
                 .clickable(
                     interactionSource = remember {
@@ -597,19 +741,26 @@ private fun TelegramJoinPopup() {
                     },
                     indication = null
                 ) {}
-                .padding(22.dp),
+                .padding(horizontal = 26.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
-                Modifier.size(56.dp).clip(CircleShape)
-                    .background(Color(0xFF229ED9)),
+                Modifier.size(64.dp).clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                Color(0xFF37AEE2),
+                                Color(0xFF1E96C8)
+                            )
+                        )
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                GlyphIcon(Glyph.SEND, Color.White, 26.dp)
+                GlyphIcon(Glyph.SEND, Color.White, 30.dp)
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             Text(
-                "Join Telegram", fontSize = 20.sp,
+                "Join Telegram", fontSize = 22.sp,
                 fontWeight = FontWeight.Bold, color = SettingsText
             )
             Spacer(Modifier.height(6.dp))
@@ -617,17 +768,19 @@ private fun TelegramJoinPopup() {
                 "Updates + bug reports",
                 color = SettingsMuted, fontSize = 14.sp
             )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(22.dp))
             Box(
-                Modifier.fillMaxWidth().height(50.dp)
-                    .clip(RoundedCornerShape(25.dp))
-                    .background(SettingsBlue)
-                    .clickable(
-                        interactionSource = remember {
-                            MutableInteractionSource()
-                        },
-                        indication = null
-                    ) {
+                Modifier.fillMaxWidth().height(52.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                Color(0xFF37AEE2),
+                                Color(0xFF1E96C8)
+                            )
+                        )
+                    )
+                    .motionClickable(0.97f) {
                         try {
                             context.startActivity(
                                 Intent(
@@ -652,12 +805,10 @@ private fun TelegramJoinPopup() {
             }
             Spacer(Modifier.height(14.dp))
             Row(
-                Modifier.fillMaxWidth().clickable(
-                    interactionSource = remember {
-                        MutableInteractionSource()
-                    },
-                    indication = null
-                ) { if (canDismiss) dontShow = !dontShow }
+                Modifier.fillMaxWidth()
+                    .motionClickable(0.99f) {
+                        if (canDismiss) dontShow = !dontShow
+                    }
                     .padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -670,8 +821,20 @@ private fun TelegramJoinPopup() {
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (dontShow) {
-                        GlyphIcon(Glyph.CHECK, Color.White, 14.dp)
+                    AnimatedContent(
+                        targetState = dontShow,
+                        transitionSpec = {
+                            (scaleIn(IslandMotion.pop(),
+                                initialScale = 0.4f) +
+                                fadeIn(tween(120))) togetherWith
+                                (scaleOut(tween(100)) +
+                                    fadeOut(tween(100)))
+                        },
+                        label = "dontShowCheck"
+                    ) { show ->
+                        if (show) GlyphIcon(
+                            Glyph.CHECK, Color.White, 14.dp)
+                        else Spacer(Modifier.size(14.dp))
                     }
                 }
                 Spacer(Modifier.width(10.dp))
@@ -680,18 +843,27 @@ private fun TelegramJoinPopup() {
                     color = SettingsText, fontSize = 14.sp
                 )
             }
-            if (canDismiss) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Later", color = SettingsMuted, fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clickable(
-                        interactionSource = remember {
-                            MutableInteractionSource()
-                        },
-                        indication = null
-                    ) { dismiss() }.padding(8.dp)
-                )
+            AnimatedVisibility(
+                visible = canDismiss,
+                enter = fadeIn(tween(220)) +
+                    expandVertically(IslandMotion.glideSize()),
+                exit = fadeOut(tween(140)) +
+                    shrinkVertically(IslandMotion.glideSize())
+            ) {
+                Column(
+                    horizontalAlignment =
+                        Alignment.CenterHorizontally
+                ) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Later", color = SettingsMuted,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .motionClickable(0.94f) { dismiss() }
+                            .padding(8.dp)
+                    )
+                }
             }
         }
     }
@@ -700,14 +872,29 @@ private fun TelegramJoinPopup() {
 // ---------- Shared components (typography/spacing tokens) ----------
 @Composable
 fun PageHeader(title: String, subtitle: String? = null, onBack: (() -> Unit)? = null) {
-    Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 48.dp, bottom = 8.dp)) {
+    Column(
+        Modifier.padding(
+            start = DesignTokens.PagePaddingDp.dp,
+            end = DesignTokens.PagePaddingDp.dp,
+            top = 48.dp, bottom = 8.dp
+        )
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) {
+                val backSource = remember { MutableInteractionSource() }
+                val backPressed by backSource.collectIsPressedAsState()
+                val backScale by animateFloatAsState(
+                    if (backPressed) 0.90f else 1f,
+                    IslandMotion.press(), label = "backPress")
                 Box(
-                    Modifier.size(44.dp).clip(CircleShape).background(SettingsDisc)
+                    Modifier.size(44.dp)
+                        .graphicsLayer {
+                            scaleX = backScale; scaleY = backScale
+                        }
+                        .clip(CircleShape).background(SettingsDisc)
                         .semantics { role = Role.Button; contentDescription = "Back" }
                         .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = backSource,
                             indication = null
                         ) { onBack() },
                     contentAlignment = Alignment.Center
@@ -716,7 +903,10 @@ fun PageHeader(title: String, subtitle: String? = null, onBack: (() -> Unit)? = 
                 }
                 Spacer(Modifier.width(12.dp))
             }
-            Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = SettingsText)
+            Text(
+                title, fontSize = DesignTokens.TitleSp.sp,
+                fontWeight = FontWeight.Bold, color = SettingsText
+            )
         }
         if (subtitle != null) {
             Spacer(Modifier.height(5.dp))
@@ -728,7 +918,8 @@ fun PageHeader(title: String, subtitle: String? = null, onBack: (() -> Unit)? = 
 @Composable
 fun SectionHeader(text: String) {
     Row(
-        Modifier.padding(start = 20.dp, top = 26.dp, bottom = 10.dp),
+        Modifier.motionEnter(riseDp = 6f)
+            .padding(start = 20.dp, top = 26.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -738,7 +929,8 @@ fun SectionHeader(text: String) {
         Spacer(Modifier.width(8.dp))
         Text(
             text.uppercase(),
-            color = SettingsSection, fontSize = 11.5.sp,
+            color = SettingsSection,
+            fontSize = DesignTokens.SectionSp.sp,
             fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp
         )
     }
@@ -747,14 +939,18 @@ fun SectionHeader(text: String) {
 @Composable
 fun SettingsCard(
     modifier: Modifier = Modifier,
-    radius: Int = 22,
+    radius: Int = DesignTokens.SettingsCardRadiusDp,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
     Column(
-        modifier.fillMaxWidth().padding(horizontal = 20.dp)
+        modifier.motionEnter().fillMaxWidth()
+            .padding(horizontal = DesignTokens.PagePaddingDp.dp)
             .clip(RoundedCornerShape(radius.dp))
             .glassSurface()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(
+                horizontal = DesignTokens.CardPaddingDp.dp,
+                vertical = 4.dp
+            ),
         content = content
     )
 }
@@ -767,22 +963,36 @@ fun SettingsRow(
     trailing: @Composable (() -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
+    val rowSource = remember { MutableInteractionSource() }
+    val rowPressed by rowSource.collectIsPressedAsState()
+    val rowScale by animateFloatAsState(
+        if (rowPressed && onClick != null) 0.985f else 1f,
+        IslandMotion.press(), label = "rowPress")
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp)
+        Modifier.fillMaxWidth().heightIn(
+            min = DesignTokens.rowHeightDp(subtitle != null).dp
+        )
+            .graphicsLayer {
+                scaleX = rowScale; scaleY = rowScale
+            }
             .then(
                 if (onClick != null) Modifier
                     .semantics { role = Role.Button }
                     .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
+                        interactionSource = rowSource,
                         indication = null
                     ) { onClick() } else Modifier
             )
-            .padding(vertical = 12.dp),
+            .padding(
+                vertical = if (subtitle != null) 12.dp else 8.dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                title,
+                fontSize = DesignTokens.RowTitleSp.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = SettingsText, maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -791,7 +1001,8 @@ fun SettingsRow(
                 Text(
                     subtitle,
                     color = subtitleColor ?: SettingsMuted,
-                    fontSize = 13.sp, lineHeight = 16.sp, maxLines = 1,
+                    fontSize = DesignTokens.RowSubtitleSp.sp,
+                    lineHeight = 16.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -806,12 +1017,48 @@ fun SettingsRow(
 }
 
 @Composable
-fun BlueSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+fun BlueSwitch(
+    checked: Boolean,
+    confirmBeforeOn: Boolean = false,
+    onCheckedChange: (Boolean) -> Unit
+) {
     LiquidGlassToggle(
         checked = checked,
         onCheckedChange = onCheckedChange,
         accent = SettingsBlue,
-        dark = LocalSettingsPalette.current.dark
+        dark = LocalSettingsPalette.current.dark,
+        confirmBeforeOn = confirmBeforeOn
+    )
+}
+
+/**
+ * Canonical Live Update switch row (clutter dedupe): the
+ * setting lives in Features; the only other switch is the
+ * Advanced Protection context row in Repair, where it is
+ * the limited-mode survival action. Setup no longer
+ * duplicates it.
+ */
+@Composable
+fun LiveUpdateMirrorRow(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val sdk = android.os.Build.VERSION.SDK_INT
+    if (!LiveUpdateRowLogic.supported(sdk)) {
+        // Honest disable (v4.2.60): no dead switch on a phone
+        // without Android 16 Live Updates.
+        SettingsRow(
+            "Live Update on lock screen",
+            LiveUpdateRowLogic.subtitle(sdk)
+        )
+        return
+    }
+    SettingsRow(
+        "Live Update on lock screen",
+        LiveUpdateRowLogic.subtitle(sdk),
+        trailing = {
+            BlueSwitch(checked, onCheckedChange = onCheckedChange)
+        }
     )
 }
 
@@ -831,9 +1078,10 @@ fun GlassSegmented(
         androidx.compose.runtime.rememberUpdatedState(onSelect)
     val animated by animateFloatAsState(
         targetValue = index.toFloat(),
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+        animationSpec = IslandMotion.glide(),
         label = "segmentedSlide"
     )
+    val segDensity = androidx.compose.ui.platform.LocalDensity.current
     BoxWithConstraints(
         Modifier.fillMaxWidth().height(44.dp)
             .clip(RoundedCornerShape(50))
@@ -851,7 +1099,11 @@ fun GlassSegmented(
     ) {
         val segWidth = maxWidth / options.size
         Box(
-            Modifier.offset(x = segWidth * animated)
+            Modifier.graphicsLayer {
+                translationX = with(segDensity) {
+                    segWidth.toPx()
+                } * animated
+            }
                 .width(segWidth).height(38.dp)
                 .clip(RoundedCornerShape(19.dp))
                 .background(
@@ -873,17 +1125,19 @@ fun GlassSegmented(
                     Modifier.weight(1f).height(38.dp)
                         .clip(RoundedCornerShape(50))
                         .semantics { role = Role.Button }
-                        .clickable(
-                            interactionSource =
-                                remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onSelect(option) },
+                        .motionClickable(0.96f) {
+                            onSelect(option)
+                        },
                     contentAlignment = Alignment.Center
                 ) {
+                    val labelColor by animateColorAsState(
+                        if (option == selected) Color.White
+                        else SettingsMuted,
+                        spring(dampingRatio = 1f, stiffness = 520f),
+                        label = "segmentLabel")
                     Text(
                         option, fontSize = 12.5.sp,
-                        color = if (option == selected) Color.White
-                            else SettingsMuted,
+                        color = labelColor,
                         fontWeight = if (option == selected)
                             FontWeight.Bold else FontWeight.Medium
                     )
@@ -895,16 +1149,26 @@ fun GlassSegmented(
 
 @Composable
 fun RadioDot(selected: Boolean) {
-    if (selected) {
-        Box(
-            Modifier.size(22.dp).clip(CircleShape).background(SettingsBlue),
-            contentAlignment = Alignment.Center
-        ) { GlyphIcon(Glyph.CHECK, Color.White, 14.dp) }
-    } else {
-        Box(
-            Modifier.size(22.dp).clip(CircleShape)
-                .background(SettingsTrack)
-        )
+    AnimatedContent(
+        targetState = selected,
+        transitionSpec = {
+            (scaleIn(IslandMotion.pop(), initialScale = 0.5f) +
+                fadeIn(tween(120))) togetherWith
+                (scaleOut(tween(110)) + fadeOut(tween(110)))
+        },
+        label = "radioDot"
+    ) { on ->
+        if (on) {
+            Box(
+                Modifier.size(22.dp).clip(CircleShape).background(SettingsBlue),
+                contentAlignment = Alignment.Center
+            ) { GlyphIcon(Glyph.CHECK, Color.White, 14.dp) }
+        } else {
+            Box(
+                Modifier.size(22.dp).clip(CircleShape)
+                    .background(SettingsTrack)
+            )
+        }
     }
 }
 
@@ -927,54 +1191,401 @@ fun SettingsSearchField(value: String, hint: String, onValueChange: (String) -> 
 
 @Composable
 fun PrimaryButton(text: String, height: Int = 56, onClick: () -> Unit) {
+    val btnSource = remember { MutableInteractionSource() }
+    val btnPressed by btnSource.collectIsPressedAsState()
+    val btnScale by animateFloatAsState(
+        if (btnPressed) 0.97f else 1f,
+        IslandMotion.press(), label = "primaryPress")
     Box(
-        Modifier.fillMaxWidth().height(height.dp).clip(RoundedCornerShape(50))
+        Modifier.fillMaxWidth().height(height.dp)
+            .graphicsLayer {
+                scaleX = btnScale; scaleY = btnScale
+            }
+            .clip(RoundedCornerShape(50))
             .background(SettingsBlue)
             .semantics { role = Role.Button }
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = btnSource,
                 indication = null
             ) { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        Text(text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+        AnimatedContent(
+            targetState = text,
+            transitionSpec = {
+                (fadeIn(tween(150, easing = FastOutSlowInEasing)) +
+                    slideInVertically(IslandMotion.glide()) {
+                        it / 3
+                    }) togetherWith
+                    (fadeOut(tween(110)) +
+                        slideOutVertically(IslandMotion.glide()) {
+                            -it / 3
+                        })
+            },
+            label = "primaryLabel"
+        ) { label ->
+            Text(
+                label, color = Color.White,
+                fontWeight = FontWeight.Bold, fontSize = 15.5.sp
+            )
+        }
     }
 }
 
 /** Permission status chip: ✓ On / Fix › / Reconnect ›. */
 @Composable
-fun StatusChip(granted: Boolean, reconnect: Boolean = false) {
-    Text(
+fun StatusChip(
+    granted: Boolean, reconnect: Boolean = false,
+    optional: Boolean = false, limited: Boolean = false
+) {
+    val chipColour by animateColorAsState(
         when {
-            reconnect -> "Reconnect ›"
-            granted -> "✓ On"
-            else -> "Fix ›"
-        },
-        color = when {
+            limited -> SettingsAmber
             reconnect -> SettingsAmber
             granted -> SettingsGreen
+            optional -> SettingsMuted
             else -> SettingsAccentText
         },
+        spring(dampingRatio = 1f, stiffness = 520f),
+        label = "statusChipColour"
+    )
+    Text(
+        when {
+            limited -> "Limited"
+            reconnect -> "Reconnect ›"
+            granted -> "✓ On"
+            optional -> "Optional"
+            else -> "Fix ›"
+        },
+        color = chipColour,
         fontWeight = FontWeight.Bold, fontSize = 13.5.sp
     )
 }
 
 @Composable
 fun PreviewButton(onClick: () -> Unit) {
+    // 44dp touch target, 32dp visual disc (no clutter).
     Box(
-        Modifier.size(32.dp).clip(CircleShape).background(SettingsDisc)
+        Modifier.size(44.dp)
             .semantics { role = Role.Button; contentDescription = "Preview" }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick() },
+            .motionClickable(0.88f) { onClick() },
         contentAlignment = Alignment.Center
     ) {
-        GlyphIcon(Glyph.PLAY, SettingsDiscGlyph, 15.dp)
+        Box(
+            Modifier.size(32.dp).clip(CircleShape)
+                .background(SettingsDisc),
+            contentAlignment = Alignment.Center
+        ) {
+            GlyphIcon(Glyph.PLAY, SettingsDiscGlyph, 13.dp)
+        }
     }
 }
 
 // ---------- Permissions (setup) ----------
+// ---------- Onboarding: 3 steps, one job per screen ----------
+/**
+ * Light first run (v4.2.52): 3 steps, live island demo on top,
+ * progress dots, big primary button + Later. Everything else
+ * (Shizuku, OEM rows, brightness) lives in Permissions after
+ * setup. Step resumes from what is already granted.
+ */
+@Composable
+fun OnboardingWizard(
+    refresh: Int,
+    onDone: () -> Unit,
+    onWhyAccessibility: () -> Unit
+) {
+    val context = LocalContext.current
+    val liveSnapshot by PermissionSnapshot.flow.collectAsState()
+    val a11yBoundFlow by ExpressiveIslandAccessibilityService
+        .boundFlow.collectAsState()
+    val instantSnapshot = remember(refresh) {
+        PermissionSnapshot.readInstant(context)
+    }
+    val rawSnapshot = liveSnapshot ?: instantSnapshot
+    val snapshot = if (a11yBoundFlow) {
+        rawSnapshot.copy(
+            accessibility =
+                PermissionWarningLogic.State.GRANTED_BOUND)
+    } else rawSnapshot
+    val listenerBound = snapshot.notification ==
+        PermissionWarningLogic.State.GRANTED_BOUND
+    val accessibilityBound = snapshot.accessibility ==
+        PermissionWarningLogic.State.GRANTED_BOUND
+    val overlayGranted = snapshot.overlayGranted
+    val batteryOk = remember(refresh) {
+        val pm = context.getSystemService(
+            android.os.PowerManager::class.java)
+        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    }
+    // v4.2.60: overlay step only when Accessibility is
+    // skipped; Try-it last; setup completes only with
+    // notification access + a floating route.
+    var a11ySkipped by remember { mutableStateOf(false) }
+    var gateMessage by remember { mutableStateOf("") }
+    val steps = buildList {
+        add("listener"); add("a11y")
+        if (OnboardingGateLogic.needsOverlayStep(
+                accessibilityBound, a11ySkipped, overlayGranted)
+        ) add("overlay")
+        add("battery"); add("try")
+    }
+    val doneByStep = mapOf(
+        "listener" to listenerBound,
+        "a11y" to accessibilityBound,
+        "overlay" to overlayGranted,
+        "battery" to batteryOk,
+        "try" to false
+    )
+    var step by remember {
+        mutableIntStateOf(
+            listOf(listenerBound, accessibilityBound, batteryOk)
+                .indexOfFirst { !it }.let {
+                    if (it < 0) 3 else it
+                }
+        )
+    }
+    val stepKey = steps[step.coerceIn(0, steps.lastIndex)]
+    fun advance() {
+        gateMessage = ""
+        if (step < steps.lastIndex) {
+            step++
+            return
+        }
+        if (OnboardingGateLogic.canComplete(
+                listenerBound, accessibilityBound, overlayGranted)
+        ) {
+            onDone()
+        } else {
+            // Never mark setup complete on a dead island:
+            // jump back to the first missing essential.
+            gateMessage =
+                "Almost there — the island needs notification " +
+                    "access and a way to float first."
+            step = when {
+                !listenerBound -> 0
+                !accessibilityBound && !overlayGranted -> 1
+                else -> 0
+            }
+        }
+    }
+    fun later() {
+        if (stepKey == "a11y" && !accessibilityBound) {
+            a11ySkipped = true
+        }
+        advance()
+    }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            Modifier.size(136.dp, 41.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            IdlePillContent(
+                timeText = "9:41", batteryPct = 92,
+                charging = false, petEnabled = false,
+                petKind = PetKind.PIKU, mood = PetMood.HAPPY
+            )
+        }
+        Spacer(Modifier.height(36.dp))
+        val motionReduced = rememberMotionReduced()
+        AnimatedContent(
+            // Index, not key: direction must follow step
+            // order, not alphabetical key order.
+            targetState = step,
+            transitionSpec = {
+                MotionUi.pageEnter(
+                    if (targetState >= initialState) 1 else -1,
+                    fraction = 5, reduced = motionReduced
+                ) togetherWith MotionUi.pageExit(
+                    if (targetState >= initialState) 1 else -1,
+                    fraction = 8, reduced = motionReduced
+                )
+            },
+            label = "onboardingStep"
+        ) { current ->
+            val key = steps.getOrNull(
+                current.coerceIn(0, steps.lastIndex)
+            ) ?: stepKey
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    when (key) {
+                        "listener" ->
+                            "See notifications in the island"
+                        "a11y" -> "Show over your apps"
+                        "overlay" -> "Show over apps instead"
+                        "battery" -> "Keep it alive"
+                        else -> "Try it"
+                    },
+                    fontSize = 24.sp, fontWeight = FontWeight.Bold,
+                    color = SettingsText
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    when (key) {
+                        "listener" -> "Allow notification access " +
+                            "so alerts can appear."
+                        "a11y" -> "Allow Accessibility so the " +
+                            "island can float on top."
+                        "overlay" -> "No Accessibility? Allow " +
+                            "Show over apps so the island can " +
+                            "still float."
+                        "battery" -> "Set battery to Unrestricted " +
+                            "so Android does not stop it."
+                        else -> "Tap Try it. A demo alert shows " +
+                            "in the island."
+                    },
+                    fontSize = 15.sp, color = SettingsMuted,
+                    lineHeight = 21.sp
+                )
+            }
+        }
+        if (stepKey == "a11y" &&
+            OnboardingGateLogic.isSamsung(
+                android.os.Build.MANUFACTURER,
+                android.os.Build.BRAND)
+        ) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                OnboardingGateLogic.SAMSUNG_A11Y_HINT,
+                fontSize = 13.5.sp, color = SettingsMuted,
+                lineHeight = 19.sp
+            )
+        }
+        if (doneByStep[stepKey] == true) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Done ✓", color = SettingsGreen,
+                fontWeight = FontWeight.Bold, fontSize = 14.sp,
+                modifier = Modifier.motionSuccess(stepKey)
+            )
+        }
+        if (gateMessage.isNotBlank()) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                gateMessage, color = SettingsAmber,
+                fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                lineHeight = 19.sp
+            )
+        }
+        if (stepKey == "a11y") {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Why?",
+                color = SettingsBlue, fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .motionClickable(0.94f) {
+                        onWhyAccessibility()
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
+        Spacer(Modifier.height(36.dp))
+        PrimaryButton(
+            when {
+                stepKey == "try" -> "Try it"
+                doneByStep[stepKey] == true -> "Next"
+                stepKey == "listener" -> "Allow notification access"
+                stepKey == "a11y" -> "Allow Accessibility"
+                stepKey == "overlay" -> "Allow Show over apps"
+                else -> "Set battery to Unrestricted"
+            }, 56
+        ) {
+            when {
+                stepKey == "try" ->
+                    Previews.show(context, "message_alerts")
+                doneByStep[stepKey] == true -> advance()
+                stepKey == "listener" -> context.startActivity(
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                stepKey == "a11y" ->
+                    if (snapshot.accessibilityLimited) {
+                        AdvancedProtection.showPopup(context)
+                    } else {
+                        context.startActivity(
+                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                stepKey == "overlay" -> context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:${context.packageName}")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                else -> {
+                    val pkgUri = Uri.parse(
+                        "package:" + context.packageName)
+                    val attempts = listOf(
+                        Intent(
+                            Settings
+                                .ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            pkgUri),
+                        Intent(
+                            Settings
+                                .ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                        Intent(
+                            Settings
+                                .ACTION_APPLICATION_DETAILS_SETTINGS,
+                            pkgUri)
+                    )
+                    for (intent in attempts) {
+                        try {
+                            context.startActivity(
+                                intent.addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK))
+                            break
+                        } catch (e: Exception) { }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            if (stepKey == "try") "Finish" else "Later",
+            color = SettingsMuted, fontWeight = FontWeight.SemiBold,
+            fontSize = 15.sp,
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .motionClickable(0.94f) { later() }
+                .padding(horizontal = 20.dp, vertical = 10.dp)
+        )
+        Spacer(Modifier.height(28.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            repeat(steps.size) { i ->
+                val dotSize by animateDpAsState(
+                    if (i == step) 9.dp else 7.dp,
+                    IslandMotion.glide(), label = "stepDotSize"
+                )
+                val dotColour by animateColorAsState(
+                    if (i == step) SettingsBlue
+                    else SettingsMuted.copy(alpha = 0.35f),
+                    spring(dampingRatio = 1f, stiffness = 520f),
+                    label = "stepDotColour"
+                )
+                Box(
+                    Modifier.size(dotSize)
+                        .clip(CircleShape)
+                        .background(dotColour)
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "${step.coerceIn(0, steps.lastIndex) + 1} of ${steps.size}",
+            color = SettingsMuted, fontSize = 12.sp
+        )
+    }
+}
+
 @Composable
 fun SetupPage(
     refresh: Int,
@@ -983,23 +1594,37 @@ fun SetupPage(
     onWhyAccessibility: () -> Unit
 ) {
     val context = LocalContext.current
-    val listenerGranted = remember(refresh) {
-        GravlNotificationListenerService.isEnabled(context)
+    // Shared permission snapshot (v4.2.43): same decision the
+    // toast/Home/Repair use, live-updated by the recheck chain
+    // and the bound flow — no stale resume-time reads.
+    val liveSnapshot by PermissionSnapshot.flow.collectAsState()
+    val a11yBoundFlow by ExpressiveIslandAccessibilityService
+        .boundFlow.collectAsState()
+    val instantSnapshot = remember(refresh) {
+        PermissionSnapshot.readInstant(context)
     }
-    val listenerBound = remember(refresh) {
-        GravlNotificationListenerService.isBound()
-    }
-    val accessibilityGranted = remember(refresh) {
-        ExpressiveIslandAccessibilityService.isEnabled(context)
-    }
-    val accessibilityBound = remember(refresh) {
-        ExpressiveIslandAccessibilityService.isBound()
-    }
-    val overlayGranted = remember(refresh) { Settings.canDrawOverlays(context) }
+    val rawSnapshot = liveSnapshot ?: instantSnapshot
+    // Bound flow landing late overrides any stale snapshot.
+    val snapshot = if (a11yBoundFlow) {
+        rawSnapshot.copy(
+            accessibility =
+                PermissionWarningLogic.State.GRANTED_BOUND)
+    } else rawSnapshot
+    val listenerState = snapshot.notification
+    val accessibilityState = snapshot.accessibility
+    val listenerBound = listenerState ==
+        PermissionWarningLogic.State.GRANTED_BOUND
+    val accessibilityBound = accessibilityState ==
+        PermissionWarningLogic.State.GRANTED_BOUND
+    val overlayGranted = snapshot.overlayGranted
     val writeGranted = remember(refresh) { Settings.System.canWrite(context) }
     val shizukuReady = remember(refresh) { ShizukuHelper.isReady() }
     val shizukuRunning = remember(refresh) { ShizukuHelper.isRunning() }
     val firstRun = !Prefs.setupComplete
+    if (firstRun) {
+        OnboardingWizard(refresh, onDone, onWhyAccessibility)
+        return
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 28.dp)) {
         PageHeader(
@@ -1010,13 +1635,24 @@ fun SetupPage(
         SettingsCard {
             SettingsRow(
                 "Notification access",
-                if (listenerGranted && !listenerBound)
-                    "Tap, turn off, turn on again"
-                else null,
+                when (listenerState) {
+                    PermissionWarningLogic.State.GRANTED_NOT_BOUND ->
+                        "Tap, turn off, turn on again"
+                    PermissionWarningLogic.State.CHECKING,
+                    PermissionWarningLogic.State.UNKNOWN ->
+                        "Checking…"
+                    else -> null
+                },
                 trailing = {
                     StatusChip(
-                        listenerGranted,
-                        reconnect = listenerGranted && !listenerBound
+                        listenerBound,
+                        reconnect = listenerState ==
+                            PermissionWarningLogic.State
+                                .GRANTED_NOT_BOUND,
+                        optional = listenerState ==
+                            PermissionWarningLogic.State.CHECKING ||
+                            listenerState ==
+                            PermissionWarningLogic.State.UNKNOWN
                     )
                 }
             ) {
@@ -1027,29 +1663,57 @@ fun SetupPage(
             }
             SettingsRow(
                 "Accessibility",
-                if (accessibilityGranted && !accessibilityBound)
-                    "Tap, turn off, turn on again"
-                else null,
+                when (accessibilityState) {
+                    PermissionWarningLogic.State.GRANTED_NOT_BOUND ->
+                        "Tap, turn off, turn on again"
+                    PermissionWarningLogic.State
+                        .ADVANCED_PROTECTION_LIMITED ->
+                        "Advanced Protection is on. " +
+                            "Island is in limited mode."
+                    PermissionWarningLogic.State.CHECKING,
+                    PermissionWarningLogic.State.UNKNOWN ->
+                        "Checking…"
+                    else -> null
+                },
                 trailing = {
                     StatusChip(
-                        accessibilityGranted,
-                        reconnect = accessibilityGranted && !accessibilityBound
+                        accessibilityBound,
+                        reconnect = accessibilityState ==
+                            PermissionWarningLogic.State
+                                .GRANTED_NOT_BOUND,
+                        optional = accessibilityState ==
+                            PermissionWarningLogic.State.CHECKING ||
+                            accessibilityState ==
+                            PermissionWarningLogic.State.UNKNOWN,
+                        limited = snapshot.accessibilityLimited
                     )
                 }
             ) {
-                context.startActivity(
-                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
+                // Under AP lockdown this row is greyed out in
+                // phone Settings: tapping there is a dead
+                // loop. Show the honest AP choice popup.
+                if (snapshot.accessibilityLimited) {
+                    AdvancedProtection.showPopup(context)
+                } else {
+                    context.startActivity(
+                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
             }
             SettingsRow(
-                "Why Accessibility?", null,
-                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
+                "Why Accessibility?"
             ) { onWhyAccessibility() }
             SettingsRow(
                 "Show over apps",
-                null,
-                trailing = { StatusChip(overlayGranted) }
+                if (!overlayGranted && accessibilityBound) {
+                    "Optional — Accessibility covers it"
+                } else null,
+                trailing = {
+                    StatusChip(
+                        overlayGranted,
+                        optional = accessibilityBound)
+                }
             ) {
                 context.startActivity(
                     Intent(
@@ -1059,12 +1723,44 @@ fun SetupPage(
                 )
             }
         }
+        if (snapshot.accessibilityLimited) {
+            Spacer(Modifier.height(14.dp))
+            SettingsCard {
+                Text(
+                    PermissionWarningLogic.AP_EXPLANATION,
+                    color = SettingsMuted, fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+                // Live Update switch lives in Features (and
+                // Repair under Advanced Protection); no
+                // third copy here.
+                Text(
+                    "Turn on Live Update in Features.",
+                    color = SettingsMuted, fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+                // Steps stay on screen; return re-detects via
+                // the ON_RESUME coordinator chain. No install
+                // hint here: it is wrong under AP.
+                Text(
+                    PermissionWarningLogic.AP_STEPS,
+                    color = SettingsMuted, fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+                SettingsRow(
+                    PermissionWarningLogic.AP_POPUP_ACTION, null
+                ) { AdvancedProtection.openSettings(context) }
+            }
+        }
         SectionHeader("Optional")
         SettingsCard {
             SettingsRow(
                 "Change brightness",
                 null,
-                trailing = { StatusChip(writeGranted) }
+                trailing = { StatusChip(writeGranted, optional = true) }
             ) {
                 context.startActivity(
                     Intent(
@@ -1078,7 +1774,7 @@ fun SetupPage(
                 null,
                 trailing = {
                     if (shizukuReady || shizukuRunning) {
-                        StatusChip(shizukuReady)
+                        StatusChip(shizukuReady, optional = true)
                     } else {
                         Text(
                             "Not running", color = SettingsMuted,
@@ -1087,7 +1783,15 @@ fun SetupPage(
                     }
                 }
             ) {
-                if (shizukuRunning && !shizukuReady) ShizukuHelper.requestPermission()
+                if (shizukuRunning && !shizukuReady) {
+                    ShizukuHelper.requestPermission()
+                } else if (!shizukuReady) {
+                    ImportantPopupHub.show(
+                        context, "start_shizuku",
+                        "Start Shizuku first",
+                        "Open Shizuku and start it, " +
+                            "then come back.")
+                }
             }
             val notifAllowed = remember(refresh) {
                 val nm = context.getSystemService(android.app.NotificationManager::class.java)
@@ -1096,7 +1800,7 @@ fun SetupPage(
             SettingsRow(
                 "Island notification",
                 null,
-                trailing = { StatusChip(notifAllowed) }
+                trailing = { StatusChip(notifAllowed, optional = true) }
             ) { KeepAliveGuide.openNotifications(context) }
             var callTick by remember { mutableIntStateOf(0) }
             @Suppress("UNUSED_EXPRESSION") callTick
@@ -1124,7 +1828,7 @@ fun SetupPage(
             SettingsRow(
                 "Answer SIM calls",
                 null,
-                trailing = { StatusChip(answerPerm) }
+                trailing = { StatusChip(answerPerm, optional = true) }
             ) {
                 (context as? android.app.Activity)?.requestPermissions(
                     arrayOf(
@@ -1145,6 +1849,12 @@ fun SetupPage(
             var protectText by remember {
                 mutableStateOf(
                     when {
+                        // Stale-Protected honesty (v4.2.26): when
+                        // Shizuku is not ready the persisted label
+                        // cannot be re-measured yet.
+                        Prefs.shizukuProtectedVerified &&
+                            !ShizukuHelper.isReady() ->
+                            "Protected · verified · recheck when Shizuku on"
                         Prefs.shizukuProtectedVerified ->
                             "Protected · verified"
                         ShizukuHelper.isReady() ->
@@ -1167,7 +1877,7 @@ fun SetupPage(
             SettingsRow(
                 "Protect with Shizuku",
                 protectText,
-                trailing = { StatusChip(protectOn) }
+                trailing = { StatusChip(protectOn, optional = true) }
             ) {
                 if (!ShizukuHelper.isRunning()) {
                     protectText = "Start Shizuku first"
@@ -1191,7 +1901,7 @@ fun SetupPage(
             SettingsRow(
                 "Battery",
                 "Set to Unrestricted",
-                trailing = { StatusChip(batteryUnrestricted) }
+                trailing = { StatusChip(batteryUnrestricted, optional = true) }
             ) {
                 // ColorOS silently ignores the direct request on some
                 // builds: chain fallbacks and always give feedback.
@@ -1209,18 +1919,22 @@ fun SetupPage(
                         break
                     } catch (e: Exception) { /* try next */ }
                 }
-                Toast.makeText(
-                    context,
-                    if (opened) "Set Battery to Unrestricted"
-                    else "Settings → Apps → Mohnish Island → Battery",
-                    Toast.LENGTH_LONG
-                ).show()
+                ImportantPopupHub.show(
+                    context, "battery_unrestricted",
+                    "Set Battery to Unrestricted",
+                    if (opened) {
+                        "Choose Unrestricted so the island " +
+                            "keeps running."
+                    } else {
+                        "Settings → Apps → Mohnish Island " +
+                            "→ Battery → Unrestricted."
+                    })
             }
             val exactAllowed = remember(refresh) { IslandService.exactAlarmsAllowed(context) }
             SettingsRow(
                 "Restart after swipe",
                 null,
-                trailing = { StatusChip(exactAllowed) }
+                trailing = { StatusChip(exactAllowed, optional = true) }
             ) { KeepAliveGuide.openExactAlarm(context) }
             var tick by remember { mutableIntStateOf(0) }
             @Suppress("UNUSED_EXPRESSION") tick
@@ -1257,24 +1971,24 @@ fun SetupPage(
                             KeepAliveGuide.openBackgroundActivity(context)
                         "quick_freeze" -> {
                             KeepAliveGuide.openQuickFreeze(context)
-                            Toast.makeText(
-                                context,
-                                "Turn off Quick freeze / deep sleep for Mohnish Island",
-                                Toast.LENGTH_LONG
-                            ).show()
+                            ImportantPopupHub.show(
+                                context, "quick_freeze",
+                                "Turn off Quick freeze",
+                                "Turn off Quick freeze / deep " +
+                                    "sleep for Mohnish Island.")
                         }
-                        "recents_lock" -> Toast.makeText(
-                            context,
-                            "Recents → long-press Mohnish Island → Lock",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        "recents_lock" -> ImportantPopupHub.show(
+                            context, "recents_lock",
+                            "Lock in Recents",
+                            "Recents → long-press Mohnish " +
+                                "Island → Lock.")
                         "pause_unused" -> {
                             KeepAliveGuide.openPauseUnused(context)
-                            Toast.makeText(
-                                context,
-                                "Turn off Pause app activity if unused",
-                                Toast.LENGTH_LONG
-                            ).show()
+                            ImportantPopupHub.show(
+                                context, "pause_unused",
+                                "Turn off Pause if unused",
+                                "Turn off Pause app activity " +
+                                    "if unused for Mohnish Island.")
                         }
                         else -> KeepAliveGuide.openAppDetails(context)
                     }
@@ -1284,19 +1998,9 @@ fun SetupPage(
         if (firstRun) {
             Spacer(Modifier.height(22.dp))
             Column(Modifier.padding(horizontal = 20.dp)) {
+                // One exit only: "Later" did the exact
+                // same thing as Done (duplicate removed).
                 PrimaryButton("Done", 56) { onDone() }
-                Spacer(Modifier.height(10.dp))
-                Box(
-                    Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(50))
-                        .semantics { role = Role.Button }
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onDone() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("Later", color = SettingsMuted, fontWeight = FontWeight.SemiBold)
-                }
             }
         }
     }
@@ -1317,6 +2021,13 @@ fun AccessibilityWhyPage(onBack: () -> Unit) {
                 "Accessibility can expose what is on screen. Mohnish Island " +
                     "uses it only for the features above, all on your phone. " +
                     "Nothing is collected or sent anywhere.",
+                fontSize = 14.5.sp, lineHeight = 21.sp, color = SettingsMuted,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+            Text(
+                "The app has no internet permission and no paid " +
+                    "version. All features are free, and nothing " +
+                    "leaves your phone.",
                 fontSize = 14.5.sp, lineHeight = 21.sp, color = SettingsMuted,
                 modifier = Modifier.padding(vertical = 8.dp)
             )
@@ -1349,22 +2060,13 @@ fun CommunitiesPage(onBack: () -> Unit) {
         PageHeader("Join communities", onBack = onBack)
         SettingsCard {
             SettingsRow(
-                "Telegram channel", "Updates + releases",
-                trailing = {
-                    GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp)
-                }
+                "Telegram channel", "Updates + releases"
             ) { open(TELEGRAM_URL) }
             SettingsRow(
-                "Discussion group", "Chat + bug reports",
-                trailing = {
-                    GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp)
-                }
+                "Discussion group", "Chat + bug reports"
             ) { open(TELEGRAM_CHAT_URL) }
             SettingsRow(
-                "WhatsApp community", null,
-                trailing = {
-                    GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp)
-                }
+                "WhatsApp community", null
             ) { open(WHATSAPP_URL) }
         }
     }
@@ -1382,13 +2084,50 @@ fun HelpPage(onBack: () -> Unit, onWhyAccessibility: () -> Unit) {
                 "Open Permissions and fix anything marked Fix."
             )
             SettingsRow(
-                "Why Accessibility?", null,
-                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
+                "Why Accessibility?"
             ) { onWhyAccessibility() }
             HelpItem(
+                "Is my data private?",
+                "Yes. The app has no internet permission, " +
+                    "so nothing can leave your phone. No " +
+                    "account, no ads, no paid version — " +
+                    "everything is free. Automatic Android " +
+                    "backup is off for this app too."
+            )
+            HelpItem(
+                "Accessibility keeps turning off?",
+                "On OPPO / ColorOS: App info → ⋮ → Allow " +
+                    "restricted settings. Battery → " +
+                    "Unrestricted. Auto-launch and " +
+                    "Background activity → On. Lock " +
+                    "Mohnish Island in Recents. Then turn " +
+                    "Accessibility off and on."
+            )
+            HelpItem(
+                "Test your OTP",
+                "Send yourself a new OTP. Only a fresh " +
+                    "notification with a code shows the " +
+                    "OTP pill — old ones do not. Check " +
+                    "Notifications → OTP alerts is on."
+            )
+            HelpItem(
+                "Charging time",
+                "Time to full is an estimate from " +
+                    "your phone. It can change while " +
+                    "charging."
+            )
+            HelpItem(
+                "When does Piku appear?",
+                "With Pet on: charging, low battery, " +
+                    "timer, stopwatch, downloads, " +
+                    "delivery and ride updates, music, " +
+                    "sports, countdown, headphones " +
+                    "and USB. Never on OTP, payments, " +
+                    "calls or private alerts."
+            )
+            HelpItem(
                 "Duplicate pop-ups?",
-                "Turn on Hide phone banners in Notifications. " +
-                    "Sound and shade stay."
+                RepairCopyLogic.DUPLICATE_HELP
             )
             HelpItem(
                 "Some notifications don't show",
@@ -1397,7 +2136,7 @@ fun HelpPage(onBack: () -> Unit, onWhyAccessibility: () -> Unit) {
             )
             HelpItem(
                 "Reorder live activities",
-                "Long-press the handle and drag."
+                "Long-press a row and drag."
             )
             HelpItem(
                 "Bluetooth devices",
@@ -1416,7 +2155,7 @@ fun HelpPage(onBack: () -> Unit, onWhyAccessibility: () -> Unit) {
             )
             HelpItem(
                 "Something broken?",
-                "Advanced → Share diagnostics, and send the file."
+                "Settings → Share diagnostics, and send the file."
             )
             HelpItem(
                 "Auto-update",
@@ -1468,16 +2207,23 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
         ),
         label = "masterPress"
     )
-    // Essential permissions at a glance: listener bound,
-    // accessibility bound (not just granted), overlay.
-    val missing = remember(refresh) {
-        listOf(
-            GravlNotificationListenerService.isEnabled(context) &&
-                GravlNotificationListenerService.isBound(),
-            ExpressiveIslandAccessibilityService.isBound(),
-            Settings.canDrawOverlays(context)
-        ).count { !it }
+    // Essential permissions at a glance, from the shared
+    // snapshot (v4.2.43): confirmed problems only — CHECKING
+    // during bind grace never counts as missing.
+    val liveSnapshot by PermissionSnapshot.flow.collectAsState()
+    val a11yBoundFlow by ExpressiveIslandAccessibilityService
+        .boundFlow.collectAsState()
+    val instantSnapshot = remember(refresh) {
+        PermissionSnapshot.readInstant(context)
     }
+    val rawSnapshot = liveSnapshot ?: instantSnapshot
+    val homeSnapshot = if (a11yBoundFlow) {
+        rawSnapshot.copy(
+            accessibility =
+                PermissionWarningLogic.State.GRANTED_BOUND)
+    } else rawSnapshot
+    val missing = homeSnapshot.missingCount
+    val homeLimited = homeSnapshot.accessibilityLimited
     Column(
         Modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
@@ -1488,28 +2234,13 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
                 .padding(start = 20.dp, end = 20.dp, top = 48.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // No gear here: Settings is a bottom tab
+            // (duplicate control removed, v4.2.43).
             Text(
-                "Mohnish Island", fontSize = 28.sp,
+                "Mohnish Island", fontSize = 24.sp,
                 fontWeight = FontWeight.Bold, color = SettingsText,
                 modifier = Modifier.weight(1f)
             )
-            Box(
-                Modifier.size(44.dp).clip(CircleShape)
-                    .background(SettingsDisc)
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "Advanced"
-                    }
-                    .clickable(
-                        interactionSource = remember {
-                            MutableInteractionSource()
-                        },
-                        indication = null
-                    ) { navigate(Page.ADVANCED) },
-                contentAlignment = Alignment.Center
-            ) {
-                GlyphIcon(Glyph.SETTINGS, SettingsDiscGlyph, 24.dp)
-            }
         }
         Spacer(Modifier.height(18.dp))
         // Status banner card.
@@ -1532,25 +2263,35 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
             },
             label = "masterBanner"
         ) { on ->
-            val stateColour = Color(
-                if (on) MasterSwitchLogic.GREEN_ARGB
-                else MasterSwitchLogic.RED_ARGB
-            )
+            val stateColour = when {
+                !on -> Color(MasterSwitchLogic.RED_ARGB)
+                missing > 0 || homeLimited -> SettingsAmber
+                else -> Color(MasterSwitchLogic.GREEN_ARGB)
+            }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-                    .height(MasterSwitchLogic.BANNER_DP.dp)
-                    .clip(RoundedCornerShape(18.dp))
+                    .height(DesignTokens.HomeBannerDp.dp)
+                    .clip(
+                        RoundedCornerShape(
+                            DesignTokens.SettingsCardRadiusDp.dp
+                        )
+                    )
                     .glassSurface()
                     .then(
-                        if (missing > 0) Modifier
-                            .semantics { role = Role.Button }
-                            .clickable(
-                                interactionSource = remember {
-                                    MutableInteractionSource()
-                                },
-                                indication = null
-                            ) { navigate(Page.SETUP) }
-                        else Modifier
+                        // Banner always leads somewhere honest:
+                        // missing/limited/master-off all open
+                        // Repair (Permissions) — never a dead
+                        // banner while off (v4.2.60).
+                        if (missing > 0 || homeLimited || !on) {
+                            Modifier
+                                .semantics { role = Role.Button }
+                                .clickable(
+                                    interactionSource = remember {
+                                        MutableInteractionSource()
+                                    },
+                                    indication = null
+                                ) { navigate(Page.REPAIR) }
+                        } else Modifier
                     )
                     .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1562,17 +2303,15 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text(
-                        MasterSwitchLogic.bannerTitle(on),
+                        HomeStatusLogic.status(
+                            on, missing, homeLimited).title,
                         color = stateColour, fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         lineHeight = 18.sp, maxLines = 1
                     )
                     Text(
-                        if (missing > 0) {
-                            "$missing permissions missing"
-                        } else {
-                            MasterSwitchLogic.bannerSubtitle(on)
-                        },
+                        HomeStatusLogic.status(
+                            on, missing, homeLimited).subtitle,
                         color = SettingsMuted, fontSize = 13.5.sp,
                         lineHeight = 16.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1582,10 +2321,16 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
         }
         Spacer(Modifier.height(14.dp))
         // Power card: centred circle only, no text.
+        // Shrunk 190 -> 136dp (clutter P0): circle + glow
+        // is 120dp, the rest was empty space.
         Box(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-                .height(MasterSwitchLogic.POWER_CARD_DP.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .height(DesignTokens.HomePowerCardDp.dp)
+                .clip(
+                    RoundedCornerShape(
+                        DesignTokens.SettingsCardRadiusDp.dp
+                    )
+                )
                 .glassSurface(),
             contentAlignment = Alignment.Center
         ) {
@@ -1672,21 +2417,34 @@ fun HomePage(refresh: Int, navigate: (Page) -> Unit) {
             !Prefs.notificationAppsConfigured -> "All apps"
             else -> "${Prefs.notificationApps.size} apps"
         }
-        HomeNavRow(Glyph.APPS, "Live activities") {
-            navigate(Page.SUPPORTED)
-        }
+        // Pet is a major feature: own Home door, first row
+        // (was buried in Features — unfindable on phone).
+        HomeNavRow(
+            Glyph.SPARKLE, "Pet",
+            if (Prefs.pikuPetEnabled) "Piku is awake"
+            else "Piku is sleeping"
+        ) { navigate(Page.PET) }
+        // Screen Sense is inbuilt: no Home door. Toggle
+        // lives in Features only (owner order 2026-12-27).
+        // Slim Home: everything else lives in its tab.
         HomeNavRow(Glyph.NOTIFICATIONS, "Notifications", notifSubtitle) {
             navigate(Page.NOTIFICATIONS)
         }
-        HomeNavRow(Glyph.BOLT, "Quick alerts") { navigate(Page.CAPSULE) }
-        HomeNavRow(Glyph.TUNE, "Tap & press") { navigate(Page.SHORTCUTS) }
-        HomeNavRow(Glyph.MOON, "Appearance") { navigate(Page.APPEARANCE) }
+        val quickOn = CAPSULE_ROWS.count { row ->
+            row.keys.all { Prefs.capsuleEventEnabled(it) }
+        }
         HomeNavRow(
-            Glyph.LOCK, "Permissions",
-            if (missing > 0) "$missing missing" else null,
-            subtitleColor = SettingsAmber
-        ) { navigate(Page.SETUP) }
-        HomeNavRow(Glyph.SETTINGS, "Advanced") { navigate(Page.ADVANCED) }
+            Glyph.BOLT, "Quick alerts", "$quickOn on"
+        ) { navigate(Page.CAPSULE) }
+        HomeNavRow(Glyph.TUNE, "Customize") {
+            navigate(Page.APPEARANCE)
+        }
+        HomeNavRow(Glyph.APPS, "Features") {
+            navigate(Page.SUPPORTED)
+        }
+        // Help has one door: Settings -> Support.
+        // Library + Toolbox are bottom-nav tabs now;
+        // no duplicate Home row.
     }
 }
 
@@ -1698,14 +2456,27 @@ private fun HomeNavRow(
     subtitleColor: Color? = null,
     onClick: () -> Unit
 ) {
+    val navSource = remember { MutableInteractionSource() }
+    val navPressed by navSource.collectIsPressedAsState()
+    val navScale by animateFloatAsState(
+        if (navPressed) 0.98f else 1f,
+        IslandMotion.press(), label = "homeNavPress")
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-            .height(MasterSwitchLogic.NAV_ROW_DP.dp)
-            .clip(RoundedCornerShape(20.dp))
+        Modifier.motionEnter().fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .height(DesignTokens.HomeNavRowDp.dp)
+            .graphicsLayer {
+                scaleX = navScale; scaleY = navScale
+            }
+            .clip(
+                RoundedCornerShape(
+                    DesignTokens.SettingsCardRadiusDp.dp
+                )
+            )
             .glassSurface()
             .semantics { role = Role.Button }
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = navSource,
                 indication = null
             ) { onClick() }
             .padding(horizontal = 16.dp),
@@ -1739,9 +2510,10 @@ private fun HomeNavRow(
     Spacer(Modifier.height(14.dp))
 }
 
-// ---------- Appearance ----------
+// ---------- Customize ----------
 @Composable
-fun AppearancePage(refresh: Int, onBack: () -> Unit, navigate: (Page) -> Unit) {
+fun AppearancePage(refresh: Int, onBack: (() -> Unit)?, navigate: (Page) -> Unit) {
+    val context = LocalContext.current
     var theme by remember(refresh) { mutableStateOf(SettingsThemeState.mode) }
     var pureBlack by remember(refresh) {
         mutableStateOf(SettingsThemeState.pureBlack)
@@ -1749,7 +2521,7 @@ fun AppearancePage(refresh: Int, onBack: () -> Unit, navigate: (Page) -> Unit) {
     var lockScreen by remember(refresh) { mutableStateOf(Prefs.showOnLockScreen) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 30.dp)) {
-        PageHeader("Appearance", onBack = onBack)
+        PageHeader("Customize", onBack = onBack)
         SettingsCard {
             Column(Modifier.padding(vertical = 12.dp)) {
                 Text(
@@ -1764,8 +2536,31 @@ fun AppearancePage(refresh: Int, onBack: () -> Unit, navigate: (Page) -> Unit) {
                     SettingsThemeState.updateMode(it)
                 }
             }
+            Column(Modifier.padding(vertical = 12.dp)) {
+                Text(
+                    "Animation", fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold, color = SettingsText
+                )
+                Spacer(Modifier.height(10.dp))
+                var animPreset by remember(refresh) {
+                    mutableStateOf(Prefs.animationPreset)
+                }
+                GlassSegmented(
+                    listOf("Smooth", "Snappy", "Bouncy"), animPreset
+                ) {
+                    animPreset = it
+                    Prefs.animationPreset = it
+                    IslandState.bumpAnimPreset()
+                    // Feel it now: existing 5s demo preview.
+                    if (Prefs.masterEnabled) {
+                        IslandService.start(context)
+                        OverlayController.attach(context)
+                        Previews.show(context, "media")
+                    }
+                }
+            }
             SettingsRow(
-                "Pure black", null,
+                "Pure black settings screens", null,
                 trailing = {
                     BlueSwitch(pureBlack) {
                         pureBlack = it
@@ -1776,14 +2571,25 @@ fun AppearancePage(refresh: Int, onBack: () -> Unit, navigate: (Page) -> Unit) {
             SettingsRow(
                 "Pure black island", null,
                 trailing = {
-                    var pureIsland by remember(refresh) {
+                    val islandState by IslandState.state
+                        .collectAsState()
+                    var pureIsland by remember(
+                        refresh, islandState.alertColourTick
+                    ) {
                         mutableStateOf(Prefs.pureBlackIsland)
                     }
                     BlueSwitch(pureIsland) {
-                        pureIsland = it; Prefs.pureBlackIsland = it
+                        pureIsland = it; IslandState.setPureBlackIsland(it)
                     }
                 }
             )
+            SettingsRow(
+                "Alert colours",
+                AlertColourChoice.parse(Prefs.alertColourAll)
+                    ?.label ?: if (Prefs.pureBlackIsland) {
+                        "Pure black"
+                    } else "Default"
+            ) { navigate(Page.ALERT_COLOURS) }
             SettingsRow(
                 "Show on lock screen", null,
                 trailing = {
@@ -1792,14 +2598,21 @@ fun AppearancePage(refresh: Int, onBack: () -> Unit, navigate: (Page) -> Unit) {
             )
             SettingsRow("Island position") { navigate(Page.CALIBRATION) }
         }
+        Spacer(Modifier.height(14.dp))
+        SettingsCard {
+            SettingsRow("Tap & press") { navigate(Page.SHORTCUTS) }
+            SettingsRow("Per-app rules") { navigate(Page.PER_APP) }
+        }
     }
 }
 
-// ---------- Advanced ----------
+// ---------- Settings ----------
 @Composable
 fun AdvancedPage(
-    refresh: Int, onBack: () -> Unit, onHelp: () -> Unit,
-    onCommunities: () -> Unit = {}
+    refresh: Int, onBack: (() -> Unit)?, onHelp: () -> Unit,
+    onCommunities: () -> Unit = {},
+    onBackup: () -> Unit = {},
+    onPermissions: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var swipeStop by remember(refresh) { mutableStateOf(Prefs.swipeToStop) }
@@ -1807,8 +2620,11 @@ fun AdvancedPage(
     var burnLevel by remember(refresh) { mutableStateOf(Prefs.burnInLevel) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 30.dp)) {
-        PageHeader("Advanced", onBack = onBack)
+        PageHeader("Settings", onBack = onBack)
         SettingsCard {
+            // One merged Permissions entry (setup + repair
+            // used to be two rows on Home).
+            SettingsRow("Permissions") { onPermissions() }
             SettingsRow(
                 "Swipe away to stop", null,
                 trailing = {
@@ -1821,28 +2637,42 @@ fun AdvancedPage(
                     BlueSwitch(burnIn) { burnIn = it; Prefs.burnInEnabled = it }
                 }
             )
-            // Stored values unchanged (Subtle/Balanced/Enhanced).
-            Column(Modifier.padding(start = 16.dp)) {
-            listOf(
-                "Subtle" to "Low",
-                "Balanced" to "Medium",
-                "Enhanced" to "High"
-            ).forEach { (level, label) ->
-                SettingsRow(
-                    label, null,
-                    trailing = { RadioDot(burnLevel == level) }
-                ) {
-                    burnLevel = level
-                    Prefs.burnInLevel = level
+            // Stored values unchanged (Subtle/Balanced/Enhanced);
+            // one segmented row instead of three radios.
+            AnimatedVisibility(
+                visible = burnIn,
+                enter = MotionUi.expandEnter(
+                    rememberMotionReduced()
+                ),
+                exit = MotionUi.expandExit(
+                    rememberMotionReduced()
+                )
+            ) {
+                Column(Modifier.padding(vertical = 12.dp)) {
+                    GlassSegmented(
+                        listOf("Low", "Medium", "High"),
+                        when (burnLevel) {
+                            "Subtle" -> "Low"
+                            "Enhanced" -> "High"
+                            else -> "Medium"
+                        }
+                    ) { label ->
+                        burnLevel = when (label) {
+                            "Low" -> "Subtle"
+                            "High" -> "Enhanced"
+                            else -> "Balanced"
+                        }
+                        Prefs.burnInLevel = burnLevel
+                    }
                 }
-            }
             }
             SettingsRow("Test island") {
                 if (OverlayController.grantedNotBound(context)) {
-                    Toast.makeText(
-                        context, "Turn Accessibility off, then on",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    ImportantPopupHub.show(
+                        context, "a11y_off_on",
+                        "Turn Accessibility off, then on",
+                        "It is on but not connected. Turn it " +
+                            "off, then on again.")
                     try {
                         context.startActivity(
                             Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
@@ -1857,8 +2687,7 @@ fun AdvancedPage(
             }
             SettingsRow("Share diagnostics") { DiagLog.share(context) }
             SettingsRow(
-                "Check for update", null,
-                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
+                "Check for update"
             ) {
                 // No INTERNET permission by design: browser check.
                 try {
@@ -1871,9 +2700,11 @@ fun AdvancedPage(
                 } catch (e: Exception) { /* no browser */ }
             }
             SettingsRow(
-                "Join communities", null,
-                trailing = { GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp) }
+                "Join communities"
             ) { onCommunities() }
+            SettingsRow(
+                "Settings backup"
+            ) { onBackup() }
             SettingsRow("Help") { onHelp() }
         }
     }
@@ -1883,14 +2714,21 @@ fun AdvancedPage(
 fun DurationChips(selected: Int, onSelect: (Int) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(2, 5, 10, 20, 30).forEach { sec ->
+            val chipBg by animateColorAsState(
+                if (selected == sec) SettingsBlue else SettingsTrack,
+                spring(dampingRatio = 1f, stiffness = 520f),
+                label = "chipBg")
+            val chipScale by animateFloatAsState(
+                if (selected == sec) 1.05f else 1f,
+                IslandMotion.pop(), label = "chipScale")
             Box(
-                Modifier.clip(RoundedCornerShape(50))
-                    .background(if (selected == sec) SettingsBlue else SettingsTrack)
+                Modifier.graphicsLayer {
+                    scaleX = chipScale; scaleY = chipScale
+                }
+                    .clip(RoundedCornerShape(50))
+                    .background(chipBg)
                     .semantics { role = Role.Button }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onSelect(sec) }
+                    .motionClickable(0.94f) { onSelect(sec) }
                     .padding(horizontal = 15.dp, vertical = 8.dp)
             ) {
                 Text(
@@ -1903,19 +2741,29 @@ fun DurationChips(selected: Int, onSelect: (Int) -> Unit) {
     }
 }
 
-// ---------- Live activities ----------
+// ---------- Features ----------
 @Composable
-fun SupportedAppsPage(refresh: Int, onBack: () -> Unit, onProgressApps: () -> Unit = {}) {
+fun SupportedAppsPage(refresh: Int, onBack: (() -> Unit)?, navigate: (Page) -> Unit = {}) {
     val context = LocalContext.current
     val order = remember(refresh) {
-        mutableStateListOf<String>().apply { addAll(Prefs.cardOrder) }
+        mutableStateListOf<String>().apply {
+            // Distinct + only rows that exist on this page:
+            // stored duplicates never render twice.
+            addAll(
+                Prefs.cardOrder.distinct().filter { key ->
+                    Prefs.INTEGRATIONS.any { it.first == key }
+                }
+            )
+        }
     }
     var tick by remember { mutableIntStateOf(0) }
     @Suppress("UNUSED_EXPRESSION") tick
     val allEnabled = Prefs.INTEGRATIONS.all { Prefs.integrationEnabled(it.first) }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
-        PageHeader("Live activities", onBack = onBack)
+        PageHeader("Features", onBack = onBack)
+        SectionHeader("Live activities")
         SettingsCard {
             SettingsRow(
                 "All live activities", null,
@@ -1943,26 +2791,49 @@ fun SupportedAppsPage(refresh: Int, onBack: () -> Unit, onProgressApps: () -> Un
             !Prefs.integrationEnabled("navigation")
         ) {
             SettingsCard {
-                SettingsRow("Directions is off", null)
+                SettingsRow(
+                    "Directions is off", "Tap to turn on"
+                ) {
+                    Prefs.setIntegrationEnabled(
+                        "navigation", true)
+                    GravlNotificationListenerService
+                        .instance?.rescanActive()
+                    tick++
+                }
             }
         }
+        Text(
+            "Long-press a row to reorder",
+            color = SettingsMuted, fontSize = 12.sp,
+            modifier = Modifier.padding(start = 24.dp, bottom = 4.dp)
+        )
         LazyColumn(
             Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             itemsIndexed(order, key = { _, key -> key }) { _, key ->
+                // GitHub#7: LazyColumn items are separate
+                // subcompositions, so tick must be read HERE,
+                // not only in the page above. Reading it only
+                // outside left this row stale after a toggle:
+                // Prefs flipped, checked never did, and the
+                // switch snapped back.
+                val rowEnabled = remember(tick, key) {
+                    Prefs.integrationEnabled(key)
+                }
                 val name = Prefs.INTEGRATIONS.firstOrNull { it.first == key }?.second ?: key
                 var offsetY by remember(key) { mutableFloatStateOf(0f) }
+                // No drag-handle column (clutter P0):
+                // long-press anywhere on the row drags to
+                // reorder; preview and switch still work.
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = DesignTokens.RowHeightDp.dp)
                         .offset(y = offsetY.dp)
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        Modifier.size(34.dp)
-                            .semantics { contentDescription = "Reorder" }
-                            .pointerInput(key) {
+                        .semantics {
+                            contentDescription = "Reorder $name"
+                        }
+                        .pointerInput(key) {
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = { },
                                     onDragEnd = {
@@ -1973,7 +2844,8 @@ fun SupportedAppsPage(refresh: Int, onBack: () -> Unit, onProgressApps: () -> Un
                                     onDrag = { change, drag ->
                                         change.consume()
                                         offsetY += drag.y / density
-                                        val rowHeight = 68f
+                                        val rowHeight =
+                                            DesignTokens.RowHeightDp.toFloat()
                                         val currentIndex = order.indexOf(key)
                                         val target = (currentIndex + (offsetY / rowHeight).toInt())
                                             .coerceIn(0, order.lastIndex)
@@ -1984,11 +2856,10 @@ fun SupportedAppsPage(refresh: Int, onBack: () -> Unit, onProgressApps: () -> Un
                                         }
                                     }
                                 )
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        GlyphIcon(Glyph.DRAG, SettingsMuted, 20.dp)
-                    }
+                            }
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     IntegrationIcon(key)
                     Spacer(Modifier.width(11.dp))
                     Text(
@@ -1997,25 +2868,13 @@ fun SupportedAppsPage(refresh: Int, onBack: () -> Unit, onProgressApps: () -> Un
                         modifier = Modifier.weight(1f)
                     )
                     PreviewButton {
-                        val rowEnabled = if (key == "message_alerts") {
-                            Prefs.messageAlertsEnabled()
-                        } else Prefs.integrationEnabled(key)
-                        if (!rowEnabled) {
-                            Toast.makeText(
-                                context, "Turn on $name first",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } else {
-                            IslandService.start(context)
-                            Previews.show(context, key)
-                        }
+                        // Preview fires the real pill even
+                        // when the row is off.
+                        IslandService.start(context)
+                        Previews.show(context, key)
                     }
                     Spacer(Modifier.width(8.dp))
-                    BlueSwitch(
-                        if (key == "message_alerts") {
-                            Prefs.messageAlertsEnabled()
-                        } else Prefs.integrationEnabled(key)
-                    ) { enabled ->
+                    BlueSwitch(rowEnabled) { enabled ->
                         Prefs.setIntegrationEnabled(key, enabled)
                         if (enabled) {
                             // Re-query on re-enable: charging/torch
@@ -2037,24 +2896,424 @@ fun SupportedAppsPage(refresh: Int, onBack: () -> Unit, onProgressApps: () -> Un
                     }
                 }
             }
-            item {
-                Spacer(Modifier.height(8.dp))
-                SettingsCard {
-                    SettingsRow("Download progress apps") { onProgressApps() }
-                }
+            item(key = "features_sections") {
+                // GitHub#7: read tick inside this item too.
+                @Suppress("UNUSED_EXPRESSION") tick
+                V452FeaturesSections(
+                    tick = tick,
+                    onTick = { tick++ },
+                    navigate = navigate
+                )
                 Spacer(Modifier.height(26.dp))
             }
         }
+    }
+    }
+}
+
+/**
+ * Features sections (v4.2.52 declutter): grouped cards with
+ * headers, ~2 screens. One home per setting: OTP + Payment
+ * are a link row only (single disclaimer gate in
+ * Notifications), My QR setup is a sub-page, pet faces and
+ * sub-options render only when the pet is ON.
+ */
+@Composable
+private fun V452FeaturesSections(
+    tick: Int,
+    onTick: () -> Unit,
+    navigate: (Page) -> Unit
+) {
+    @Suppress("UNUSED_EXPRESSION") tick
+    val ctx = LocalContext.current
+    val idleOn = remember(tick) { Prefs.idlePillEnabled }
+    val momentsOn = remember(tick) { Prefs.momentsEnabled }
+    val liveMirror = remember(tick) { Prefs.liveUpdateMirror }
+    val lockWake = remember(tick) { Prefs.chargingLockWake }
+    // v4.2.77 packed toggles (grouped under "More" below).
+    val batterySaver = remember(tick) { Prefs.islandBatterySaver }
+    val networkSpeed = remember(tick) { Prefs.networkSpeedEnabled }
+    val calendarGranted = remember(tick) {
+        ctx.checkSelfPermission(
+            android.Manifest.permission.READ_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+    val calendarPill = remember(tick) {
+        Prefs.calendarPillEnabled && calendarGranted
+    }
+    val cleanBar = remember(tick) { Prefs.cleanStatusBarEnabled }
+    val calendarLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            Prefs.calendarPillEnabled = true
+        } else {
+            Prefs.calendarPillEnabled = false
+            ImportantPopupHub.show(
+                ctx, "calendar_access_needed",
+                "Calendar access needed",
+                "Calendar pill needs calendar access. " +
+                    "Allow it in app settings, then turn " +
+                    "Calendar pill on again.",
+                actionLabel = "Open app settings"
+            ) {
+                try {
+                    ctx.startActivity(
+                        Intent(
+                            Settings
+                                .ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${ctx.packageName}")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (e: Exception) { /* ignore */ }
+            }
+        }
+        onTick()
+    }
+    // Backup restore / grant landed since last visit:
+    // make the dream component and clean status bar match
+    // the stored choices (never-stuck restore included).
+    LaunchedEffect(Unit) {
+        // Share to Island is always on (v4.2.78
+        // minimalist audit): keep its component enabled
+        // even if an old build disabled it.
+        try {
+            ctx.packageManager.setComponentEnabledSetting(
+                android.content.ComponentName(
+                    ctx, ShareActivity::class.java),
+                PackageManager
+                    .COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP)
+        } catch (e: Exception) { /* ignore */ }
+        setStandbyComponent(ctx, Prefs.standbyEnabled)
+        CleanStatusBar.reconcile(
+            ctx, Prefs.cleanStatusBarStore, Prefs.masterEnabled)
+    }
+
+    SectionHeader("Downloads")
+    SettingsCard {
+        SettingsRow("Download progress apps") {
+            navigate(Page.PROGRESS_APPS)
+        }
+        LiveUpdateMirrorRow(liveMirror) {
+            Prefs.liveUpdateMirror = it
+            LiveMirror.refresh()
+            onTick()
+        }
+    }
+
+    SectionHeader("Island")
+    SettingsCard {
+        SettingsRow(
+            "Idle time + battery",
+            "Shown when nothing else is",
+            trailing = {
+                BlueSwitch(idleOn) {
+                    Prefs.idlePillEnabled = it
+                    OverlayController.refreshVisibility()
+                    onTick()
+                }
+            }
+        )
+        SettingsRow(
+            "Moment celebrations",
+            "Wicket, goal, download",
+            trailing = {
+                BlueSwitch(momentsOn) {
+                    Prefs.momentsEnabled = it; onTick()
+                }
+            }
+        )
+        SettingsRow(
+            "Charging on lock screen",
+            "Brief glow. Never blocks unlock. " +
+                "Some phones show their own screen first.",
+            trailing = {
+                BlueSwitch(lockWake) {
+                    Prefs.chargingLockWake = it; onTick()
+                }
+            }
+        )
+    }
+
+    SectionHeader("Smart")
+    SettingsCard {
+        // Screen Sense is inbuilt; its only toggle is here
+        // in Features (owner order 2026-12-27). Tap opens
+        // the slim page (triggers + dim behaviour).
+        SettingsRow(
+            "Screen Sense",
+            if (Prefs.senseScanEnabled) "On" else "Off",
+            trailing = {
+                BlueSwitch(Prefs.senseScanEnabled) { enable ->
+                    if (enable) {
+                        ImportantPopupHub.show(
+                            ctx, "sense_scan_explain_features",
+                            SenseScanLogic.Copy.EXPLAIN_TITLE,
+                            SenseScanLogic.Copy.EXPLAIN_BODY,
+                            actionLabel = "Turn on",
+                            glyph = Glyph.SCREEN_SENSE
+                        ) {
+                            Prefs.senseScanEnabled = true
+                            onTick()
+                        }
+                    } else {
+                        Prefs.senseScanEnabled = false
+                        onTick()
+                    }
+                }
+            }
+        ) { navigate(Page.SENSE_SCAN) }
+        // Link only, no switch: single disclaimer gate.
+        SettingsRow("OTP & payments") {
+            navigate(Page.NOTIFICATIONS)
+        }
+    }
+
+    SectionHeader("More")
+    SettingsCard {
+        SettingsRow(
+            "Battery Saver",
+            "Less motion, less battery",
+            trailing = {
+                BlueSwitch(batterySaver) {
+                    Prefs.islandBatterySaver = it; onTick()
+                }
+            }
+        )
+        SettingsRow(
+            "Network speed",
+            "Download + upload in island",
+            trailing = {
+                BlueSwitch(networkSpeed) {
+                    Prefs.networkSpeedEnabled = it; onTick()
+                }
+            }
+        )
+        // One row (owner screenshot: setup card was a
+        // wall of text/space). Steps show only while
+        // setup is incomplete; tap expands the rest.
+        StandByFeatureRow(tick) { navigate(Page.STANDBY) }
+        SettingsRow(
+            "Calendar pill",
+            if (calendarPill) "Next event in island"
+            else "Needs calendar access",
+            trailing = {
+                BlueSwitch(calendarPill) { enable ->
+                    if (!enable) {
+                        Prefs.calendarPillEnabled = false
+                        onTick()
+                    } else if (calendarGranted) {
+                        Prefs.calendarPillEnabled = true
+                        onTick()
+                    } else {
+                        // Pref stays off until granted.
+                        calendarLauncher.launch(
+                            android.Manifest.permission
+                                .READ_CALENDAR)
+                    }
+                }
+            }
+        )
+        SettingsRow(
+            "Clean status bar",
+            cleanStatusBarSubtitle(ctx, cleanBar),
+            trailing = {
+                BlueSwitch(cleanBar) { enable ->
+                    Prefs.cleanStatusBarEnabled = enable
+                    val action = CleanStatusBar.reconcile(
+                        ctx, Prefs.cleanStatusBarStore,
+                        Prefs.masterEnabled)
+                    when (action) {
+                        CleanStatusBarLogic.Action
+                            .NEEDS_MECHANISM ->
+                            ImportantPopupHub.show(
+                                ctx, "clean_bar_grant",
+                                "One-time grant needed",
+                                "Clean status bar needs the " +
+                                    "one-time Shizuku grant, " +
+                                    "same as Hide phone " +
+                                    "banners. Grant it in " +
+                                    "Permissions, then it " +
+                                    "applies on its own.")
+                        CleanStatusBarLogic.Action
+                            .UNSUPPORTED_OEM ->
+                            ImportantPopupHub.show(
+                                ctx, "clean_bar_unsupported",
+                                "Not supported here",
+                                "This phone's status bar " +
+                                    "does not accept the " +
+                                    "change, so nothing was " +
+                                    "kept changed.")
+                        else -> Unit
+                    }
+                    onTick()
+                }
+            }
+        )
+    }
+
+    SectionHeader("Share & QR")
+    SettingsCard {
+        SettingsRow("QR codes") { navigate(Page.MYQR) }
+    }
+}
+
+
+/**
+ * StandBy in Features: ONE link row only (v4.2.81).
+ * Everything — templates, custom photo, brightness,
+ * schedule — lives on its own page ([StandByPage]).
+ * No giant card in Features.
+ */
+@Composable
+private fun StandByFeatureRow(
+    tick: Int, onOpen: () -> Unit
+) {
+    val standby = remember(tick) { Prefs.standbyEnabled }
+    val style = remember(tick) { Prefs.standbyStyle }
+    val scheduleOn = remember(tick) {
+        Prefs.standbyScheduleEnabled
+    }
+    SettingsRow(
+        "StandBy clock",
+        when {
+            !standby -> "Clock while charging"
+            scheduleOn -> "${style.label} · " +
+                StandByScheduleLogic.summary(
+                    true,
+                    Prefs.standbyScheduleStartMin,
+                    Prefs.standbyScheduleEndMin,
+                    Prefs.standbyUse24h)
+            else -> "${style.label} · On"
+        }
+    ) { onOpen() }
+}
+
+@Composable
+internal fun StandByTimeChip(
+    label: String, time: String, modifier: Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier.clip(RoundedCornerShape(14.dp))
+            .background(SettingsChipBg)
+            .clickable { onClick() }
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            "$label  $time", fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = SettingsText)
+    }
+}
+
+/** Minimalist time picker: clock only, Set/Cancel. */
+@OptIn(
+    androidx.compose.material3
+        .ExperimentalMaterial3Api::class)
+@Composable
+internal fun StandByTimePickerDialog(
+    title: String, initialMin: Int, use24h: Boolean,
+    onDismiss: () -> Unit, onPick: (Int) -> Unit
+) {
+    val state = androidx.compose.material3
+        .rememberTimePickerState(
+            initialHour = initialMin / 60,
+            initialMinute = initialMin % 60,
+            is24Hour = use24h)
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                title, fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = SettingsText)
+        },
+        text = {
+            androidx.compose.material3.TimePicker(state)
+        },
+        confirmButton = {
+            Text(
+                "Set", fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = SettingsText,
+                modifier = Modifier
+                    .clickable {
+                        onPick(
+                            StandByScheduleLogic
+                                .minuteOfDay(
+                                    state.hour, state.minute))
+                    }
+                    .padding(8.dp))
+        },
+        dismissButton = {
+            Text(
+                "Cancel", fontSize = 15.sp,
+                color = SettingsText,
+                modifier = Modifier
+                    .clickable { onDismiss() }
+                    .padding(8.dp))
+        })
+}
+
+/** StandBy dream component follows the toggle exactly:
+ *  disabled = not pickable in system Settings, so the
+ *  clock can never run while StandBy is off. */
+internal fun setStandbyComponent(context: Context, enabled: Boolean) {
+    try {
+        context.packageManager.setComponentEnabledSetting(
+            android.content.ComponentName(
+                context, StandByDreamService::class.java),
+            if (enabled) PackageManager
+                .COMPONENT_ENABLED_STATE_ENABLED
+            else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP)
+    } catch (e: Exception) { /* ignore */ }
+}
+
+internal fun openDreamSettings(context: Context) {
+    try {
+        context.startActivity(
+            Intent(Settings.ACTION_DREAM_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (e: Exception) {
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e2: Exception) { /* ignore */ }
+    }
+}
+
+/** One honest line for the Clean status bar row. */
+private fun cleanStatusBarSubtitle(
+    context: Context, enabled: Boolean
+): String {
+    if (!enabled) return "Hide alarm, Bluetooth, volume icons"
+    val store = Prefs.cleanStatusBarStore
+    return when {
+        !Prefs.masterEnabled -> "Island is off"
+        store.readbackMatched == false ->
+            "Not supported on this phone"
+        !CleanStatusBar.hasGrant(context) ->
+            "Needs one-time Shizuku grant"
+        store.appliedByUs -> "On"
+        else -> "Applying…"
     }
 }
 
 @Composable
 private fun IntegrationIcon(key: String) {
     val (glyph, bg) = when (key) {
+        "otp" -> Glyph.LOCK to Color(0xFFFFB040)
+        "payment" -> Glyph.CHECK to Color(0xFF30D158)
         "media" -> Glyph.MUSIC to SettingsGlyphNeutral
         "gravl" -> Glyph.HOURGLASS to SettingsGlyphGravl
         "message_alerts" -> Glyph.REPLY to Color(0xFF25D366)
         "navigation" -> Glyph.PIN to Color(0xFF3B82F6)
+        "live_update" -> Glyph.REROUTE to Color(0xFF00B8A9)
         "flashlight" -> Glyph.TORCH to Color(0xFFD93025)
         "clock" -> Glyph.TIMER to SettingsGlyphNeutral
         "screen_recording" -> Glyph.RECORD to Color(0xFFFF2D40)
@@ -2074,6 +3333,267 @@ private fun IntegrationIcon(key: String) {
     }
 }
 
+// ---------- Hold Power for Toolbox setup ----------
+
+/**
+ * Two-step setup copy, OEM-worded. Android splits this
+ * across two Settings screens and no API can set either:
+ * (1) the Power hold must route to the assistant,
+ * (2) Mohnish Island must be that assistant. Menu names
+ * differ per OEM, so detect and say the words the user
+ * will actually see. Everything else is one trade-off
+ * line + one undo line — no wall of text.
+ */
+object PowerToolboxSetupLogic {
+    enum class Oem { COLOR_OS, SAMSUNG, PIXEL, OTHER }
+
+    fun oem(manufacturer: String?, brand: String?): Oem {
+        val m = listOfNotNull(manufacturer, brand)
+            .joinToString(" ").lowercase()
+        return when {
+            "samsung" in m -> Oem.SAMSUNG
+            "oppo" in m || "oneplus" in m ||
+                "realme" in m -> Oem.COLOR_OS
+            "google" in m -> Oem.PIXEL
+            else -> Oem.OTHER
+        }
+    }
+
+    const val TITLE = "Hold Power for Toolbox"
+
+    fun step1Title(oem: Oem): String =
+        if (oem == Oem.SAMSUNG) "Side button"
+        else "Power button"
+
+    fun step1Action(oem: Oem): String = when (oem) {
+        Oem.SAMSUNG -> "Long press → Digital assistant"
+        Oem.PIXEL -> "Press & hold → Digital assistant"
+        else -> "Press and hold → Assistant"
+    }
+
+    fun step1Path(oem: Oem): String = when (oem) {
+        Oem.COLOR_OS -> "in Accessibility & convenience"
+        Oem.SAMSUNG -> "in Advanced features"
+        Oem.PIXEL -> "in System → Gestures"
+        Oem.OTHER -> "search Settings for “Power button”"
+    }
+
+    const val STEP2_TITLE = "Default assistant"
+    const val STEP2_ACTION = "→ Mohnish Island"
+
+    fun step2Path(oem: Oem): String =
+        if (oem == Oem.SAMSUNG)
+            "in Apps → Choose default apps"
+        else "in Apps → Default apps"
+
+    const val TRADE_OFF =
+        "Gemini gives up Power hold + assistant " +
+            "gestures. “Hey Google” still works."
+    const val UNDO =
+        "Undo anytime — pick Gemini again in step 2."
+}
+
+/**
+ * Step 1 deep link. No public intent opens the OEM
+ * Power-button screen: Pixel accepts the Gestures
+ * fragment, ColorOS/Samsung land on Settings home and
+ * the path printed on the card guides the last taps.
+ * The dialog stays open behind Settings, so step 2 is
+ * waiting when the user comes back.
+ */
+private fun openPowerButtonSettings(
+    context: Context,
+    oem: PowerToolboxSetupLogic.Oem
+): Boolean {
+    val intent = Intent(Settings.ACTION_SETTINGS)
+    if (oem == PowerToolboxSetupLogic.Oem.PIXEL) {
+        intent.putExtra(
+            ":settings:show_fragment",
+            "com.android.settings.gestures." +
+                "GestureSettingsDashboardFragment")
+    }
+    return BalLaunch.startActivity(context, intent)
+}
+
+@Composable
+private fun PowerSetupStep(
+    number: Int,
+    done: Boolean,
+    title: String,
+    action: String,
+    path: String,
+    onOpen: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(
+            horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        val discColour by animateColorAsState(
+            if (done) SettingsGreen else SettingsBlue,
+            IslandMotion.glide(), label = "powerStepDisc"
+        )
+        Box(
+            Modifier.padding(top = 1.dp).size(24.dp).clip(CircleShape)
+                .background(discColour),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedContent(
+                targetState = done,
+                transitionSpec = {
+                    (scaleIn(IslandMotion.pop(), initialScale = 0.4f) +
+                        fadeIn(tween(120))) togetherWith
+                        (scaleOut(tween(100)) + fadeOut(tween(100)))
+                },
+                label = "powerStepDone"
+            ) { isDone ->
+                if (isDone) {
+                    GlyphIcon(Glyph.CHECK, Color.White, 15.dp)
+                } else {
+                    Text(
+                        "$number", color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                title, fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = SettingsText)
+            Text(
+                action, fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = SettingsAccentText)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                path, fontSize = 11.5.sp, lineHeight = 14.sp,
+                color = SettingsMuted)
+        }
+        Spacer(Modifier.width(10.dp))
+        Row(
+            Modifier.align(Alignment.CenterVertically)
+                .clip(RoundedCornerShape(50))
+                .background(SettingsBlue.copy(alpha = 0.14f))
+                .semantics { role = Role.Button }
+                .motionClickable(0.92f) { onOpen() }
+                .padding(horizontal = 11.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Open", fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = SettingsAccentText)
+            Spacer(Modifier.width(3.dp))
+            GlyphIcon(
+                Glyph.NORTH_EAST, SettingsAccentText, 13.dp)
+        }
+    }
+}
+
+@Composable
+fun PowerToolboxSetupCard(
+    oem: PowerToolboxSetupLogic.Oem,
+    held: Boolean,
+    onOpenStep1: () -> Unit,
+    onOpenStep2: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val dark = LocalSettingsPalette.current.dark
+    Column(
+        Modifier.motionEnter(riseDp = 16f).fillMaxWidth()
+            .clip(RoundedCornerShape(28.dp))
+            .background(
+                if (dark) Color(0xFF171B22) else Color.White)
+            .border(
+                1.dp,
+                if (dark) Color.White.copy(alpha = 0.10f)
+                else Color.Black.copy(alpha = 0.06f),
+                RoundedCornerShape(28.dp))
+            .padding(20.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(38.dp).clip(CircleShape)
+                    .background(SettingsBlue.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                GlyphIcon(Glyph.POWER, SettingsAccentText, 20.dp)
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(
+                PowerToolboxSetupLogic.TITLE,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = SettingsText,
+                modifier = Modifier.weight(1f))
+            Box(
+                Modifier.size(30.dp).clip(CircleShape)
+                    .background(
+                        if (dark) SettingsChipBg
+                        else Color(0xFFEEF1F6))
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "Close"
+                    }
+                    .motionClickable(0.88f) { onDismiss() },
+                contentAlignment = Alignment.Center
+            ) {
+                GlyphIcon(Glyph.CLOSE, SettingsMuted, 15.dp)
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(
+                    if (dark) SettingsChipBg
+                    else Color(0xFFF2F4F8))
+        ) {
+            PowerSetupStep(
+                number = 1, done = false,
+                title = PowerToolboxSetupLogic.step1Title(oem),
+                action = PowerToolboxSetupLogic.step1Action(oem),
+                path = PowerToolboxSetupLogic.step1Path(oem),
+                onOpen = onOpenStep1)
+            Box(
+                Modifier.padding(start = 48.dp, end = 12.dp)
+                    .fillMaxWidth().height(1.dp)
+                    .background(SettingsMuted.copy(alpha = 0.18f)))
+            PowerSetupStep(
+                number = 2, done = held,
+                title = PowerToolboxSetupLogic.STEP2_TITLE,
+                action = PowerToolboxSetupLogic.STEP2_ACTION,
+                path = PowerToolboxSetupLogic.step2Path(oem),
+                onOpen = onOpenStep2)
+        }
+        Spacer(Modifier.height(16.dp))
+        Row {
+            GlyphIcon(
+                Glyph.SPARKLE, SettingsMuted, 15.dp,
+                Modifier.padding(top = 1.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                PowerToolboxSetupLogic.TRADE_OFF,
+                fontSize = 13.sp, lineHeight = 18.sp,
+                color = SettingsMuted)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row {
+            GlyphIcon(
+                Glyph.ROTATE, SettingsMuted, 15.dp,
+                Modifier.padding(top = 1.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                PowerToolboxSetupLogic.UNDO,
+                fontSize = 13.sp, lineHeight = 18.sp,
+                color = SettingsMuted)
+        }
+    }
+}
+
 // ---------- Tap & press ----------
 @Composable
 fun ShortcutsPage(refresh: Int, onBack: () -> Unit, navigate: (Page) -> Unit) {
@@ -2082,7 +3602,24 @@ fun ShortcutsPage(refresh: Int, onBack: () -> Unit, navigate: (Page) -> Unit) {
     var longEnabled by remember(refresh) { mutableStateOf(Prefs.longPressEnabled) }
     var haptics by remember(refresh) { mutableStateOf(Prefs.hapticEnabled) }
     var pattern by remember(refresh) { mutableStateOf(Prefs.hapticPattern) }
+    // Hold Power button (v4.2.43): live role state,
+    // re-read on every ON_RESUME refresh so returning
+    // from system Settings shows the truth. Four-finger
+    // toggle removed: it needed Shizuku running always.
+    val powerStatus = remember(refresh) {
+        AssistantEntry.status(context)
+    }
+    var showPowerSheet by
+        androidx.compose.runtime.saveable.rememberSaveable {
+            mutableStateOf(false)
+        }
     val capsuleShowing = IslandState.state.value.capsule != null
+    fun closePillFirst() {
+        ImportantPopupHub.show(
+            context, "close_pill_first",
+            "Close the pill first",
+            "Close the island pill, then change this.")
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 30.dp)) {
         PageHeader("Tap & press", onBack = onBack)
@@ -2099,10 +3636,7 @@ fun ShortcutsPage(refresh: Int, onBack: () -> Unit, navigate: (Page) -> Unit) {
                 }
             ) {
                 if (capsuleShowing) {
-                    Toast.makeText(
-                        context, "Close the pill first",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    closePillFirst()
                 } else {
                     if (!singleEnabled) {
                         singleEnabled = true; Prefs.singleTapEnabled = true
@@ -2122,16 +3656,44 @@ fun ShortcutsPage(refresh: Int, onBack: () -> Unit, navigate: (Page) -> Unit) {
                 }
             ) {
                 if (capsuleShowing) {
-                    Toast.makeText(
-                        context, "Close the pill first",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    closePillFirst()
                 } else {
                     if (!longEnabled) {
                         longEnabled = true; Prefs.longPressEnabled = true
                     }
                     navigate(Page.ACTION_LONG)
                 }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        SettingsCard {
+            SettingsRow(
+                PowerToolboxSetupLogic.TITLE,
+                powerStatus.subtitle
+            ) {
+                showPowerSheet = true
+            }
+        }
+        if (showPowerSheet) {
+            val oem = PowerToolboxSetupLogic.oem(
+                Build.MANUFACTURER, Build.BRAND)
+            // Opens keep the dialog alive behind phone
+            // Settings: finish step 1, come back, step 2
+            // is still here (held re-reads on resume).
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { showPowerSheet = false }
+            ) {
+                PowerToolboxSetupCard(
+                    oem = oem,
+                    held = powerStatus.held,
+                    onOpenStep1 = {
+                        openPowerButtonSettings(context, oem)
+                    },
+                    onOpenStep2 = {
+                        AssistantEntry
+                            .openAssistantSettings(context)
+                    },
+                    onDismiss = { showPowerSheet = false })
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -2190,14 +3752,24 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
     var hideBanners by remember(refresh) { mutableStateOf(Prefs.blockAndroidBanner) }
     var mode by remember(refresh) { mutableStateOf(Prefs.notificationMode) }
     var autoHide by remember(refresh) { mutableIntStateOf(Prefs.notificationAutoHideSeconds) }
-    var otpCopy by remember(refresh) { mutableStateOf(Prefs.otpCopyEnabled) }
     var bannerTick by remember { mutableIntStateOf(0) }
-    val listenerGranted = remember(refresh) {
-        GravlNotificationListenerService.isEnabled(context)
+    // Shared permission snapshot (v4.2.43): live listener
+    // state from the recheck chain, not a stale resume-time
+    // read. CHECKING/UNKNOWN never shows the warning card
+    // (bind may still be landing — the false-alarm root).
+    val liveSnapshot by PermissionSnapshot.flow.collectAsState()
+    val instantSnapshot = remember(refresh) {
+        PermissionSnapshot.readInstant(context)
     }
-    val listenerBound = remember(refresh) {
-        GravlNotificationListenerService.isBound()
-    }
+    val listenerState = (liveSnapshot ?: instantSnapshot)
+        .notification
+    val listenerBound = listenerState ==
+        PermissionWarningLogic.State.GRANTED_BOUND
+    val listenerGranted = listenerBound || listenerState ==
+        PermissionWarningLogic.State.GRANTED_NOT_BOUND
+    val listenerChecking = listenerState ==
+        PermissionWarningLogic.State.CHECKING ||
+        listenerState == PermissionWarningLogic.State.UNKNOWN
     val bannerStatus = remember(refresh, bannerTick, hideBanners, enabled) {
         HeadsUpBlock.status(context)
     }
@@ -2215,7 +3787,7 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 30.dp)) {
         PageHeader("Notifications", onBack = onBack)
-        if (!listenerGranted || !listenerBound) {
+        if (!listenerBound && !listenerChecking) {
             SettingsCard {
                 SettingsRow(
                     "Notification access needed",
@@ -2232,6 +3804,7 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
             }
             Spacer(Modifier.height(12.dp))
         }
+        SectionHeader("Show")
         SettingsCard {
             SettingsRow(
                 "Show notifications", null,
@@ -2272,12 +3845,9 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                         role = Role.Button
                         contentDescription = "Banner repair"
                     }
-                    .clickable(
-                        interactionSource = remember {
-                            MutableInteractionSource()
-                        },
-                        indication = null
-                    ) { repairExpanded = !repairExpanded }
+                    .motionClickable(0.99f) {
+                        repairExpanded = !repairExpanded
+                    }
                     .padding(bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -2289,11 +3859,18 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                     fontSize = 13.sp,
                     modifier = Modifier.weight(1f)
                 )
-                GlyphIcon(
-                    if (showRepair) Glyph.CHEVRON_DOWN
-                    else Glyph.CHEVRON_RIGHT,
-                    SettingsChevron, 18.dp
+                val repairRot by animateFloatAsState(
+                    if (showRepair) 90f else 0f,
+                    IslandMotion.glide(), label = "repairChevron"
                 )
+                Box(Modifier.graphicsLayer {
+                    rotationZ = repairRot
+                }) {
+                    GlyphIcon(
+                        Glyph.CHEVRON_RIGHT,
+                        SettingsChevron, 18.dp
+                    )
+                }
             }
             if (showRepair && needsGuidance) {
                 Text(
@@ -2305,10 +3882,7 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                     color = SettingsAccentText, fontSize = 12.5.sp, lineHeight = 17.sp,
                     modifier = Modifier
                         .semantics { role = Role.Button; contentDescription = "Copy grant command" }
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
+                        .motionClickable(0.98f) {
                             val cm = context.getSystemService(
                                 ClipboardManager::class.java
                             )
@@ -2317,7 +3891,6 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                                     "grant", HeadsUpBlock.GRANT_COMMAND
                                 )
                             )
-                            Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
                         }
                         .padding(vertical = 6.dp)
                 )
@@ -2359,10 +3932,7 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                         } catch (e: Exception) { pkg }
                     }
                     SettingsRow(
-                        label, null,
-                        trailing = {
-                            GlyphIcon(Glyph.CHEVRON_RIGHT, SettingsChevron, 20.dp)
-                        }
+                        label, null
                     ) {
                         try {
                             context.startActivity(
@@ -2373,6 +3943,199 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                         } catch (e: Exception) { /* ignore */ }
                     }
                 }
+            }
+            var otpOn by remember(refresh) {
+                mutableStateOf(Prefs.otpEnabled)
+            }
+            SettingsRow(
+                "OTP alerts", null,
+                trailing = {
+                    BlueSwitch(otpOn) {
+                        otpOn = it
+                        Prefs.otpEnabled = it
+                    }
+                }
+            )
+            var peekOn by remember(refresh) {
+                mutableStateOf(Prefs.sensePeek)
+            }
+            SettingsRow(
+                "Peek on OTP screens",
+                "Small lock in the island",
+                trailing = {
+                    BlueSwitch(peekOn) {
+                        peekOn = it
+                        Prefs.sensePeek = it
+                        if (it && !Prefs.screenSenseEnabled) {
+                            Prefs.screenSenseEnabled = true
+                        }
+                    }
+                }
+            )
+            Column(Modifier.padding(vertical = 12.dp)) {
+                Text(
+                    "OTP style", fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                    color = SettingsText
+                )
+                Spacer(Modifier.height(10.dp))
+                var otpMode by remember(refresh) {
+                    mutableStateOf(Prefs.otpMode)
+                }
+                GlassSegmented(
+                    listOf("Expanded", "Compact"), otpMode
+                ) {
+                    otpMode = it
+                    Prefs.otpMode = it
+                }
+            }
+            // v4.2.27 optional SMS OTP route (default off) +
+            // Enhanced-notifications guidance. One row each.
+            var smsOtpOn by remember(refresh) {
+                mutableStateOf(
+                    Prefs.smsOtpEnabled &&
+                        context.checkSelfPermission(
+                            android.Manifest.permission.RECEIVE_SMS
+                        ) == PackageManager.PERMISSION_GRANTED
+                )
+            }
+            SettingsRow(
+                "Read SMS for OTP & payments",
+                "Only to find OTP codes and payments",
+                trailing = {
+                    BlueSwitch(smsOtpOn) { enabled ->
+                        if (enabled) {
+                            val granted = context
+                                .checkSelfPermission(
+                                    android.Manifest.permission
+                                        .RECEIVE_SMS
+                                ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                Prefs.smsOtpEnabled = true
+                                smsOtpOn = true
+                            } else {
+                                // Pref stays off until granted;
+                                // thumb snaps back (LiquidGlass).
+                                smsOtpOn = false
+                                (context as? android.app.Activity)
+                                    ?.requestPermissions(
+                                        arrayOf(
+                                            android.Manifest
+                                                .permission.RECEIVE_SMS
+                                        ), 103
+                                    )
+                            }
+                        } else {
+                            Prefs.smsOtpEnabled = false
+                            smsOtpOn = false
+                        }
+                    }
+                }
+            )
+            SettingsRow(
+                "Show full OTP",
+                "Turn off Enhanced notifications in system settings"
+            ) {
+                try {
+                    context.startActivity(
+                        Intent("android.settings.NOTIFICATION_SETTINGS")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (e: Exception) {
+                    try {
+                        context.startActivity(
+                            Intent(Settings.ACTION_SETTINGS)
+                                .addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK
+                                )
+                        )
+                    } catch (e2: Exception) { /* ignore */ }
+                }
+            }
+            // v4.2.31 disclaimer fix: a plain switch (the old
+            // segmented drag detector fired repeatedly and
+            // flipped state under the dialog), saveable dialog
+            // state (refresh/resume can no longer reset it),
+            // and a logic guard ignoring toggles while showing.
+            var paymentOn by remember {
+                mutableStateOf(Prefs.paymentEnabled)
+            }
+            var showPaymentDisclaimer by
+                androidx.compose.runtime.saveable.rememberSaveable {
+                    mutableStateOf(false)
+                }
+            SettingsRow(
+                "Payment alerts", null,
+                trailing = {
+                    BlueSwitch(
+                        paymentOn, confirmBeforeOn = true
+                    ) { wantOn ->
+                        when (PaymentDisclaimerLogic.onToggle(
+                            wantOn, paymentOn,
+                            showPaymentDisclaimer
+                        )) {
+                            PaymentDisclaimerLogic.Action
+                                .SHOW_DISCLAIMER ->
+                                showPaymentDisclaimer = true
+                            PaymentDisclaimerLogic.Action.TURN_OFF -> {
+                                paymentOn = false
+                                Prefs.paymentEnabled = false
+                            }
+                            PaymentDisclaimerLogic.Action.NONE -> { }
+                        }
+                    }
+                }
+            )
+            if (showPaymentDisclaimer) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = {
+                        showPaymentDisclaimer = false
+                    },
+                    title = {
+                        Text(
+                            "Payment alerts",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SettingsText
+                        )
+                    },
+                    text = {
+                        Text(
+                            "Payment alerts come from " +
+                                "SMS and bank apps. They " +
+                                "can be wrong or late.",
+                            fontSize = 14.sp,
+                            color = SettingsText
+                        )
+                    },
+                    confirmButton = {
+                        Text(
+                            "Turn on",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SettingsText,
+                            modifier = Modifier
+                                .motionClickable(0.94f) {
+                                    showPaymentDisclaimer = false
+                                    paymentOn = true
+                                    Prefs.paymentEnabled = true
+                                }
+                                .padding(8.dp)
+                        )
+                    },
+                    dismissButton = {
+                        Text(
+                            "Cancel",
+                            fontSize = 15.sp,
+                            color = SettingsText,
+                            modifier = Modifier
+                                .motionClickable(0.94f) {
+                                    showPaymentDisclaimer = false
+                                    paymentOn = false
+                                }
+                                .padding(8.dp)
+                        )
+                    }
+                )
             }
             Column(Modifier.padding(vertical = 12.dp)) {
                 Text(
@@ -2388,14 +4151,17 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                         "minimized" to "Small pill",
                         "expanded" to "Full card"
                     ).forEach { (value, label) ->
+                        val segBg by animateColorAsState(
+                            if (mode == value) {
+                                SettingsSegmentedSelected
+                            } else Color.Transparent,
+                            IslandMotion.glide(), label = "notifSegBg"
+                        )
                         Box(
                             Modifier.weight(1f).clip(RoundedCornerShape(50))
-                                .background(if (mode == value) SettingsSegmentedSelected else Color.Transparent)
+                                .background(segBg)
                                 .semantics { role = Role.Button }
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) {
+                                .motionClickable(0.97f) {
                                     mode = value
                                     Prefs.notificationMode = value
                                 }
@@ -2442,15 +4208,6 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                 )
             }
             SettingsRow(
-                "OTP copy", "Tap pill to copy code",
-                trailing = {
-                    BlueSwitch(otpCopy) {
-                        otpCopy = it
-                        Prefs.otpCopyEnabled = it
-                    }
-                }
-            )
-            SettingsRow(
                 "Choose apps", null,
                 trailing = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2462,23 +4219,26 @@ fun NotificationsPage(refresh: Int, onBack: () -> Unit, onSelectApps: () -> Unit
                     }
                 }
             ) { onSelectApps() }
-            SettingsRow("Send test") {
-                IslandService.start(context)
-                Previews.show(context, "message_alerts")
-            }
         }
     }
 }
 
 // ---------- Quick alerts ----------
+/** Per-row preview tap counts for variant cycling. */
+object CapsulePreviewTaps {
+    private val taps = mutableMapOf<String, Int>()
+    fun next(rowTitle: String): Int {
+        val tap = taps[rowTitle] ?: 0
+        taps[rowTitle] = tap + 1
+        return tap
+    }
+}
+
 @Composable
 fun CapsulePage(refresh: Int, onBack: () -> Unit, onBluetooth: () -> Unit) {
     var tick by remember { mutableIntStateOf(0) }
     @Suppress("UNUSED_EXPRESSION") tick
     var duration by remember(refresh) { mutableIntStateOf(Prefs.capsuleDurationSeconds) }
-    val allOn = CAPSULE_ROWS.all { row ->
-        row.keys.all { Prefs.capsuleEventEnabled(it) }
-    }
 
     Column(Modifier.fillMaxSize()) {
         PageHeader("Quick alerts", onBack = onBack)
@@ -2487,6 +4247,19 @@ fun CapsulePage(refresh: Int, onBack: () -> Unit, onBluetooth: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             item {
+                // GitHub#7: LazyColumn items are separate
+                // subcompositions, so tick must be read HERE,
+                // not only in the page above. Reading it only
+                // outside left these switches stale after a
+                // toggle: Prefs flipped, checked never did,
+                // and the switch snapped back.
+                val allOn = remember(tick) {
+                    CAPSULE_ROWS.all { row ->
+                        row.keys.all {
+                            Prefs.capsuleEventEnabled(it)
+                        }
+                    }
+                }
                 SettingsCard {
                     // Hide after / Shrink after live only here (dedupe:
                     // deleted from the old Settings page).
@@ -2522,9 +4295,18 @@ fun CapsulePage(refresh: Int, onBack: () -> Unit, onBluetooth: () -> Unit) {
                 Spacer(Modifier.height(6.dp))
             }
             items(CAPSULE_ROWS, key = { it.title }) { row ->
+                // GitHub#7: read tick inside the item (see
+                // the first item above).
+                val rowEnabled = remember(tick, row.title) {
+                    row.keys.all { Prefs.capsuleEventEnabled(it) }
+                }
                 val context = LocalContext.current
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    Modifier.fillMaxWidth().heightIn(
+                        min = DesignTokens.rowHeightDp(
+                            row.hint.isNotEmpty()
+                        ).dp
+                    )
                         .padding(horizontal = 20.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -2550,12 +4332,9 @@ fun CapsulePage(refresh: Int, onBack: () -> Unit, onBluetooth: () -> Unit) {
                                     role = Role.Button
                                     contentDescription = "Bluetooth devices"
                                 }
-                                .clickable(
-                                    interactionSource = remember {
-                                        MutableInteractionSource()
-                                    },
-                                    indication = null
-                                ) { onBluetooth() },
+                                .motionClickable(0.88f) {
+                                    onBluetooth()
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             GlyphIcon(
@@ -2565,29 +4344,46 @@ fun CapsulePage(refresh: Int, onBack: () -> Unit, onBluetooth: () -> Unit) {
                         Spacer(Modifier.width(6.dp))
                     }
                     PreviewButton {
-                        IslandService.start(context)
-                        val event = CapsuleEvent.entries.firstOrNull {
-                            it.key == row.previewKey
-                        }
-                        if (event != null) {
-                            CapsuleHub.fire(
-                                event, event.label,
-                                btKind = when (row.previewKey) {
-                                    "event_headphones_connected" ->
-                                        BtKind.BUDS
-                                    "event_bluetooth_connected" ->
-                                        BtKind.GENERIC
-                                    else -> null
-                                }
+                        // Variant cycling (v454): each tap
+                        // advances this row (on->off, 20->10->5,
+                        // silent->vibrate->sound, BT kinds).
+                        // Master off = popup, never silent.
+                        if (!Prefs.masterEnabled) {
+                            ImportantPopupHub.show(
+                                context, "preview_master_off",
+                                "Island is off",
+                                "Turn on the power switch " +
+                                    "on Home, then tap " +
+                                    "preview again."
                             )
+                        } else {
+                            IslandService.start(context)
+                            val tap = CapsulePreviewTaps
+                                .next(row.title)
+                            val event = CapsulePreviewCycle454
+                                .eventFor(row.keys, tap)
+                            if (event != null) {
+                                CapsuleHub.firePreview(
+                                    event, event.label,
+                                    batteryPercent = when (event) {
+                                        CapsuleEvent.LOW_BATTERY_20 ->
+                                            20
+                                        CapsuleEvent.LOW_BATTERY_10 ->
+                                            10
+                                        CapsuleEvent.LOW_BATTERY_5 ->
+                                            5
+                                        else -> null
+                                    },
+                                    btKind = CapsulePreviewCycle454
+                                        .btKindFor(event, tap)
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.width(8.dp))
                     // One switch writes every key in the pair, so
                     // on- and off-events stay wired together.
-                    BlueSwitch(
-                        row.keys.all { Prefs.capsuleEventEnabled(it) }
-                    ) { enabled ->
+                    BlueSwitch(rowEnabled) { enabled ->
                         row.keys.forEach { key ->
                             Prefs.setCapsuleEventEnabled(key, enabled)
                         }
@@ -2610,6 +4406,74 @@ fun CalibrationPage(onBack: () -> Unit, navigate: (Page) -> Unit) {
     ) "Landscape" else "Portrait"
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 30.dp)) {
         PageHeader("Island position", onBack = onBack)
+        SettingsCard {
+            SettingsRow(
+                "Auto-detect camera", Prefs.cutoutPreset.ifBlank { null }
+            ) {
+                val activity = context as? android.app.Activity
+                val cutout = if (Build.VERSION.SDK_INT >= 28) {
+                    activity?.window?.decorView?.rootWindowInsets
+                        ?.displayCutout
+                } else null
+                val rect = cutout?.boundingRects?.firstOrNull()
+                val width = context.resources.displayMetrics
+                    .widthPixels.toFloat()
+                val preset = CutoutPresetLogic.detect(
+                    rect?.let { it.left / width },
+                    rect?.let { it.right / width }
+                )
+                Prefs.cutoutPreset = preset.label
+                listOf("portrait", "landscape").forEach { profile ->
+                    val old = Prefs.calibration(profile)
+                    Prefs.saveCalibration(
+                        profile, old.copy(
+                            alignment = preset.alignment,
+                            horizontal = preset.horizontal,
+                            vertical = preset.vertical,
+                            width = preset.width,
+                            height = preset.height
+                        )
+                    )
+                }
+                IslandState.bumpCalibration()
+            }
+            CutoutPresetLogic.PRESETS.forEach { preset ->
+                SettingsRow(
+                    preset.label, null,
+                    trailing = {
+                        if (Prefs.cutoutPreset == preset.label) {
+                            GlyphIcon(
+                                Glyph.CHECK, SettingsBlue, 20.dp
+                            )
+                        }
+                    }
+                ) {
+                    Prefs.cutoutPreset = preset.label
+                    listOf("portrait", "landscape")
+                        .forEach { profile ->
+                            val old = Prefs.calibration(profile)
+                            Prefs.saveCalibration(
+                                profile, old.copy(
+                                    alignment = preset.alignment,
+                                    horizontal = preset.horizontal,
+                                    vertical = preset.vertical,
+                                    width = preset.width,
+                                    height = preset.height
+                                )
+                            )
+                        }
+                    IslandState.bumpCalibration()
+                    if (IslandState.state.value.cards.isEmpty()) {
+                        IslandService.start(context)
+                        OverlayController.attach(context)
+                        Previews.show(context, "charging")
+                        IslandState.setExpanded(false)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        SectionHeader("Fine tune")
         SettingsCard {
             listOf(
                 Triple("Portrait", "portrait", Page.PROFILE_PORTRAIT),
@@ -2671,18 +4535,18 @@ fun ProfileCalibrationPage(profile: String, label: String, onBack: () -> Unit) {
                 ) {
                     listOf("left" to "Left", "centre" to "Centre", "right" to "Right")
                         .forEach { (value, text) ->
+                            val alignBg by animateColorAsState(
+                                if (calib.alignment == value) {
+                                    SettingsSegmentedSelected
+                                } else Color.Transparent,
+                                IslandMotion.glide(),
+                                label = "alignSegBg"
+                            )
                             Box(
                                 Modifier.weight(1f).clip(RoundedCornerShape(50))
-                                    .background(
-                                        if (calib.alignment == value)
-                                            SettingsSegmentedSelected
-                                        else Color.Transparent
-                                    )
+                                    .background(alignBg)
                                     .semantics { role = Role.Button }
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null
-                                    ) {
+                                    .motionClickable(0.97f) {
                                         calib = calib.copy(alignment = value); preview()
                                     }
                                     .padding(vertical = 9.dp),
@@ -2733,10 +4597,7 @@ fun ProfileCalibrationPage(profile: String, label: String, onBack: () -> Unit) {
                 Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(50))
                     .background(SettingsChipBg)
                     .semantics { role = Role.Button }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
+                    .motionClickable(0.97f) {
                         calib = Prefs.Calibration()
                         preview()
                     },
@@ -2748,10 +4609,7 @@ fun ProfileCalibrationPage(profile: String, label: String, onBack: () -> Unit) {
                 Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(50))
                     .background(SettingsBlue)
                     .semantics { role = Role.Button }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
+                    .motionClickable(0.97f) {
                         Prefs.saveCalibration(profile, calib)
                         IslandState.bumpCalibration()
                         onBack()
@@ -2864,12 +4722,7 @@ fun BluetoothPage(refresh: Int, onBack: () -> Unit) {
                                             contentDescription =
                                                 "Device type"
                                         }
-                                        .clickable(
-                                            interactionSource = remember {
-                                                MutableInteractionSource()
-                                            },
-                                            indication = null
-                                        ) {
+                                        .motionClickable(0.92f) {
                                             val options =
                                                 listOf<BtKind?>(null) +
                                                     BtKind.entries
@@ -3036,10 +4889,7 @@ fun AppList(
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 56.dp)
                     .semantics { role = Role.Button }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
+                    .motionClickable(0.99f) {
                         onToggleAll(allPkgs, !allOn)
                         tick++
                     }
@@ -3077,14 +4927,21 @@ fun AppList(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(filtered, key = { it.pkg }) { app ->
-                val isSelected = app.pkg in effectiveSelected
+                // GitHub#7 audit: same pattern as Features /
+                // Quick alerts — read tick inside the item,
+                // not only in AppList above, so this row
+                // always recomposes after a toggle.
+                val isSelected = remember(
+                    tick, app.pkg, effectiveSelected
+                ) { app.pkg in effectiveSelected }
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    Modifier.animateItem(
+                        fadeInSpec = tween(180),
+                        placementSpec = IslandMotion.glide(),
+                        fadeOutSpec = tween(120)
+                    ).fillMaxWidth().heightIn(min = 56.dp)
                         .semantics { role = Role.Button }
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
+                        .motionClickable(0.99f) {
                             onToggle(app.pkg, allPkgs)
                             tick++
                         }

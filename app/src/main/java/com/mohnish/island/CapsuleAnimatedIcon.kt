@@ -39,32 +39,60 @@ fun CapsuleAnimatedIcon(
     event: CapsuleEvent,
     elapsedMs: Long,
     iconColour: Color,
-    btKind: BtKind? = null
+    btKind: BtKind? = null,
+    accentColour: Color = event.color
 ) {
+    // Alert colours: solid-white glyph bodies dim under
+    // pure black; cutouts match the resolved shell bg.
+    val resolved = LocalAlertColours.current
+        ?: AlertColours.Resolved.DEFAULT
+    val glyphWhite = Color.White.dimForPureBlack(
+        resolved,
+        offEvent = CapsuleVisualLogic.isOff(event.name)
+    )
+    val shellBg = resolved.bg ?: Color.Black
     val kind = CapsuleIconAnimLogic.kindFor(event.name)
     if (kind == null) {
         GlyphIcon(capsuleGlyph(event), iconColour, 18.dp)
         return
     }
-    val p = CapsuleIconAnimLogic.progressAt(elapsedMs, kind)
+    // Front-loaded remap: gesture lands early, tail settles
+    // (was smoothstep across the whole window).
+    val p = PillMotionLogic.iconProgress(
+        CapsuleIconAnimLogic.progressAt(elapsedMs, kind)
+    )
     if (btKind != null) {
         BtDeviceIcon(
             btKind,
             connected = event.name.endsWith("_CONNECTED"),
-            p = p, icon = iconColour, accent = event.color
+            p = p, icon = iconColour, accent = accentColour,
+            glyphWhite = glyphWhite, shellBg = shellBg
         )
         return
     }
     if (kind == CapsuleIconAnimLogic.Kind.AIRPLANE_TAKEOFF ||
         kind == CapsuleIconAnimLogic.Kind.AIRPLANE_LAND
     ) {
-        AirplaneIcon(kind, p, iconColour, event.color)
+        AirplaneIcon(kind, p, iconColour, accentColour, shellBg)
         return
     }
-    Canvas(Modifier.size(24.dp)) {
-        drawKind(kind, event, p, iconColour)
+    Canvas(
+        Modifier.size(24.dp).graphicsLayer {
+            // Arrival pop + one soft settle breath as p -> 1.
+            val pop = PillMotionLogic.iconScale(
+                (elapsedMs / 300f).coerceIn(0f, 1f)
+            )
+            val settle = 1f + 0.035f *
+                kotlin.math.sin(p * Math.PI.toFloat()) * p
+            scaleX = pop * settle; scaleY = pop * settle
+            alpha = PillMotionLogic.iconAlpha(
+                (elapsedMs / 300f).coerceIn(0f, 1f)
+            )
+        }
+    ) {
+        drawKind(kind, event, p, iconColour, accentColour, glyphWhite, shellBg)
         if (CapsuleIconAnimLogic.hasSlash(kind)) {
-            drawSlash(CapsuleIconAnimLogic.slashFraction(p))
+            drawSlash(CapsuleIconAnimLogic.slashFraction(p), shellBg)
         }
     }
 }
@@ -74,7 +102,8 @@ private fun AirplaneIcon(
     kind: CapsuleIconAnimLogic.Kind,
     p: Float,
     iconColour: Color,
-    accent: Color
+    accent: Color,
+    shellBg: Color = Color.Black
 ) {
     val takeoff = kind == CapsuleIconAnimLogic.Kind.AIRPLANE_TAKEOFF
     // Takeoff: plane climbs in from lower-left with a trail.
@@ -112,7 +141,7 @@ private fun AirplaneIcon(
         }
         if (CapsuleIconAnimLogic.hasSlash(kind)) {
             Canvas(Modifier.size(24.dp)) {
-                drawSlash(CapsuleIconAnimLogic.slashFraction(p))
+                drawSlash(CapsuleIconAnimLogic.slashFraction(p), shellBg)
             }
         }
     }
@@ -128,11 +157,13 @@ private fun DrawScope.stroke(w: Float = 2.1f) = Stroke(
     width = w * u(), cap = StrokeCap.Round, join = StrokeJoin.Round
 )
 
-private fun DrawScope.drawSlash(fraction: Float) {
+private fun DrawScope.drawSlash(
+    fraction: Float, shellBg: Color = Color.Black
+) {
     if (fraction <= 0.01f) return
     val a = pt(5f, 5f)
     val b = pt(5f + 14f * fraction, 5f + 14f * fraction)
-    drawLine(Color.Black, a, b, strokeWidth = 4.4f * u(), cap = StrokeCap.Round)
+    drawLine(shellBg, a, b, strokeWidth = 4.4f * u(), cap = StrokeCap.Round)
     drawLine(
         Color(CapsulePolishLogic.SLASH_RED_ARGB), a, b,
         strokeWidth = 2.2f * u(), cap = StrokeCap.Round
@@ -179,11 +210,12 @@ private fun DrawScope.arcAbove(
 }
 
 private fun DrawScope.crescent(
-    cx: Float, cy: Float, r: Float, colour: Color, alpha: Float = 1f
+    cx: Float, cy: Float, r: Float, colour: Color,
+    alpha: Float = 1f, shellBg: Color = Color.Black
 ) {
     drawCircle(colour.copy(alpha = alpha), r * u(), pt(cx, cy))
-    // Pill shell is black; the offset cutout makes the crescent.
-    drawCircle(Color.Black, r * 0.82f * u(), pt(cx + r * 0.45f, cy - r * 0.28f))
+    // Offset cutout in the shell colour makes the crescent.
+    drawCircle(shellBg, r * 0.82f * u(), pt(cx + r * 0.45f, cy - r * 0.28f))
 }
 
 private fun DrawScope.sparkle(
@@ -265,9 +297,11 @@ private fun DrawScope.drawKind(
     kind: CapsuleIconAnimLogic.Kind,
     event: CapsuleEvent,
     p: Float,
-    icon: Color
+    icon: Color,
+    accent: Color = event.color,
+    glyphWhite: Color = Color.White,
+    shellBg: Color = Color.Black
 ) {
-    val accent = event.color
     val phase = CapsuleIconAnimLogic::phase
     when (kind) {
         CapsuleIconAnimLogic.Kind.BATTERY_DRAIN -> {
@@ -280,14 +314,14 @@ private fun DrawScope.drawKind(
                 phase(p, 0.1f, 0.9f)
             )
             drawRoundRect(
-                Color.White.copy(alpha = 0.9f),
+                glyphWhite.copy(alpha = 0.9f),
                 topLeft = pt(2.5f, 8f),
                 size = Size(16.5f * u(), 8f * u()),
                 cornerRadius = CornerRadius(2.4f * u()),
                 style = stroke(1.7f)
             )
             drawRoundRect(
-                Color.White.copy(alpha = 0.9f),
+                glyphWhite.copy(alpha = 0.9f),
                 topLeft = pt(20f, 10.6f),
                 size = Size(1.8f * u(), 2.8f * u()),
                 cornerRadius = CornerRadius(0.9f * u())
@@ -301,12 +335,12 @@ private fun DrawScope.drawKind(
             val bang = phase(p, 0.65f, 1f)
             if (bang > 0.02f) {
                 drawLine(
-                    Color.White.copy(alpha = bang),
+                    glyphWhite.copy(alpha = bang),
                     pt(10.7f, 10f), pt(10.7f, 12.8f),
                     strokeWidth = 1.9f * u(), cap = StrokeCap.Round
                 )
                 drawCircle(
-                    Color.White.copy(alpha = bang),
+                    glyphWhite.copy(alpha = bang),
                     1.05f * u(), pt(10.7f, 14.4f)
                 )
             }
@@ -473,7 +507,7 @@ private fun DrawScope.drawKind(
             )
             crescent(
                 11.4f, 12f + if (on) (1f - p) * 2f else p * 2f,
-                5.2f, icon, alpha
+                5.2f, icon, alpha, shellBg
             )
             if (on) sparkle(16.5f, 7.5f, 1.6f, accent, phase(p, 0.6f, 1f))
         }
@@ -506,11 +540,11 @@ private fun DrawScope.drawKind(
             crescent(
                 10.8f + if (on) (1f - p) * -2f else 0f,
                 12.4f + if (on) (1f - p) * 2f else p * 1.6f,
-                7f, if (on) accent else icon, alpha
+                7f, if (on) accent else icon, alpha, shellBg
             )
             if (on) {
-                sparkle(17.5f, 6.5f, 1.9f, Color.White, phase(p, 0.45f, 0.9f))
-                sparkle(19.5f, 12f, 1.4f, Color.White, phase(p, 0.65f, 1f))
+                sparkle(17.5f, 6.5f, 1.9f, glyphWhite, phase(p, 0.45f, 0.9f))
+                sparkle(19.5f, 12f, 1.4f, glyphWhite, phase(p, 0.65f, 1f))
             }
         }
         CapsuleIconAnimLogic.Kind.ROTATE_TURN,
@@ -656,7 +690,9 @@ private fun BtDeviceIcon(
     connected: Boolean,
     p: Float,
     icon: Color,
-    accent: Color
+    accent: Color,
+    glyphWhite: Color = Color.White,
+    shellBg: Color = Color.Black
 ) {
     Canvas(Modifier.size(24.dp)) {
         val rotation = if (connected) {
@@ -673,10 +709,10 @@ private fun BtDeviceIcon(
             rotate(rotation, pivot = centre)
             scale(scale, scale, pivot = centre)
         }) {
-            drawBtDevice(kind, p, connected, icon, accent, alpha)
+            drawBtDevice(kind, p, connected, icon, accent, alpha, glyphWhite)
         }
         if (!connected) {
-            drawSlash(CapsuleIconAnimLogic.slashFraction(p))
+            drawSlash(CapsuleIconAnimLogic.slashFraction(p), shellBg)
         }
     }
 }
@@ -687,7 +723,8 @@ private fun DrawScope.drawBtDevice(
     connected: Boolean,
     icon: Color,
     accent: Color,
-    alpha: Float
+    alpha: Float,
+    glyphWhite: Color = Color.White
 ) {
     val phase = CapsuleIconAnimLogic::phase
     val c = icon.copy(alpha = alpha)
@@ -768,7 +805,7 @@ private fun DrawScope.drawBtDevice(
                 strokeWidth = 1.7f * u(), cap = StrokeCap.Round
             )
             drawLine(
-                Color.White.copy(alpha = alpha), pt(12f, 12f),
+                glyphWhite.copy(alpha = alpha), pt(12f, 12f),
                 pt(13.8f, 13.6f),
                 strokeWidth = 1.7f * u(), cap = StrokeCap.Round
             )
@@ -910,7 +947,7 @@ private fun DrawScope.drawBtDevice(
                     )
                     val a = p * 260f * Math.PI.toFloat() / 180f
                     drawLine(
-                        Color.White.copy(alpha = alpha),
+                        glyphWhite.copy(alpha = alpha),
                         pt(wx - 1.5f * cos(a), 16.4f - 1.5f * sin(a)),
                         pt(wx + 1.5f * cos(a), 16.4f + 1.5f * sin(a)),
                         strokeWidth = 1.5f * u(), cap = StrokeCap.Round
@@ -952,6 +989,9 @@ private fun DrawScope.drawBtDevice(
  */
 @Composable
 fun UninstallTrashIcon(sizeDp: Int = 44) {
+    val resolved = LocalAlertColours.current
+        ?: AlertColours.Resolved.DEFAULT
+    val glyphWhite = Color.White.dimForPureBlack(resolved)
     var elapsedMs by remember {
         androidx.compose.runtime.mutableLongStateOf(0L)
     }
@@ -985,7 +1025,7 @@ fun UninstallTrashIcon(sizeDp: Int = 44) {
             )
             // App dot detail.
             drawCircle(
-                Color.White.copy(alpha = 0.9f * (1f - box)),
+                glyphWhite.copy(alpha = 0.9f * (1f - box)),
                 2.2f * (1f - box) * u + 0.4f * u,
                 pt(cx, cy)
             )
@@ -1009,7 +1049,7 @@ fun UninstallTrashIcon(sizeDp: Int = 44) {
             lineTo(33f * u, 25f * u)
             close()
         }
-        drawPath(binPath, Color.White.copy(alpha = 0.92f))
+        drawPath(binPath, glyphWhite.copy(alpha = 0.92f))
         // Bin ribs.
         for (x in listOf(20.5f, 24f, 27.5f)) {
             drawLine(
@@ -1024,13 +1064,13 @@ fun UninstallTrashIcon(sizeDp: Int = 44) {
             rotate(lidAngle, pivot = pt(33.5f, 23.5f))
         }) {
             drawRoundRect(
-                Color.White,
+                glyphWhite,
                 topLeft = pt(13f, 21.6f),
                 size = Size(22f * u, 3.6f * u),
                 cornerRadius = CornerRadius(1.8f * u)
             )
             drawRoundRect(
-                Color.White,
+                glyphWhite,
                 topLeft = pt(20.5f, 18.6f),
                 size = Size(7f * u, 3.4f * u),
                 cornerRadius = CornerRadius(1.6f * u)
@@ -1050,7 +1090,7 @@ fun UninstallTrashIcon(sizeDp: Int = 44) {
             )
             spots.forEach { (dx, dy) ->
                 drawCircle(
-                    Color.White.copy(
+                    glyphWhite.copy(
                         alpha = 0.75f * (1f - poof) * poof * 4f
                             .coerceAtMost(1f)
                     ),

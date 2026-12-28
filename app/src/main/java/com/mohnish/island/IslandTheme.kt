@@ -19,6 +19,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.sp
 
 /**
  * Plus Jakarta Sans (OFL) as the freely-licensed Google-Sans-like substitute
@@ -30,6 +33,50 @@ val IslandFont = FontFamily(
     Font(R.font.plus_jakarta_medium, FontWeight.Medium),
     Font(R.font.plus_jakarta_semibold, FontWeight.SemiBold),
     Font(R.font.plus_jakarta_bold, FontWeight.Bold)
+)
+
+/**
+ * Notes fonts (v4.2.76): bundled subset OFL fonts so the
+ * four choices look genuinely different on every OEM —
+ * generic Serif/Monospace/Cursive map to near-identical
+ * faces on ColorOS. Noto Serif, Liberation Mono, Caveat.
+ */
+val NoteSerifFont = FontFamily(
+    Font(R.font.note_serif, FontWeight.Normal))
+val NoteMonoFont = FontFamily(
+    Font(R.font.note_mono, FontWeight.Normal))
+val NoteHandFont = FontFamily(
+    Font(R.font.note_hand, FontWeight.Normal))
+
+/**
+ * Button-label style that can never render blank
+ * (v4.2.81 root cause): Plus Jakarta's natural line
+ * height is 1.26em, and a label measured into a squeezed
+ * fixed-height pill (last child of a weight column on a
+ * short HUD / large font scale) got its glyph box
+ * clipped to nothing by the pill's CircleShape — a
+ * coloured button with no visible text, while the
+ * tall screenshot harness showed it fine. Every hero /
+ * extra / ghost / chip label uses this: explicit
+ * lineHeight with room for ascenders+descenders,
+ * includeFontPadding off (no double padding eating the
+ * box), trim=None (glyphs are never trimmed away).
+ * Callers pair it with heightIn(min=...) so the pill
+ * itself can never be squeezed below the label.
+ */
+fun islandButtonTextStyle(
+    sizeSp: Float,
+    weight: FontWeight = FontWeight.Bold
+): TextStyle = TextStyle(
+    fontFamily = IslandFont,
+    fontSize = sizeSp.sp,
+    fontWeight = weight,
+    lineHeight = (sizeSp * 1.35f).sp,
+    platformStyle = PlatformTextStyle(
+        includeFontPadding = false),
+    lineHeightStyle = LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.None)
 )
 
 /** Tabular numerals so timers/percentages do not jitter. */
@@ -228,5 +275,124 @@ fun MohnishIslandTheme(content: @Composable () -> Unit) {
         )
     ) {
         MaterialTheme(colorScheme = scheme, content = content)
+    }
+}
+
+/**
+ * Single design-token source (v4.2.43 clutter P0). Settings
+ * and card surfaces read these instead of local literals, so
+ * radius / row height / type cannot drift per screen.
+ * CardRadiusDp is the canonical island-card radius (36);
+ * the morph shell must match it (see report: Logic.kt still
+ * carries a 38dp geometry constant outside this file).
+ */
+object DesignTokens {
+    // Radii.
+    const val CardRadiusDp = 36
+    const val SettingsCardRadiusDp = 22
+    const val SettingsControlRadiusDp = 19
+
+    // Rows: one line 52, with subtitle 64 (both >= 48 hit).
+    const val RowHeightDp = 52
+    const val RowHeightSubtitleDp = 64
+    const val HomeNavRowDp = 64
+    const val HomeBannerDp = 64
+
+    // Home: power card shrinks 190 -> 136 (circle 80 + glow
+    // 2x20 = 120 fits with margin); gear/filler already gone.
+    const val HomePowerCardDp = 136
+
+    // Spacing.
+    const val PagePaddingDp = 20
+    const val SectionGapDp = 14
+    const val CardPaddingDp = 16
+
+    // Type (sp).
+    const val TitleSp = 24f
+    const val RowTitleSp = 16f
+    const val RowSubtitleSp = 13f
+    const val SectionSp = 11.5f
+    const val BodySp = 14f
+
+    // Card-level motion (animation spec): incoming content
+    // waits for the shell, then lands with a short blur.
+    const val ContentDelayMs = 90
+    const val ContentBlurDp = 6f
+    const val ArtCrossfadeMs = 240
+    const val AlbumTintCrossfadeMs = 400
+
+    // Charging: one duration family, 450-600ms ease to the
+    // true percent (spec). Percent text uses this; liquid /
+    // arc / comet must use the same family in their files.
+    const val ChargingMs = 560
+
+    fun rowHeightDp(hasSubtitle: Boolean): Int =
+        if (hasSubtitle) RowHeightSubtitleDp else RowHeightDp
+}
+
+/**
+ * Morph performance budget (spec): at 120Hz a frame is
+ * 8.3ms; morph UI CPU p95 must stay <= 6ms with zero
+ * recompositions during morph. Pure logic only: the sampler
+ * is a measurement hook for device runs (Macrobenchmark /
+ * gfxinfo / Perfetto on the phone decide); nothing here
+ * claims a measured p95 without a device.
+ */
+object MorphPerfLogic {
+    const val FRAME_BUDGET_120HZ_MS = 8.3
+    const val P95_BUDGET_MS = 6.0
+    const val P99_BUDGET_MS = 8.3
+    const val MORPH_RECOMPOSITION_BUDGET = 0
+
+    /** Nearest-rank percentile; empty input -> 0. */
+    fun percentile(samplesMs: List<Double>, p: Double): Double {
+        if (samplesMs.isEmpty()) return 0.0
+        val sorted = samplesMs.sorted()
+        val rank = kotlin.math.ceil(p / 100.0 * sorted.size)
+            .toInt().coerceIn(1, sorted.size)
+        return sorted[rank - 1]
+    }
+
+    fun p95(samplesMs: List<Double>): Double =
+        percentile(samplesMs, 95.0)
+
+    fun p99(samplesMs: List<Double>): Double =
+        percentile(samplesMs, 99.0)
+
+    /** True only with samples and both percentiles in budget. */
+    fun withinBudget(samplesMs: List<Double>): Boolean =
+        samplesMs.isNotEmpty() &&
+            p95(samplesMs) <= P95_BUDGET_MS &&
+            p99(samplesMs) <= P99_BUDGET_MS
+
+    fun recompositionsWithinBudget(count: Int): Boolean =
+        count <= MORPH_RECOMPOSITION_BUDGET
+}
+
+/**
+ * Fixed-size ring sampler for morph frame durations. The
+ * morph owner records one sample per frame (UI CPU ms);
+ * [snapshot] feeds [MorphPerfLogic]. No allocation after
+ * construction, safe to call from a frame callback.
+ */
+class MorphFrameSampler(capacity: Int = 240) {
+    private val ring = DoubleArray(capacity.coerceAtLeast(1))
+    private var head = 0
+    var count: Int = 0
+        private set
+
+    fun record(durationMs: Double) {
+        if (durationMs < 0.0 || durationMs.isNaN()) return
+        ring[head] = durationMs
+        head = (head + 1) % ring.size
+        if (count < ring.size) count++
+    }
+
+    fun snapshot(): List<Double> =
+        (0 until count).map { ring[it] }
+
+    fun reset() {
+        head = 0
+        count = 0
     }
 }

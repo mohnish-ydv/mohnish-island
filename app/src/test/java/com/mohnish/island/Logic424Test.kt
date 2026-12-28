@@ -134,7 +134,7 @@ class PillSizeLogicTest {
     @Test fun outlineEnvelopeUniform() {
         for (type in types) {
             val o = PillOutlineLogic.forType(type, 50)
-            assertTrue("$type arc", o.arcFraction > 0f)
+            assertTrue("$type arc", if (type=="charging") o.arcFraction > 0f else o.arcFraction == 0f)
             assertEquals(3f, o.insetDp, 0.01f)
             assertEquals(2f, o.strokeDp, 0.01f)
             assertEquals(2f, o.outerExtentDp, 0.01f)
@@ -144,11 +144,11 @@ class PillSizeLogicTest {
             0.01f
         )
         assertEquals(
-            1f, PillOutlineLogic.forType("media").arcFraction, 0.01f
+            0f, PillOutlineLogic.forType("media").arcFraction, 0.01f
         )
         for (event in CapsuleEvent.entries) {
             val o = PillOutlineLogic.forCapsule(event.name)
-            assertEquals(1f, o.arcFraction, 0.01f)
+            assertEquals(0f, o.arcFraction, 0.01f)
             assertEquals(2f, o.outerExtentDp, 0.01f)
         }
         // Charging glow/mid/comet insets keep outer extent 2dp.
@@ -689,10 +689,10 @@ class ScreenRecLogicTest {
             type = CardType.SCREEN_RECORDING,
             extra = mapOf("route" to "displayOnly")
         )
-        assertEquals(84, cardHeightDp(withActions, false))
-        assertEquals(76, cardHeightDp(withActions, true))
-        assertEquals(84, cardHeightDp(displayOnly, false))
-        assertEquals(76, cardHeightDp(displayOnly, true))
+        assertEquals(68, cardHeightDp(withActions, false))
+        assertEquals(64, cardHeightDp(withActions, true))
+        assertEquals(68, cardHeightDp(displayOnly, false))
+        assertEquals(64, cardHeightDp(displayOnly, true))
     }
 }
 

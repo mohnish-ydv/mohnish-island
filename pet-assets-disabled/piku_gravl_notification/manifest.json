@@ -1,0 +1,9 @@
+{
+ "frameCount": 36,
+ "fps": 24,
+ "width": 680,
+ "height": 168,
+ "pattern": "frame_%03d.webp",
+ "source": "piku-liveb-quick/clips/notification_bell/webp",
+ "note": "alpha16 WebP; contiguous rename of shipped subset where applicable"
+}

@@ -633,35 +633,6 @@ class PillRotationTest {
     }
 }
 
-class TorchLevelsTest {
-    // v4.2.1 torch report §3.2/§6.8: ceil thresholds, level->percent
-    // always a real level (max=4 -> 25/50/75/100), never level 0.
-    @Test fun ceilMappingAndRealLevelPercents() {
-        assertEquals(1, TorchLevels.levelForFraction(0f, 4))
-        assertEquals(1, TorchLevels.levelForFraction(0.01f, 4))
-        assertEquals(1, TorchLevels.levelForFraction(0.25f, 4))
-        assertEquals(2, TorchLevels.levelForFraction(0.26f, 4))
-        assertEquals(3, TorchLevels.levelForFraction(0.62f, 4))
-        assertEquals(4, TorchLevels.levelForFraction(1f, 4))
-        assertEquals(4, TorchLevels.levelForFraction(2f, 4))
-        assertEquals(25, TorchLevels.percentForLevel(1, 4))
-        assertEquals(50, TorchLevels.percentForLevel(2, 4))
-        assertEquals(75, TorchLevels.percentForLevel(3, 4))
-        assertEquals(100, TorchLevels.percentForLevel(4, 4))
-        assertEquals(0.25f, TorchLevels.fractionForLevel(1, 4), 0.001f)
-        assertEquals(1, TorchLevels.levelForFraction(0.5f, 1))
-        assertEquals(100, TorchLevels.percentForLevel(1, 1))
-        // N=5 (owner panel count): 20/40/60/80/100.
-        assertEquals(20, TorchLevels.percentForLevel(1, 5))
-        assertEquals(40, TorchLevels.percentForLevel(2, 5))
-        assertEquals(60, TorchLevels.percentForLevel(3, 5))
-        assertEquals(80, TorchLevels.percentForLevel(4, 5))
-        assertEquals(100, TorchLevels.percentForLevel(5, 5))
-        assertEquals(1, TorchLevels.levelForFraction(0.01f, 5))
-        assertEquals(5, TorchLevels.levelForFraction(1f, 5))
-    }
-}
-
 class NotificationGateTest {
     // v4.2.1 second pass: never-set = ON/all apps; explicit respected.
     @Test fun neverSetAllowsEveryApp() {
@@ -1050,58 +1021,6 @@ class ClockTimeLogicTest {
     }
 }
 
-class TorchRouteLogicTest {
-    @Test fun ladderDecisions() {
-        assertEquals(
-            TorchRouteLogic.Route.PUBLIC,
-            TorchRouteLogic.initialRoute(
-                4, TorchRouteLogic.Route.UNPROBED, false
-            )
-        )
-        assertEquals(
-            TorchRouteLogic.Route.SHELL_API,
-            TorchRouteLogic.initialRoute(
-                1, TorchRouteLogic.Route.SHELL_API, true
-            )
-        )
-        // Stale version cache re-probes.
-        assertEquals(
-            TorchRouteLogic.Route.UNPROBED,
-            TorchRouteLogic.initialRoute(
-                1, TorchRouteLogic.Route.SHELL_API, false
-            )
-        )
-        assertEquals(
-            TorchRouteLogic.Route.APP_UNADVERTISED,
-            TorchRouteLogic.afterAttempt(true, false, true)
-        )
-        assertEquals(
-            TorchRouteLogic.Route.SHELL_API,
-            TorchRouteLogic.afterAttempt(false, true, true)
-        )
-        assertEquals(
-            TorchRouteLogic.Route.NONE,
-            TorchRouteLogic.afterAttempt(false, false, true)
-        )
-        // Shizuku off: never cache NONE.
-        assertEquals(
-            TorchRouteLogic.Route.UNPROBED,
-            TorchRouteLogic.afterAttempt(false, false, false)
-        )
-        assertTrue(TorchRouteLogic.sliderInteractive(TorchRouteLogic.Route.UNPROBED))
-        assertFalse(TorchRouteLogic.sliderInteractive(TorchRouteLogic.Route.NONE))
-        assertFalse(TorchRouteLogic.percentHonest(TorchRouteLogic.Route.UNPROBED))
-        assertEquals(
-            5, TorchRouteLogic.effectiveN(
-                TorchRouteLogic.Route.APP_UNADVERTISED, 1, 0
-            )
-        )
-        assertEquals(
-            4, TorchRouteLogic.effectiveN(TorchRouteLogic.Route.PUBLIC, 4, 0)
-        )
-    }
-}
-
 class HeadsUpReconcileTest {
     @Test fun desiredUnappliedSelfHeals() {
         // Reboot reset value to 1, appliedByUs still true: repair.
@@ -1262,16 +1181,23 @@ class SeekScrubLogicTest {
     }
 
     @Test fun pendingConfirmsWithinTolerance() {
+        // v4.2.41: tolerance 750ms, display monotonic (never
+        // behind target+age). 163_000 is within 750 of target.
         val pending = SeekScrubLogic.PendingSeek(163_488L, 1000L)
         assertEquals(
-            162_500L,
+            163_988L,
             SeekScrubLogic.displayedPositionMs(
-                pending, 162_500L, 262_000L, 1500L, playing = true
+                pending, 163_000L, 262_000L, 1500L, playing = true
             )
         )
         assertTrue(
-            SeekScrubLogic.onSessionPosition(pending, 162_500L, 1500L)
+            SeekScrubLogic.onSessionPosition(pending, 163_000L, 1500L)
                 is SeekScrubLogic.Idle
+        )
+        // 988ms behind target no longer confirms.
+        assertTrue(
+            SeekScrubLogic.onSessionPosition(pending, 162_500L, 1500L)
+                is SeekScrubLogic.PendingSeek
         )
         assertTrue(
             SeekScrubLogic.onSessionPosition(pending, 140_000L, 1500L)
@@ -1386,54 +1312,6 @@ class SliderGestureLogicTest {
         assertEquals(
             0f, SliderGestureLogic.fractionForDrag(0.1f, -340f, 340f), 0.001f
         )
-    }
-}
-
-class TorchApplyGateTest {
-    private fun decide(
-        now: Long, lastApply: Long = 0L, level: Int,
-        lastApplied: Int = 0, pending: Int? = null,
-        release: Boolean = false
-    ) = TorchApplyGate.decide(
-        now, lastApply, 55L, level, lastApplied, pending, release
-    )
-
-    @Test fun gateTable() {
-        val apply = TorchApplyGate.Decision.APPLY
-        val queue = TorchApplyGate.Decision.QUEUE
-        val skip = TorchApplyGate.Decision.SKIP
-        // First seek applies.
-        assertEquals(apply, decide(now = 1000, level = 3))
-        // Same level, nothing pending: the only skip.
-        assertEquals(skip, decide(now = 1000, level = 3, lastApplied = 3))
-        // Segment change inside window queues.
-        assertEquals(
-            queue, decide(now = 1030, lastApply = 1000, level = 4, lastApplied = 3)
-        )
-        // REGRESSION (v4.2.2 dead drag): segment change after the
-        // window with a pending level still APPLIES.
-        assertEquals(
-            apply,
-            decide(
-                now = 1200, lastApply = 1000, level = 2,
-                lastApplied = 3, pending = 4
-            )
-        )
-        // Trailing fire with pending == lastApplied: no write.
-        assertEquals(skip, decide(now = 1200, level = 3, lastApplied = 3))
-        // Release flush inside window with new level applies.
-        assertEquals(
-            apply,
-            decide(
-                now = 1010, lastApply = 1000, level = 5,
-                lastApplied = 3, pending = 4, release = true
-            )
-        )
-        // Release at same level skips.
-        assertEquals(
-            skip, decide(now = 1010, level = 3, lastApplied = 3, release = true)
-        )
-        assertEquals(1055L, TorchApplyGate.trailingDueAt(1000L, 55L))
     }
 }
 
@@ -1584,53 +1462,64 @@ class FingerprintSuppressionTest {
 }
 
 class ChargingStatsLogicTest {
-    @Test fun voltageMagnitudeNormalised() {
+    @Test fun voltageUnitBandsAccepted() {
         assertEquals(4.35f, ChargingStatsLogic.voltage(4350).volts!!, 0.001f)
         assertEquals("mV", ChargingStatsLogic.voltage(4350).scale)
-        assertEquals(4.35f, ChargingStatsLogic.voltage(435).volts!!, 0.001f)
-        assertEquals(4.4f, ChargingStatsLogic.voltage(44).volts!!, 0.001f)
+        // Dual-cell pack accepted (was rejected >5.5V).
+        assertEquals(8.4f, ChargingStatsLogic.voltage(8400).volts!!, 0.001f)
+        // v458 unit bands: V / dV / cV all read correctly
+        // (OEMs report any of them); gaps stay rejected.
         assertEquals(4.0f, ChargingStatsLogic.voltage(4).volts!!, 0.001f)
-        for (raw in listOf(0, -1, 6, 24, 55, 249, 5501, 10000)) {
+        assertEquals(4.4f, ChargingStatsLogic.voltage(44).volts!!, 0.001f)
+        assertEquals(4.35f, ChargingStatsLogic.voltage(435).volts!!, 0.001f)
+        for (raw in listOf(0, -1, 2499, 10001)) {
             assertNull("raw=$raw", ChargingStatsLogic.voltage(raw).volts)
         }
-        assertEquals("4.35 V", ChargingStatsLogic.formatVoltage(
+        // Decimals only as fine as the quantum: 1 decimal.
+        assertEquals("4.3 V", ChargingStatsLogic.formatVoltage(
             ChargingStatsLogic.voltage(4350)
-        ))
-        assertEquals("4.4 V", ChargingStatsLogic.formatVoltage(
-            ChargingStatsLogic.voltage(44)
         ))
         assertEquals("", ChargingStatsLogic.formatVoltage(
             ChargingStatsLogic.voltage(0)
         ))
     }
 
-    @Test fun currentLadderAndScales() {
-        assertEquals(2.0f, ChargingStatsLogic.current(2_000_000, 0).amps!!, 0.001f)
-        assertEquals("uA", ChargingStatsLogic.current(2_000_000, 0).scale)
-        assertEquals(2.0f, ChargingStatsLogic.current(2000, 0).amps!!, 0.001f)
-        assertEquals("mA", ChargingStatsLogic.current(2000, 0).scale)
-        // Sign never blanks the value.
-        assertEquals(2.0f, ChargingStatsLogic.current(-2_000_000, 0).amps!!, 0.001f)
-        assertEquals(2.0f, ChargingStatsLogic.current(2_000_000, 0).amps!!, 0.001f)
-        // Sentinel / zero falls to AVERAGE.
-        val avg = ChargingStatsLogic.current(Int.MIN_VALUE, 1_500_000)
+    @Test fun currentNeedsCalibratedDivisor() {
+        // Uncalibrated: no amps, whatever the magnitude. The old
+        // guesser read raw 13,000 as 13A = 52W at 92%.
+        assertNull(ChargingStatsLogic.current(13_000, 0).amps)
+        assertNull(ChargingStatsLogic.current(2_000_000, 0).amps)
+        assertEquals("uncalibrated",
+            ChargingStatsLogic.current(13_000, 0).source)
+        // Calibrated 100uA units: 13,000 -> 1.3A -> ~5.2W, never 52.
+        val c = ChargingStatsLogic.current(13_000, 0, 10_000.0)
+        assertEquals(1.3f, c.amps!!, 0.001f)
+        assertEquals(5.2f,
+            ChargingStatsLogic.watts(4.0f, c.amps)!!, 0.01f)
+        // Sign flip OEM: direction from charging state, not sign.
+        assertEquals(1.3f, ChargingStatsLogic.current(
+            -13_000, 0, 10_000.0).amps!!, 0.001f)
+        // Sentinel falls to AVERAGE; boundary has no cliff.
+        val avg = ChargingStatsLogic.current(
+            Int.MIN_VALUE, 1_500_000, 1_000_000.0)
         assertEquals("average", avg.source)
         assertEquals(1.5f, avg.amps!!, 0.001f)
-        assertEquals(
-            "average", ChargingStatsLogic.current(0, 1_500_000).source
-        )
-        assertNull(ChargingStatsLogic.current(Int.MIN_VALUE, 0).amps)
-        assertNull(ChargingStatsLogic.current(5, 5).amps)
+        assertEquals(0.019999f, ChargingStatsLogic.current(
+            19_999, 0, 1_000_000.0).amps!!, 0.0001f)
+        assertEquals(0.02f, ChargingStatsLogic.current(
+            20_000, 0, 1_000_000.0).amps!!, 0.0001f)
     }
 
     @Test fun wattsGateFormatEnergyDumpsys() {
         assertEquals(18.5f, ChargingStatsLogic.watts(4.35f, 4.25f)!!, 0.1f)
-        assertEquals("18.5 W", ChargingStatsLogic.formatWatts(18.54f))
+        // "~" always; whole watts >=10, one decimal below.
+        assertEquals("~19 W", ChargingStatsLogic.formatWatts(18.54f))
+        assertEquals("~5.8 W", ChargingStatsLogic.formatWatts(5.8f))
+        assertEquals("", ChargingStatsLogic.formatWatts(null))
         assertNull(ChargingStatsLogic.watts(null, 2f))
         assertNull(ChargingStatsLogic.watts(4.35f, null))
         assertNull(ChargingStatsLogic.watts(4.35f, 0.01f))
         assertNull(ChargingStatsLogic.watts(4.35f, 100f))
-        // 18W for 30s = 0.15Wh = 150,000,000 nWh.
         assertEquals(
             18.0f, ChargingStatsLogic.energyWatts(150_000_000L, 30_000L)!!, 0.1f
         )

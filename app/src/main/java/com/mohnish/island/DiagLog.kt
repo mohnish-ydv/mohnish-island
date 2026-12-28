@@ -53,11 +53,23 @@ object DiagLog {
 
     /** Short SHA-256 hex (12 chars) of an id/key for logs. Deterministic
      *  so the same card correlates across lines; raw value never emitted. */
+    // Opt Fix 14: idHash LRU (keys repeat across reposts).
+    private val hashCache = object :
+        LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, String>?
+        ): Boolean = size > 128
+    }
+
     fun idHash(id: String?): String {
         if (id == null) return "null"
+        synchronized(hashCache) { hashCache[id]?.let { return it } }
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(id.toByteArray(Charsets.UTF_8))
-        return digest.take(6).joinToString("") { "%02x".format(it) }
+        val hash = digest.take(6)
+            .joinToString("") { "%02x".format(it) }
+        synchronized(hashCache) { hashCache[id] = hash }
+        return hash
     }
 
     /** `id=<hash>` field, the only form a card id may take in a log line. */
@@ -84,14 +96,20 @@ object DiagLog {
         Log.i(tag, capped)
         val f = file ?: return
         val line = "${timeFormat.get()!!.format(Date())} $tag $capped\n"
+        val urgent = capped.contains("FAILED")
         try {
             writer.execute {
                 synchronized(lock) {
                     try {
-                        f.appendText(line)
-                        if (f.length() > MAX_BYTES) {
-                            val text = f.readText()
-                            f.writeText(text.takeLast(TRIM_TO_BYTES))
+                        // Opt Fix 14: buffered appends; flush at
+                        // 8KB, after 1s, on FAILED, or on tail().
+                        // What is logged is unchanged.
+                        buffer.append(line)
+                        val now = System.currentTimeMillis()
+                        if (urgent || buffer.length >= 8192 ||
+                            now - lastFlushMs >= 1000L
+                        ) {
+                            flushLocked(f)
                         }
                     } catch (e: Exception) {
                         Log.w(tag, "diag log write failed: " +
@@ -104,12 +122,30 @@ object DiagLog {
         }
     }
 
+    private val buffer = StringBuilder()
+    private var lastFlushMs: Long = 0L
+
+    private fun flushLocked(f: File) {
+        if (buffer.isEmpty()) return
+        f.appendText(buffer.toString())
+        buffer.setLength(0)
+        lastFlushMs = System.currentTimeMillis()
+        if (f.length() > MAX_BYTES) {
+            val text = f.readText()
+            f.writeText(text.takeLast(TRIM_TO_BYTES))
+        }
+    }
+
     fun tail(maxLines: Int = 200): String {
         val f = file ?: return "(diagnostic log not initialised)"
         // Flush barrier: wait (bounded) for queued writes so the
         // shared tail includes the most recent lines.
         try {
-            writer.submit { }.get(400, TimeUnit.MILLISECONDS)
+            writer.submit {
+                synchronized(lock) {
+                    try { flushLocked(f) } catch (e: Exception) { }
+                }
+            }.get(400, TimeUnit.MILLISECONDS)
         } catch (t: Throwable) { /* read what is on disk */ }
         synchronized(lock) {
             return try {
@@ -121,11 +157,37 @@ object DiagLog {
         }
     }
 
+    /** v447 safe-screen Copy diagnostics: last crash
+     *  record (structure-only) + log tail to clipboard. */
+    fun copyDiagnostics(context: Context): Boolean {
+        return try {
+            init(context)
+            Prefs.init(context)
+            val body = buildString {
+                append("Mohnish Island diagnostics\n")
+                val crash = Prefs.lastCrashRecord()
+                if (crash.isNotBlank()) {
+                    append(crash).append("\n\n")
+                }
+                append(tail(200))
+            }
+            val cm = context.getSystemService(
+                android.content.ClipboardManager::class.java)
+            cm?.setPrimaryClip(
+                android.content.ClipData.newPlainText(
+                    "Mohnish Island diagnostics",
+                    body.take(60_000)))
+            cm != null
+        } catch (t: Throwable) { false }
+    }
+
     /** Share sheet with the log tail as text (no message content in it). */
     fun share(context: Context) {
         init(context)
         val body = buildString {
             append("Mohnish Island diagnostics\n")
+            Prefs.init(context)
+            append("master=${Prefs.masterEnabled}\n")
             append(OverlayController.diagnostic(context)).append("\n\n")
             append(tail(300))
         }

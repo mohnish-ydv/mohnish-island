@@ -182,14 +182,9 @@ class VoiceScreenClassifyTest {
         assertTrue(PanelGate.isPanelWindow("SomeWindow", listOf("Screen recording")))
     }
 
-    @Test fun voicePillArcIsCapsOnly() {
-        val segments = PillOutlineLogic.voiceArcSegments()
-        assertEquals(2, segments.size)
-        // Right cap then left cap; neither covers top/bottom
-        // straights, and together they are not the perimeter.
-        assertTrue(segments[0].first > 0.10f && segments[0].second < 0.40f)
-        assertTrue(segments[1].first > 0.60f && segments[1].second < 0.90f)
-        val covered = segments.sumOf { (it.second - it.first).toDouble() }
-        assertTrue(covered < 0.40)
+    @Test fun voicePillHasNoOutlineArcs() {
+        // v4.2.42 Apple compact: no coloured outline clutter.
+        assertTrue(PillOutlineLogic.voiceArcSegments().isEmpty())
+        assertEquals(0f, PillOutlineLogic.forType("voice").arcFraction, 0.01f)
     }
 }

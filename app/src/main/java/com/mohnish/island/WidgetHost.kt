@@ -185,9 +185,10 @@ class WidgetConfigActivity : ComponentActivity() {
             REQUEST_BIND -> {
                 if (resultCode == Activity.RESULT_OK) onBound()
                 else {
-                    Toast.makeText(
-                        this, "Widget not allowed", Toast.LENGTH_SHORT
-                    ).show()
+                    ImportantPopupHub.show(
+                        this, "widget_not_allowed",
+                        "Widget not allowed",
+                        "Your phone did not allow this widget. Try another one.")
                     try { host.deleteAppWidgetId(pendingId) } catch (e: Exception) { /* ignore */ }
                 }
             }

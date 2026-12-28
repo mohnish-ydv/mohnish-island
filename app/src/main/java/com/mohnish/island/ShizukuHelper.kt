@@ -11,10 +11,10 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Shizuku (uid 2000 shell identity) for: true Silent mode, adaptive
- * brightness override, hide-banners settings write, v4.2.2 torch
- * strength ladder + notification-channel downgrade.
- * UserService version 3 (v4.2.6 callControl AIDL) so a stale shell
- * process is never reused.
+ * brightness override, hide-banners settings write and
+ * notification-channel downgrade.
+ * UserService version 5 (v4.2.43: shell torch AIDL retired) so a
+ * stale shell process is never reused.
  */
 object ShizukuHelper {
     /** v4.2.8: serialize ALL one-shot shell use. Concurrent binds
@@ -34,6 +34,12 @@ object ShizukuHelper {
     @Volatile private var circuitBackoffMs = 30_000L
     @Volatile private var circuitLogMs = 0L
     @Volatile private var deadListenerInstalled = false
+    // v4.2.27: bind deaths open a cooldown even when the retry
+    // succeeds (success used to reset the failure count, so the
+    // breaker never opened during recording bind-death storms).
+    private val bindDeathLimiter = BindDeathLimiter()
+    @Volatile private var bindDeathLogAtMs = 0L
+    @Volatile private var bindDeathsSinceLog = 0
     private val deadHooks = mutableListOf<() -> Unit>()
 
     fun addBinderDeadHook(hook: () -> Unit) {
@@ -72,19 +78,31 @@ object ShizukuHelper {
     private fun userServiceArgs(context: Context) = Shizuku.UserServiceArgs(
         ComponentName(context.applicationContext, ShellService::class.java)
     ).daemon(false).processNameSuffix("shell").debuggable(false)
-        .version(3).tag("mohnish-island-shell")
+        .version(5).tag("mohnish-island-shell")
 
     /**
      * Blocking one-shot service call; call off main thread.
      * Returns null on bind timeout / failure (distinguishable in logs
      * by callers). The service process is killed on unbind — never
-     * use this for torch ownership (see TorchShellClient).
+     * hold it for ownership of anything long-lived.
      */
     fun <T> withService(
         context: Context, timeoutMs: Long = 4_000,
         block: (IShellService) -> T
     ): T? = synchronized(shellLock) {
         val nowMs = System.currentTimeMillis()
+        if (bindDeathLimiter.isOpen(nowMs)) {
+            if (nowMs - circuitLogMs > 60_000) {
+                circuitLogMs = nowMs
+                DiagLog.log(
+                    DiagLog.SOURCE,
+                    "shizuku bind-death cooldown, failing fast for " +
+                        "${bindDeathLimiter.remainingMs(nowMs) / 1000}s " +
+                        "deaths=${bindDeathLimiter.totalDeaths}"
+                )
+            }
+            return@synchronized null
+        }
         if (nowMs < circuitOpenUntilMs) {
             if (nowMs - circuitLogMs > 60_000) {
                 circuitLogMs = nowMs
@@ -167,10 +185,22 @@ object ShizukuHelper {
                 bindFailedRef.get()
             ) {
                 try { Shizuku.unbindUserService(args, connection, true) } catch (e: Exception) {}
-                DiagLog.log(
-                    DiagLog.SOURCE,
-                    "shizuku bind ${if (bindFailedRef.get()) "died" else "timeout ${timeoutMs}ms"}"
-                )
+                val died = bindFailedRef.get()
+                val nowMs = System.currentTimeMillis()
+                bindDeathsSinceLog++
+                val opened = bindDeathLimiter.recordDeath(nowMs)
+                // Throttled: first death, then a 60s count summary.
+                if (opened || nowMs - bindDeathLogAtMs > 60_000L) {
+                    DiagLog.log(
+                        DiagLog.SOURCE,
+                        "shizuku bind ${if (died) "died" else "timeout ${timeoutMs}ms"} " +
+                            "count=$bindDeathsSinceLog " +
+                            "total=${bindDeathLimiter.totalDeaths}" +
+                            if (opened) " cooldown=30s" else ""
+                    )
+                    bindDeathLogAtMs = nowMs
+                    bindDeathsSinceLog = 0
+                }
                 return false to null
             }
             val svc = serviceRef.get() ?: return false to null
@@ -234,87 +264,5 @@ object ShizukuHelper {
         Thread { exec(context, "cmd audio set-ringer-mode SILENT", 2_000) }.start()
     }
 
-    /** Override brightness while keeping adaptive mode enabled. */
-    fun overrideBrightness(context: Context, fraction: Float) {
-        val value = (fraction.coerceIn(0f, 1f) * 255).toInt().coerceIn(1, 255)
-        Thread {
-            val out = exec(context, "cmd display set-brightness $value", 2_000)
-            if (out == null || out.contains("ERROR", true) || out.contains("Unknown", true)) {
-                exec(context, "settings put system screen_brightness $value", 2_000)
-            }
-        }.start()
-    }
 }
 
-/**
- * Persistent bound shell service for torch ownership: the process
- * that turns the torch on owns it — unbinding with remove=true
- * kills that process and cameraserver turns the torch off. Hold
- * the connection while the torch is on via the shell route;
- * release only after torch-off is observed.
- */
-object TorchShellClient {
-    @Volatile private var service: IShellService? = null
-    @Volatile private var connection: ServiceConnection? = null
-    @Volatile private var args: Shizuku.UserServiceArgs? = null
-    private val lock = Any()
-
-    val isBound: Boolean get() = service != null
-
-    /** Blocking bind (off main thread). Returns service or null. */
-    fun bind(context: Context, timeoutMs: Long = 4_000): IShellService? {
-        service?.let { return it }
-        if (!ShizukuHelper.isReady()) return null
-        synchronized(lock) {
-            service?.let { return it }
-            val latch = CountDownLatch(1)
-            val conn = object : ServiceConnection {
-                override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                    service = IShellService.Stub.asInterface(binder)
-                    latch.countDown()
-                }
-                override fun onServiceDisconnected(name: ComponentName?) {
-                    service = null
-                }
-            }
-            val a = Shizuku.UserServiceArgs(
-                ComponentName(context.applicationContext, ShellService::class.java)
-            ).daemon(false).processNameSuffix("torch").debuggable(false)
-                .version(3).tag("mohnish-island-torch")
-            return try {
-                val t0 = System.currentTimeMillis()
-                Shizuku.bindUserService(a, conn)
-                if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-                    DiagLog.log(DiagLog.TORCH, "probe422 shell bind timeout")
-                    try { Shizuku.unbindUserService(a, conn, true) } catch (e: Exception) {}
-                    null
-                } else {
-                    connection = conn
-                    args = a
-                    DiagLog.log(
-                        DiagLog.TORCH,
-                        "probe422 shell bound ms=${System.currentTimeMillis() - t0}"
-                    )
-                    service
-                }
-            } catch (e: Exception) {
-                DiagLog.log(
-                    DiagLog.TORCH,
-                    "probe422 shell bind FAILED ${e.javaClass.simpleName}"
-                )
-                null
-            }
-        }
-    }
-
-    /** Release after torch-off. remove=true kills shell process. */
-    fun release() {
-        synchronized(lock) {
-            val a = args; val c = connection
-            service = null; connection = null; args = null
-            if (a != null && c != null) {
-                try { Shizuku.unbindUserService(a, c, true) } catch (e: Exception) {}
-            }
-        }
-    }
-}

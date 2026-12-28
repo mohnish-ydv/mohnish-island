@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -97,6 +98,30 @@ object SliderBoundsRegistry {
  * [onSeekFinished]. Defaults preserve v4.2.2 visuals for
  * torch/volume/brightness; media passes its measured values.
  */
+/**
+ * Infinite phase clock composed only while [active] (v4.2.26 opt
+ * Fix 9): inactive widgets draw their static value and run no
+ * frame clock. Read the returned state in draw/layout only.
+ */
+@Composable
+private fun gatedPhase(
+    active: Boolean, label: String, periodMs: Int,
+    target: Float = (2 * PI).toFloat()
+): androidx.compose.runtime.State<Float> {
+    if (!active) {
+        return remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    }
+    val transition = rememberInfiniteTransition(label = label)
+    return transition.animateFloat(
+        initialValue = 0f, targetValue = target,
+        animationSpec = infiniteRepeatable(
+            animation = tween(periodMs, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = label + "Phase"
+    )
+}
+
 @Composable
 fun WavySlider(
     fraction: Float,
@@ -116,6 +141,7 @@ fun WavySlider(
     thumbGapDp: Float = 0f,
     insetThumb: Boolean = false,
     seekOnRelease: Boolean = false,
+    absoluteSeek: Boolean = false,
     flattenOnDrag: Boolean = false,
     sliderId: String? = null,
     onScrubChange: ((Float?) -> Unit)? = null,
@@ -123,16 +149,40 @@ fun WavySlider(
     onSeekFinished: ((Float) -> Unit)? = null,
     onGestureAbort: ((Float) -> Unit)? = null
 ) {
-    val transition = rememberInfiniteTransition(label = "wave")
-    val phase by transition.animateFloat(
-        initialValue = 0f, targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(wavePeriodMs, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "phase"
-    )
+    // Alert colours: white slider dims under pure black,
+    // takes the accent under accent/Material You; semantic
+    // colours (red seek etc.) pass through.
+    val sliderResolved = LocalAlertColours.current
+    @Suppress("NAME_SHADOWING")
+    val color = when {
+        sliderResolved == null || sliderResolved.isDefault ->
+            color
+        sliderResolved.pureBlack ->
+            color.dimForPureBlack(sliderResolved)
+        sliderResolved.accent != null &&
+            AlertColours.isNearWhite(
+                color.toArgb() or (0xFF shl 24)
+            ) -> sliderResolved.accent!!
+        else -> color
+    }
+    @Suppress("NAME_SHADOWING")
+    val trackColor = when {
+        sliderResolved == null || sliderResolved.isDefault ->
+            trackColor
+        sliderResolved.pureBlack -> trackColor.copy(
+            alpha = trackColor.alpha * 0.55f
+        )
+        sliderResolved.accent != null &&
+            AlertColours.isNearWhite(
+                trackColor.toArgb() or (0xFF shl 24)
+            ) -> sliderResolved.accent!!
+                .copy(alpha = trackColor.alpha)
+        else -> trackColor
+    }
     var dragFraction by remember { mutableFloatStateOf(-1f) }
+    val phase by gatedPhase(
+        active || dragFraction >= 0f, "wave", wavePeriodMs
+    )
     var pressed by remember { mutableStateOf(false) }
     val settleAnim = remember { Animatable(0f) }
     var settling by remember { mutableStateOf(false) }
@@ -290,15 +340,30 @@ fun WavySlider(
                                     if (!locked) {
                                         when (GestureArbiter.lock(
                                             dx / density, dy / density,
-                                            viewConfiguration.touchSlop /
-                                                density
+                                            (viewConfiguration.touchSlop /
+                                                density) *
+                                                if (absoluteSeek) 0.5f
+                                                else 1f
                                         )) {
                                             GestureArbiter.Lock.HORIZONTAL -> {
                                                 locked = true
-                                                dragFraction = downFraction
+                                                // Absolute: thumb jumps
+                                                // to finger at lock (no
+                                                // relative dead zone);
+                                                // near-thumb grab stays
+                                                // relative (dragFraction).
+                                                val f0 = SeekScrubLogic
+                                                    .dragFraction(
+                                                        downFraction,
+                                                        downPos.x,
+                                                        change.position.x,
+                                                        widthPx, thumbRPx,
+                                                        absoluteSeek,
+                                                        36.dp.toPx())
+                                                dragFraction = f0
                                                 latestOnDragStart?.invoke()
                                                 latestOnScrub
-                                                    ?.invoke(downFraction)
+                                                    ?.invoke(f0)
                                                 DiagLog.log(
                                                     DiagLog.STATE,
                                                     "gestureLock src=slider dir=horizontal"
@@ -325,10 +390,13 @@ fun WavySlider(
                                     if (locked) {
                                         change.consume()
                                         moved = true
-                                        val f = SliderGestureLogic
-                                            .fractionForDrag(
-                                                downFraction, dx, spanPx
-                                            )
+                                        val f = SeekScrubLogic
+                                            .dragFraction(
+                                                downFraction, downPos.x,
+                                                change.position.x,
+                                                widthPx, thumbRPx,
+                                                absoluteSeek,
+                                                36.dp.toPx())
                                         dragFraction = f
                                         latestOnScrub?.invoke(f)
                                         if (!seekOnRelease) {
@@ -404,15 +472,7 @@ fun WavySlider(
 /** Animated EQ bars for collapsed music pill (4 white bars). */
 @Composable
 fun EqBars(modifier: Modifier = Modifier, playing: Boolean = true, color: Color = Color.White) {
-    val transition = rememberInfiniteTransition(label = "eq")
-    val t by transition.animateFloat(
-        initialValue = 0f, targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "eqt"
-    )
+    val t by gatedPhase(playing, "eq", 900)
     Canvas(modifier.size(width = 20.dp, height = 16.dp)) {
         val barW = 2.5.dp.toPx()
         val gap = 2.5.dp.toPx()
@@ -495,15 +555,7 @@ fun RecordingWave(
 /** Mini animated voice waveform for the recording pill (9 bars). */
 @Composable
 fun VoiceWaveMini(active: Boolean = true) {
-    val transition = rememberInfiniteTransition(label = "voice")
-    val t by transition.animateFloat(
-        initialValue = 0f, targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(1100, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "voicet"
-    )
+    val t by gatedPhase(active, "voice", 1100)
     Canvas(Modifier.size(width = 22.dp, height = 16.dp)) {
         val barW = 2.5.dp.toPx()
         val gap = 2.dp.toPx()
@@ -563,8 +615,18 @@ fun LiquidBackground(levelFraction: Float, modifier: Modifier = Modifier) {
         ),
         label = "liqPhase"
     )
+    // Opt Fix 9: scratch paths reused per frame (rewind).
+    val waveScratch = remember { Path() }
+    val strokeScratch = remember { Path() }
+    // Shell bg only: chosen colour tints the base rect;
+    // liquid band colours / percent / watt untouched.
+    val chargingFallback = rememberAlertColours(
+        AlertGroup.CHARGING_BATTERY
+    )
+    val alertBaseColour = (LocalAlertColours.current
+        ?: chargingFallback).bg ?: Color(0xFF0C1017)
     Canvas(modifier.fillMaxSize()) {
-        drawRect(Color(0xFF0C1017))
+        drawRect(alertBaseColour)
         val level = animatedLevel
         val fillDp = when {
             level >= 0.98f -> size.height / density
@@ -578,7 +640,8 @@ fun LiquidBackground(levelFraction: Float, modifier: Modifier = Modifier) {
             base + amplitude * sin(phaseRad + x / size.width * wavelengths * 2f * PI.toFloat())
 
         fun wavePath(wavelengths: Float, phaseRad: Float, amplitude: Float, base: Float): Path {
-            val path = Path()
+            val path = waveScratch
+            path.rewind()
             path.moveTo(0f, size.height)
             var x = 0f
             while (x <= size.width) {
@@ -618,7 +681,8 @@ fun LiquidBackground(levelFraction: Float, modifier: Modifier = Modifier) {
             )
         )
         // Surface stroke along the back sine.
-        val strokePath = Path()
+        val strokePath = strokeScratch
+        strokePath.rewind()
         var sx = 0f
         while (sx <= size.width) {
             val y = sineY(sx, 2f, phase, amp, surfaceBase)
@@ -672,15 +736,7 @@ fun CurlyRing(
     strokeDp: Float = 2.5f,
     endDot: Boolean = false
 ) {
-    val transition = rememberInfiniteTransition(label = "curly")
-    val rotation by transition.animateFloat(
-        initialValue = 0f, targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(9000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "curlyRot"
-    )
+    val rotation by gatedPhase(active, "curly", 9000)
     val shownProgress by animateFloatAsState(
         targetValue = if (progress >= 0f) progress.coerceIn(0f, 1f) else 0.25f,
         animationSpec = tween(600, easing = FastOutSlowIn),
@@ -826,21 +882,18 @@ fun PulsingDot(
     color: Color, size: Dp = 7.dp, periodMs: Int = 1200,
     active: Boolean = true
 ) {
-    val transition = rememberInfiniteTransition(label = "dotPulse")
-    val phase by transition.animateFloat(
-        initialValue = 0f, targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(periodMs, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "dotPhase"
-    )
-    val alpha = if (active) {
-        0.675f + 0.325f * sin(phase) // 0.35 .. 1.0 sine
-    } else 0.5f
+    val phaseState = gatedPhase(active, "dotPulse", periodMs)
     Box(
-        Modifier.size(size).clip(CircleShape)
-            .background(color.copy(alpha = alpha.coerceIn(0f, 1f)))
+        Modifier.size(size)
+            .graphicsLayer {
+                // Alpha read in layer phase: no recomposition.
+                alpha = if (active) {
+                    (0.675f + 0.325f * sin(phaseState.value))
+                        .coerceIn(0f, 1f)
+                } else 0.5f
+            }
+            .clip(CircleShape)
+            .background(color)
     )
 }
 
@@ -862,14 +915,21 @@ fun CircleButton(
 ) {
     val context = LocalContext.current
     val press = rememberButtonPress(id)
+    // Alert colours: white/near-white button surfaces dim
+    // (pure black) or take the accent; semantic bgs keep.
+    val resolvedColours = LocalAlertColours.current
+    val routedBg = alertSurface(bg, resolvedColours)
+    val routedTint = if (resolvedColours != null) {
+        tint.dimForPureBlack(resolvedColours)
+    } else tint
     // State colour (torch red/slate, volume mode, send enable)
     // tweens 240ms, never pops (study §8/§10).
     val animatedBg by animateColorAsState(
-        targetValue = bg, animationSpec = tween(240, easing = FastOutSlowIn),
+        targetValue = routedBg, animationSpec = tween(240, easing = FastOutSlowIn),
         label = "circleBg"
     )
     val animatedTint by animateColorAsState(
-        targetValue = tint, animationSpec = tween(240, easing = FastOutSlowIn),
+        targetValue = routedTint, animationSpec = tween(240, easing = FastOutSlowIn),
         label = "circleTint"
     )
     Box(

@@ -1,0 +1,65 @@
+# Mohnish Island Baseline Profile (v4.2.43, hand-written)
+#
+# Packaging: AGP 8.7.3 baseline-profile source set. AGP merges
+# this file with library profiles, R8 expands the wildcards
+# (expandReleaseArtProfileWildcards), and the result is packaged
+# as assets/dexopt/baseline.prof + baseline.profm in the release
+# APK. androidx.profileinstaller installs it on first run for
+# sideloaded/GitHub installs (no Play cloud profile delivery).
+#
+# Format matches the library profiles AGP already merges:
+#   HSPL<class>;->**(**)**   hot + startup + post-startup
+#   HPL<class>;->**(**)**    hot + post-startup
+#   L<class>;                class loading
+# The trailing ** on a *Kt class also covers its lambda/inner
+# classes (e.g. IslandRoot and its layout/draw lambdas live in
+# OverlayControllerKt**).
+#
+# Journeys covered: app start, island attach + first pill,
+# first expand/collapse morph, Settings home, Toolbox open,
+# OTP pill/card. This is deliberately broader than a generated
+# profile; replace it with a Macrobenchmark-generated profile
+# when a rooted/emulator generation run is available, and check
+# the packaged baseline.prof size after the first release build.
+
+# --- App start ---
+Lcom/mohnish/island/IslandApplication;
+HSPLcom/mohnish/island/IslandApplication;->**(**)**
+HSPLcom/mohnish/island/IslandApplication$Companion;->**(**)**
+Lcom/mohnish/island/MainActivity;
+HSPLcom/mohnish/island/MainActivity;->**(**)**
+HSPLcom/mohnish/island/MainActivityKt**->**(**)**
+HSPLcom/mohnish/island/Prefs;->**(**)**
+HSPLcom/mohnish/island/IslandState;->**(**)**
+HSPLcom/mohnish/island/IslandThemeKt**->**(**)**
+
+# --- Island attach, pill, first expand/collapse morph ---
+Lcom/mohnish/island/OverlayController;
+HSPLcom/mohnish/island/OverlayController;->**(**)**
+HSPLcom/mohnish/island/OverlayControllerKt**->**(**)**
+HSPLcom/mohnish/island/MorphGeometry;->**(**)**
+HSPLcom/mohnish/island/MorphMath;->**(**)**
+HSPLcom/mohnish/island/IslandGeometry;->**(**)**
+HSPLcom/mohnish/island/PillTransitionLogic;->**(**)**
+HSPLcom/mohnish/island/CapsulePolishLogic;->**(**)**
+HSPLcom/mohnish/island/PillCutoutLogic;->**(**)**
+HSPLcom/mohnish/island/StackAnimLogic;->**(**)**
+HSPLcom/mohnish/island/StackScrollLogic;->**(**)**
+HSPLcom/mohnish/island/PureBlackLogic;->**(**)**
+HSPLcom/mohnish/island/CapsuleHub;->**(**)**
+
+# --- Settings home (SettingsRoot/HomePage in SettingsUiKt) ---
+HSPLcom/mohnish/island/SettingsUiKt**->**(**)**
+
+# --- Toolbox open (hot, post-startup) ---
+HPLcom/mohnish/island/ToolboxKt**->**(**)**
+HPLcom/mohnish/island/ToolboxHub;->**(**)**
+HPLcom/mohnish/island/ToolboxLogic;->**(**)**
+
+# --- Expanded cards + pill content (first expand) ---
+HPLcom/mohnish/island/IslandCardsKt**->**(**)**
+HPLcom/mohnish/island/IslandPillKt**->**(**)**
+
+# --- OTP pill/card path (OtpPill/OtpCard/GlimpseHub) ---
+HPLcom/mohnish/island/GlimpseCardsKt**->**(**)**
+HPLcom/mohnish/island/GlimpseHub;->**(**)**

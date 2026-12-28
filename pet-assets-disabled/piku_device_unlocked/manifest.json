@@ -1,0 +1,9 @@
+{
+ "frameCount": 28,
+ "fps": 24,
+ "width": 340,
+ "height": 84,
+ "pattern": "frame_%03d.webp",
+ "source": "piku-liveb-quick/clips/unlock_padlock/webp",
+ "note": "alpha16 WebP; contiguous rename of shipped subset where applicable"
+}

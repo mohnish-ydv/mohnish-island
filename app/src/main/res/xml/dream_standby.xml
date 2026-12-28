@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- StandBy dream: branded preview so the picker
+     thumbnail is recognisable beside Clock / Colours
+     (v4.2.78; was a plain white pill). -->
+<dream xmlns:android="http://schemas.android.com/apk/res/android"
+    android:previewImage="@drawable/dream_standby_preview"
+    android:settingsActivity="com.mohnish.island.MainActivity" />

@@ -62,6 +62,111 @@ object WindowSpec {
 
     /** LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS (3) on API 30+, SHORT_EDGES (1) below. */
     fun cutoutMode(sdk: Int): Int = if (sdk >= 30) 3 else 1
+
+    /**
+     * Keyboard-show retry offsets (ms from the focus request).
+     * A single requestFocus 90ms after flipping FLAG_NOT_FOCUSABLE
+     * lost the race on ColorOS: the flag flip travelled through
+     * recomposition + a coalesced handler post, so the IME could
+     * still see a non-focusable window and silently refuse. The
+     * field now retries show() at these offsets until the IME
+     * inset reports the keyboard actually up.
+     */
+    val KEYBOARD_SHOW_RETRY_OFFSETS_MS =
+        listOf(0L, 50L, 150L, 300L, 800L)
+
+    /**
+     * Deterministic visual-window flags for text input. Values
+     * are unchanged from the spec set: 262 focusable-expanded
+     * (270 minus FLAG_NOT_FOCUSABLE), 270 expanded, 280
+     * collapsed. Active text input forces the expanded focusable
+     * set even at morph progress 0, so the flip never depends on
+     * which morph frame the tap landed in.
+     */
+    fun textInputFlags(
+        active: Boolean,
+        expandedOrSheet: Boolean,
+        progress: Float,
+        sdk: Int
+    ): Int = when {
+        active -> visualExpandedFlags(
+            progress.coerceAtLeast(0.05f), sdk, replying = true)
+        expandedOrSheet -> visualExpandedFlags(
+            progress, sdk, replying = false)
+        else -> VISUAL_COLLAPSED_FLAGS
+    }
+
+    /**
+     * Back / swipe-down dismiss: the IME consumes the first back
+     * press itself, so the app only sees the inset fall to zero.
+     * That is a clean-dismiss signal only once the keyboard was
+     * actually seen up (never during the show-retry window).
+     */
+    fun imeHiddenDismiss(
+        active: Boolean,
+        imeSeen: Boolean,
+        imeBottomPx: Int
+    ): Boolean = active && imeSeen && imeBottomPx <= 0
+
+    // ---- v4.2.46 black-screen failsafes (audit-v446) ----
+
+    /** Hard cap: dim can never darken towards opaque,
+     *  whatever progress value reaches the window. */
+    const val MAX_DIM_AMOUNT = 0.18f
+
+    /** Window dim for a morph progress: 0 collapsed,
+     *  [MAX_DIM_AMOUNT] fully expanded, NaN-safe. */
+    fun dimAmount(expanded: Boolean, progress: Float): Float {
+        if (!expanded || progress.isNaN()) return 0f
+        return (MAX_DIM_AMOUNT * progress.coerceIn(0f, 1f))
+            .coerceIn(0f, MAX_DIM_AMOUNT)
+    }
+
+    /** Expanded/sheet touch-modal window auto-collapses
+     *  after this long with no interaction, so a dead or
+     *  stuck composition can never block the phone. */
+    const val EXPANDED_WATCHDOG_MS = 30_000L
+
+    /** Text input gets longer (typing is not visible as
+     *  window touches) but is still capped. */
+    const val TEXT_INPUT_WATCHDOG_MS = 120_000L
+
+    fun expandedWatchdogDue(
+        expandedOrSheet: Boolean,
+        textInputActive: Boolean,
+        lastInteractionMs: Long,
+        nowMs: Long
+    ): Boolean {
+        if (!expandedOrSheet && !textInputActive) return false
+        if (lastInteractionMs <= 0L) return false
+        val limit = if (textInputActive) {
+            TEXT_INPUT_WATCHDOG_MS
+        } else {
+            EXPANDED_WATCHDOG_MS
+        }
+        return nowMs - lastInteractionMs >= limit
+    }
+
+    /**
+     * Visual window may be VISIBLE only while the island
+     * is truly on: master on, not safe mode, not gate
+     * hidden, and something to show (activity, armed
+     * idle shortcuts for the idle pill, or glow summon).
+     * Master off / safe / idle-with-nothing = GONE.
+     */
+    fun visualShouldShow(
+        masterEnabled: Boolean,
+        safeMode: Boolean,
+        gateHidden: Boolean,
+        hasActivity: Boolean,
+        shortcutsArmed: Boolean,
+        glowActive: Boolean,
+        // v4.2.50: idle Time+Battery / pet pill is synthetic
+        // (no card), so it must count here or the window stays
+        // GONE when tap shortcuts are off.
+        idleArmed: Boolean = false
+    ): Boolean = masterEnabled && !safeMode && !gateHidden &&
+        (hasActivity || shortcutsArmed || glowActive || idleArmed)
 }
 
 // ---------------------------------------------------------------------------
@@ -80,13 +185,29 @@ object AccessibilityParse {
      */
     fun isEnabled(flat: String?, packageName: String, className: String): Boolean {
         if (flat.isNullOrBlank()) return false
-        return flat.split(':').any { entry ->
+        // Hardened (v4.2.43): OEM builds vary the separator
+        // (';' seen), pad parts with inner whitespace, or write
+        // a bare class name with no package. A parse miss here
+        // fed the false "needs Accessibility" warning, so accept
+        // every unambiguous form of OUR component — still exact
+        // package + class, never substring matching.
+        return flat.split(':', ';').any { entry ->
             val trimmed = entry.trim()
+            if (trimmed.isEmpty()) return@any false
             val slash = trimmed.indexOf('/')
-            if (slash <= 0) return@any false
-            val pkg = trimmed.substring(0, slash)
-            var cls = trimmed.substring(slash + 1)
+            if (slash < 0) {
+                // Bare class name: only ours, fully qualified
+                // or simple name, counts.
+                return@any trimmed == className ||
+                    trimmed == className.substringAfterLast('.')
+            }
+            val pkg = trimmed.substring(0, slash).trim()
+            var cls = trimmed.substring(slash + 1).trim()
             if (cls.startsWith(".")) cls = pkg + cls
+            if (!cls.contains('.')) {
+                // Bare simple class after the slash.
+                cls = pkg + "." + cls
+            }
             pkg == packageName && cls == className
         }
     }
@@ -233,7 +354,16 @@ class PillGestureReducer(
             }
         }
         val dist = sqrt((x - downX) * (x - downX) + (y - downY) * (y - downY))
-        return if (timeMs - downTime < longPressMs && dist <= tapMovePx) {
+        // Audit item 9: a press held past the long-press timer
+        // that never fired it (finger drifted out, then settled
+        // back on the pill) was a silent None. It still counts
+        // as a tap inside a bounded slow-tap window; a fired
+        // long-press above still suppresses the tap, and a
+        // genuinely long hold stays None.
+        return if (timeMs - downTime <
+            max(longPressMs, SLOW_TAP_MAX_MS) &&
+            dist <= tapMovePx
+        ) {
             GestureEffect.Tap
         } else {
             GestureEffect.None
@@ -248,6 +378,10 @@ class PillGestureReducer(
     }
 
     companion object {
+        /** Slow-tap ceiling when the long-press timer never
+         *  fired (drifted press settled back on the pill). */
+        const val SLOW_TAP_MAX_MS = 650L
+
         /** Spec resistance: 0.26*W asymptote, 0.75*W knee. */
         fun resistedOffset(rawDx: Float, pillWidthPx: Float): Float {
             if (pillWidthPx <= 0f) return 0f
@@ -468,7 +602,7 @@ object PillPersistence {
     fun isStatusType(typeKey: String): Boolean = typeKey in setOf(
         "media", "navigation", "clock", "charging", "sports_score",
         "voice_recorder", "progress_indication", "flashlight", "screen_recording",
-        "app_uninstalled"
+        "app_uninstalled", "live_update"
     )
 
     /**
@@ -510,7 +644,11 @@ object ActivityStores {
         typeKey: String, isOngoing: Boolean, isCall: Boolean = false
     ): Store = when {
         PillPersistence.isStatusType(typeKey) -> Store.STATUS
-        typeKey in setOf("volume", "brightness", "widget") -> Store.STATUS
+        // v4.2.49 idle home + My QR are synthetic status,
+        // never display-time-expiring notifications.
+        typeKey in setOf(
+            "volume", "brightness", "widget", "idle", "myqr"
+        ) -> Store.STATUS
         // Call cards are GRAVL-typed; a call is live status even if a
         // dialer posts it without the ongoing flag (v4.2.19 audit).
         isCall -> Store.STATUS
@@ -789,35 +927,6 @@ object PillRotation {
 }
 
 // ---------------------------------------------------------------------------
-// Torch strength mapping (v4.2.1): hardware levels are integers
-// 1..maxLevel; 0 does not exist and must never be sent (slider far
-// left = dimmest ON, off is the power button only). Displayed percent
-// always equals a real level (max=4 -> 25/50/75/100), never a fake
-// continuous percent the LED is not actually at.
-// ---------------------------------------------------------------------------
-
-object TorchLevels {
-    /** Slider fraction -> level, ceil so any position maps to >= 1. */
-    fun levelForFraction(fraction: Float, maxLevel: Int): Int {
-        val max = maxLevel.coerceAtLeast(1)
-        return kotlin.math.ceil(fraction.coerceIn(0f, 1f) * max)
-            .toInt().coerceIn(1, max)
-    }
-
-    /** Level -> displayed percent (round(level * 100 / max)). */
-    fun percentForLevel(level: Int, maxLevel: Int): Int {
-        val max = maxLevel.coerceAtLeast(1)
-        return kotlin.math.round(level.coerceIn(1, max) * 100f / max).toInt()
-    }
-
-    /** Level -> slider fraction. */
-    fun fractionForLevel(level: Int, maxLevel: Int): Float {
-        val max = maxLevel.coerceAtLeast(1)
-        return level.coerceIn(1, max).toFloat() / max
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Generic-notification gate (v4.2.1 second pass): notifications default
 // ON for all apps when the user never chose; any explicit stored choice
 // (OFF, a picked set, even picked-none) is respected exactly. Pure so
@@ -1029,7 +1138,9 @@ object SwipeDismissLogic {
         // live cards reveal ✕ (hide-only, never cancel), clearable
         // generic notifications direct-dismiss (cancel from shade).
         isPreview || sheetOpen || replyingThisCard -> DismissMode.SPRING_BACK
-        typeKey in setOf("volume", "brightness", "widget") ->
+        typeKey in setOf(
+            "volume", "brightness", "widget", "scanner", "toolbox",
+            "myqr") ->
             DismissMode.SPRING_BACK
         isCall -> DismissMode.HIDE
         typeKey in CardGestureLogic.LIVE_TYPES -> DismissMode.HIDE
@@ -1150,6 +1261,9 @@ object ActionMatch {
                 i.contains("hang_up") -> Kind.HANGUP
             i.contains("video") -> Kind.VIDEO
             i.contains("reply") -> Kind.REPLY
+            i.contains("exit") || i.contains("end_nav") ||
+                i.contains("stop_nav") || i.contains("close") ->
+                Kind.EXIT
             else -> Kind.OTHER
         }
     }
@@ -1198,47 +1312,6 @@ object ClockTimeLogic {
         ActionMatch.Kind.RESUME in actionKinds &&
             ActionMatch.Kind.PAUSE !in actionKinds
 }
-
-/** Torch route ladder decisions (v4.2.2). N parameterised: owner
- *  says 5 panel levels, OPPO material says 4 modes — phone test
- *  settles it; mapping formulas are identical either way. */
-object TorchRouteLogic {
-    const val PANEL_LEVELS = 5
-    enum class Route { PUBLIC, APP_UNADVERTISED, SHELL_API, NONE, UNPROBED }
-
-    /** Advertised max (old or Android-15 key) > 1 wins outright. */
-    fun initialRoute(advertisedMax: Int, cached: Route, cachedVersionOk: Boolean): Route =
-        when {
-            advertisedMax > 1 -> Route.PUBLIC
-            cachedVersionOk && cached != Route.UNPROBED -> cached
-            else -> Route.UNPROBED
-        }
-
-    /** After a ladder attempt: verified route caches; total failure
-     *  caches NONE only if Shizuku was available to try shell route. */
-    fun afterAttempt(
-        appVerified: Boolean, shellVerified: Boolean, shizukuWasReady: Boolean
-    ): Route = when {
-        appVerified -> Route.APP_UNADVERTISED
-        shellVerified -> Route.SHELL_API
-        shizukuWasReady -> Route.NONE
-        else -> Route.UNPROBED
-    }
-
-    fun sliderInteractive(route: Route): Boolean = route != Route.NONE
-    fun percentHonest(route: Route): Boolean =
-        route == Route.PUBLIC || route == Route.APP_UNADVERTISED ||
-            route == Route.SHELL_API
-
-    /** Effective level count for mapping. */
-    fun effectiveN(route: Route, advertisedMax: Int, verifiedN: Int): Int = when {
-        route == Route.PUBLIC -> advertisedMax.coerceAtLeast(1)
-        verifiedN > 1 -> verifiedN
-        else -> PANEL_LEVELS
-    }
-}
-
-
 /**
  * Media artwork treatment (v4.2.2, FIX422-MEDIA-CARDS §3): the card
  * background is a smooth 3-band average gradient sampled from the art —
@@ -1358,9 +1431,9 @@ object MediaArtLogic {
     fun darkBandColours(
         pixels: IntArray, size: Int = 12, playing: Boolean
     ): List<Int> = bandColours(pixels, size, playing).map { c ->
-        val r = ((c shr 16) and 0xFF) * 52 / 100
-        val g = ((c shr 8) and 0xFF) * 52 / 100
-        val b = (c and 0xFF) * 52 / 100
+        val r = ((c shr 16) and 0xFF) * 34 / 100
+        val g = ((c shr 8) and 0xFF) * 34 / 100
+        val b = (c and 0xFF) * 34 / 100
         (0xFF shl 24) or (r shl 16) or (g shl 8) or b
     }
 }
@@ -1379,15 +1452,44 @@ object MediaCardLogic {
     fun artWidthDp(pkg: String?, condensed: Boolean): Int = when {
         isYouTube(pkg) && condensed -> 76
         isYouTube(pkg) -> 96
-        condensed -> 44
-        else -> 56
+        condensed -> 48
+        else -> 60
     }
 
     fun artHeightDp(pkg: String?, condensed: Boolean): Int = when {
         isYouTube(pkg) && condensed -> 43
         isYouTube(pkg) -> 54
-        condensed -> 44
-        else -> 56
+        condensed -> 48
+        else -> 60
+    }
+}
+
+/**
+ * Which active session the media card renders (v4.2.45).
+ * Playing first, then buffering/connecting, then first with
+ * metadata. Buffering must outrank a paused other app: after
+ * a YT Music seek the session sits in BUFFERING while a
+ * paused Poweramp session also exists — the old
+ * playing-or-first-metadata pick flipped the card (and its
+ * progress bar) to Poweramp until YT Music resumed.
+ * State values mirror android.media.session.PlaybackState.
+ */
+object MediaSessionPickLogic {
+    const val STATE_PLAYING = 3
+    const val STATE_BUFFERING = 6
+    const val STATE_CONNECTING = 8
+
+    /** Index into [states] (parallel to [hasMetadata]), or -1. */
+    fun pickIndex(
+        states: List<Int?>, hasMetadata: List<Boolean>
+    ): Int {
+        val playing = states.indexOfFirst { it == STATE_PLAYING }
+        if (playing >= 0) return playing
+        val buffering = states.indexOfFirst {
+            it == STATE_BUFFERING || it == STATE_CONNECTING
+        }
+        if (buffering >= 0) return buffering
+        return hasMetadata.indexOfFirst { it }
     }
 }
 
@@ -1414,14 +1516,24 @@ object RevivalLogic {
 }
 
 /**
- * Download/progress completion (v4.2.19): at 100% show the tick
- * briefly, then the pill removes itself and reposts of the same
- * completed notification never resurrect it. A new run (<100%)
- * clears the tombstone. Rescan replay of an old complete
- * notification shows nothing.
+ * Download/progress completion: at 100% the tick card stays in the
+ * island for the user-set notification display time (community
+ * feedback: the old fixed 1.6s hold made it vanish before it could
+ * be tapped), then removes itself — island only, the shade entry
+ * is never cancelled by us. "Until dismissed" (0) = no timer; it
+ * stays until swipe/tap/shade dismissal. Reposts of the same
+ * completed notification never resurrect it after expiry. A new
+ * run (<100%) clears the tombstone. Rescan replay of an old
+ * complete notification shows nothing.
  */
 object ProgressCompleteLogic {
-    const val COMPLETE_HOLD_MS = 1_600L
+    /** Hold for a completed card; null = until dismissed. */
+    fun holdMs(notificationAutoHideSeconds: Int): Long? =
+        if (NotifDisplayLogic.isNever(notificationAutoHideSeconds)) {
+            null
+        } else {
+            notificationAutoHideSeconds.coerceIn(1, 10) * 1_000L
+        }
 
     enum class Action {
         RUNNING, SHOW_TICK_AND_REMOVE, KEEP_TICK, SUPPRESS_REPOST
@@ -1439,15 +1551,11 @@ object ProgressCompleteLogic {
         else -> Action.SHOW_TICK_AND_REMOVE
     }
 
-    /** Chrome-style completion text after progress extras vanish. */
-    fun isCompleteText(title: String, text: String): Boolean {
-        val s = (title + " " + text).lowercase()
-        return listOf(
-            "download complete", "downloaded", "complete",
-            "finished", "done"
-        ).any { s.contains(it) } &&
-            !s.contains("downloading")
-    }
+    /** Chrome-style completion text after progress extras
+     *  vanish. Explicit phrases beat the downloading veto;
+     *  saved/successful count (v4.2.60). */
+    fun isCompleteText(title: String, text: String): Boolean =
+        DownloadCompleteTextLogic.isComplete(title, text)
 }
 
 /**
@@ -1537,6 +1645,13 @@ object MediaTwinLogic {
 }
 
 object LivePriorityLogic {
+    /** Steal-guard ceiling (audit 2026-12-23 item 8): with
+     *  auto-hide off, displayMs is Long.MAX_VALUE and a stale
+     *  transient pill blocked every status steal forever.
+     *  The guard now caps at the slider's 10s maximum; the
+     *  pill itself still never auto-hides. */
+    const val STEAL_GUARD_CAP_MS = 10_000L
+
     fun shouldSteal(
         isNewCard: Boolean, isStatusStore: Boolean, isPreview: Boolean,
         expanded: Boolean, currentIsCall: Boolean, newIsCall: Boolean,
@@ -1547,7 +1662,8 @@ object LivePriorityLogic {
         if (expanded) return false
         if (currentIsCall && !newIsCall) return false
         if (currentIsTransientNotif &&
-            currentAgeMs in 0 until notifDisplayMs
+            currentAgeMs in 0 until minOf(
+                notifDisplayMs, STEAL_GUARD_CAP_MS)
         ) return false
         return true
     }
@@ -1564,13 +1680,47 @@ object LivePriorityLogic {
  * the stale session position while the player confirms.
  */
 object SeekScrubLogic {
-    const val CONFIRM_TOLERANCE_MS = 1500L
+    // v4.2.41: tighter confirm, buffering-aware hold (cap 9s).
+    const val CONFIRM_TOLERANCE_MS = 750L
     const val PENDING_TIMEOUT_MS = 2500L
+    const val PENDING_MAX_MS = 9000L
+    /** Unknown-duration (live) extrapolation ceiling: with no
+     *  duration to clamp against, a dead session stuck in
+     *  STATE_PLAYING must not run the elapsed label forever. */
+    const val EXTRAPOLATION_UNKNOWN_DURATION_CAP_MS = 30_000L
 
     sealed interface State
     data object Idle : State
     data class Scrubbing(val fraction: Float, val moved: Boolean) : State
-    data class PendingSeek(val targetMs: Long, val sinceMs: Long) : State
+    /** [sinceMs] is the optimistic clock (frozen while buffering
+     *  by the caller shifting it); [wallSinceMs] caps total hold. */
+    data class PendingSeek(
+        val targetMs: Long, val sinceMs: Long,
+        val generation: Int = 0, val trackKey: String = "",
+        val wallSinceMs: Long = sinceMs
+    ) : State
+
+    /** The ONE track identity (v4.2.41). Artist priority matches
+     *  display: ARTIST, ALBUM_ARTIST, AUTHOR (YouTube channel),
+     *  DISPLAY_SUBTITLE, ALBUM. The old seek path rebuilt the key
+     *  without AUTHOR/ALBUM, so publish saw a "track change" and
+     *  cleared the pending hold -> thumb snapped back. */
+    fun artistOf(
+        artist: String?, albumArtist: String?, author: String?,
+        displaySubtitle: String?, album: String?
+    ): String = listOf(artist, albumArtist, author, displaySubtitle, album)
+        .firstOrNull { !it.isNullOrBlank() } ?: ""
+
+    fun titleOf(title: String?, displayTitle: String?): String =
+        listOf(title, displayTitle).firstOrNull { !it.isNullOrBlank() } ?: ""
+
+    fun trackKey(
+        title: String?, displayTitle: String?,
+        artist: String?, albumArtist: String?, author: String?,
+        displaySubtitle: String?, album: String?, durationMs: Long
+    ): String = titleOf(title, displayTitle) + "|" +
+        artistOf(artist, albumArtist, author, displaySubtitle, album) +
+        "|" + durationMs
 
     fun onDragStart(fraction: Float): State =
         Scrubbing(fraction.coerceIn(0f, 1f), moved = false)
@@ -1580,14 +1730,17 @@ object SeekScrubLogic {
 
     fun onDrag(state: State, fraction: Float): State = onDrag(fraction)
 
-    /** Release: exactly one seek target (clamped), optimistic hold. */
+    /** Release: exactly one seek target (clamped), optimistic hold.
+     *  Atomic scrub->pending: caller sets pending BEFORE clearing
+     *  scrub, so no poll can show the stale position in between. */
     fun onRelease(
-        state: State, durationMs: Long, nowMs: Long = 0L
+        state: State, durationMs: Long, nowMs: Long = 0L,
+        generation: Int = 0, trackKey: String = ""
     ): Pair<State, Long?> {
         if (state !is Scrubbing || durationMs <= 0L) return Idle to null
         val target = (state.fraction.coerceIn(0f, 1f) * durationMs)
             .toLong().coerceIn(0L, durationMs)
-        return PendingSeek(target, nowMs) to target
+        return PendingSeek(target, nowMs, generation, trackKey) to target
     }
 
     /** Cancel = release if the finger moved; no-op otherwise. */
@@ -1602,51 +1755,180 @@ object SeekScrubLogic {
     ): Pair<State, Long?> =
         onRelease(Scrubbing(fraction.coerceIn(0f, 1f), moved = true), durationMs, nowMs)
 
+    /** Expected session position if the seek landed. */
+    fun expectedMs(
+        state: PendingSeek, nowMs: Long, playing: Boolean,
+        buffering: Boolean = false
+    ): Long = state.targetMs +
+        if (playing && !buffering) (nowMs - state.sinceMs).coerceAtLeast(0L)
+        else 0L
+
+    /** Session reached the target zone (not stale pre-seek):
+     *  at/after target-tolerance and not beyond expected+tolerance
+     *  (the upper bound rejects stale position on a backward seek). */
+    fun isConfirmed(
+        state: PendingSeek, sessionMs: Long, nowMs: Long,
+        playing: Boolean = true, buffering: Boolean = false
+    ): Boolean = sessionMs >= state.targetMs - CONFIRM_TOLERANCE_MS &&
+        sessionMs <= expectedMs(state, nowMs, playing, buffering) +
+            CONFIRM_TOLERANCE_MS
+
+    fun isTimedOut(
+        state: PendingSeek, nowMs: Long, buffering: Boolean = false
+    ): Boolean = nowMs - state.wallSinceMs >= PENDING_MAX_MS ||
+        (!buffering && nowMs - state.sinceMs >= PENDING_TIMEOUT_MS)
+
     fun displayedPositionMs(
         state: State, sessionMs: Long, durationMs: Long,
-        nowMs: Long, playing: Boolean
+        nowMs: Long, playing: Boolean, buffering: Boolean = false
     ): Long = when (state) {
         is Scrubbing ->
             if (durationMs > 0L) (state.fraction * durationMs).toLong()
                 .coerceIn(0L, durationMs) else sessionMs
         is PendingSeek -> {
-            val age = nowMs - state.sinceMs
-            when {
-                age >= PENDING_TIMEOUT_MS -> sessionMs
-                abs(sessionMs - state.targetMs) <= CONFIRM_TOLERANCE_MS -> sessionMs
-                else -> {
-                    val optimistic = state.targetMs +
-                        if (playing) age.coerceAtLeast(0L) else 0L
-                    if (durationMs > 0L) optimistic.coerceIn(0L, durationMs)
-                    else optimistic
-                }
+            val optimistic = expectedMs(state, nowMs, playing, buffering)
+            val shown = when {
+                // Proven failure only: hold expired unconfirmed.
+                isTimedOut(state, nowMs, buffering) &&
+                    !isConfirmed(state, sessionMs, nowMs, playing, buffering) ->
+                    sessionMs
+                // Monotonic: never show behind the release point /
+                // optimistic clock; session ahead wins.
+                else -> maxOf(optimistic, sessionMs.coerceAtLeast(state.targetMs)
+                    .takeIf {
+                        isConfirmed(state, sessionMs, nowMs, playing, buffering)
+                    } ?: state.targetMs)
             }
+            if (durationMs > 0L) shown.coerceIn(0L, durationMs) else shown
         }
         Idle -> sessionMs
     }
 
-    /** Confirm (session near target) or timeout ends the hold. */
-    fun onSessionPosition(state: State, sessionMs: Long, nowMs: Long): State {
+    /** Confirm or timeout ends the hold; buffering extends it. */
+    fun onSessionPosition(
+        state: State, sessionMs: Long, nowMs: Long,
+        playing: Boolean = true, buffering: Boolean = false
+    ): State {
         if (state !is PendingSeek) return state
-        return if (nowMs - state.sinceMs >= PENDING_TIMEOUT_MS ||
-            abs(sessionMs - state.targetMs) <= CONFIRM_TOLERANCE_MS
+        return if (isConfirmed(state, sessionMs, nowMs, playing, buffering) ||
+            isTimedOut(state, nowMs, buffering)
         ) Idle else state
     }
 
     fun onTrackChanged(state: State): State = Idle
 
+    /** Stale verify/stepping closures must not act. */
+    fun isCurrent(generation: Int, currentGeneration: Int): Boolean =
+        generation == currentGeneration
+
+    /** Poll gate: while scrubbing/pending the session poll must
+     *  not overwrite the displayed position. */
+    fun pollMayOverwrite(state: State): Boolean = state is Idle
+
+    /** Dedupe: bucket position whenever media is visible in the
+     *  expanded stack (not only when it is the current card), and
+     *  never dedupe away a scrub/pending update. */
+    fun positionBucket(
+        positionMs: Long, expanded: Boolean, stackContainsMedia: Boolean,
+        scrubbingOrPending: Boolean
+    ): String = when {
+        scrubbingOrPending -> "seek:$positionMs"
+        expanded && stackContainsMedia -> (positionMs / 1000L).toString()
+        else -> "0"
+    }
+
+    fun dedupeMaySkip(
+        scrubbingOrPending: Boolean, keyUnchanged: Boolean
+    ): Boolean = !scrubbingOrPending && keyUnchanged
+
+    /**
+     * Extrapolation from a session position sample, following
+     * the Android media-session contract (and SeekEngine's
+     * RawSample.projectedAt): position + elapsed x speed,
+     * clamped to duration. The old 2s cap froze the bar 2s
+     * after every sample for sparse-updating players
+     * (ExoPlayer-based YT Music / Poweramp publish state on
+     * change, not per second), then jumped on the next sample
+     * — the reported progress inconsistency. Guards: unknown
+     * position (<0) stays 0, never invents progress from the
+     * sample age; a bogus stamp (<=0) or non-positive speed
+     * while "playing" freezes at the sample instead of
+     * fabricating movement; unknown duration caps elapsed so
+     * a dead session cannot run away.
+     */
+    fun extrapolatedPositionMs(
+        positionMs: Long, lastUpdateMs: Long, nowMs: Long,
+        speed: Float, durationMs: Long, playing: Boolean
+    ): Long {
+        if (positionMs < 0L) return 0L
+        var pos = positionMs
+        if (playing && lastUpdateMs > 0L && speed > 0f) {
+            var elapsed = (nowMs - lastUpdateMs).coerceAtLeast(0L)
+            if (durationMs <= 0L) {
+                elapsed = elapsed.coerceAtMost(
+                    EXTRAPOLATION_UNKNOWN_DURATION_CAP_MS)
+            }
+            pos += (elapsed * speed.coerceIn(0f, 4f)).toLong()
+        }
+        return if (durationMs > 0L) pos.coerceIn(0L, durationMs)
+        else pos.coerceAtLeast(0L)
+    }
+
+    /** Monotonic display fraction while a seek is pending:
+     *  poll values behind the pending point are held, ahead win;
+     *  track change always snaps. Returns null = keep animating. */
+    fun monotonicFraction(
+        current: Float, base: Float, pendingFraction: Float?,
+        trackChanged: Boolean
+    ): Float? = when {
+        trackChanged -> base.coerceIn(0f, 1f)
+        pendingFraction != null ->
+            maxOf(current, pendingFraction, base.coerceAtMost(
+                maxOf(pendingFraction, current) + 0.05f))
+                .coerceIn(0f, 1f)
+        base < current - 0.02f -> null // hold, never animate back
+        else -> base.coerceIn(0f, 1f)
+    }
+
+    /** Drag fraction: absolute touch-x (YouTube-like) unless the
+     *  finger grabbed near the thumb, where relative drag keeps
+     *  the grab offset. Non-absolute sliders stay relative. */
+    fun dragFraction(
+        downFraction: Float, downXPx: Float, currentXPx: Float,
+        widthPx: Float, thumbRadiusPx: Float, absolute: Boolean,
+        nearThumbPx: Float
+    ): Float {
+        if (widthPx <= 0f) return downFraction.coerceIn(0f, 1f)
+        val thumbX = fractionToX(downFraction, widthPx, thumbRadiusPx)
+        return if (absolute && abs(downXPx - thumbX) > nearThumbPx) {
+            xToFraction(currentXPx, widthPx, thumbRadiusPx)
+        } else {
+            val span = (widthPx - 2f * thumbRadiusPx).coerceAtLeast(1f)
+            (downFraction + (currentXPx - downXPx) / span).coerceIn(0f, 1f)
+        }
+    }
+
     /**
      * Interpolation target (FIX423-SEEK §3.3): while playing, predict
-     * one 1s poll ahead so the thumb glides; paused / scrubbing /
-     * pending-seek never predict.
+     * one poll ahead so the thumb glides; paused / scrubbing /
+     * pending-seek never predict. [speed] scales the horizon
+     * (YT Music 1.5/2x, Poweramp tempo — a fixed 1x prediction
+     * lagged, then snapped at the next poll); speed <= 0 while
+     * "playing" never predicts. Callers pass a horizon slightly
+     * over the 1s poll period so poll drift does not freeze the
+     * thumb for the last frames of every second.
      */
     fun predictionFraction(
         fraction: Float, durationMs: Long, playing: Boolean,
-        scrubbingOrPending: Boolean
+        scrubbingOrPending: Boolean, speed: Float = 1f,
+        horizonMs: Long = 1000L
     ): Float {
         val f = fraction.coerceIn(0f, 1f)
-        if (!playing || scrubbingOrPending || durationMs <= 0L) return f
-        return (f + 1000f / durationMs).coerceAtMost(1f)
+        if (!playing || scrubbingOrPending || durationMs <= 0L ||
+            speed <= 0f
+        ) return f
+        return (f + horizonMs * speed.coerceIn(0f, 4f) / durationMs)
+            .coerceAtMost(1f)
     }
 
     /** Fraction -> thumb-centre x, inset by thumb radius both ends. */
@@ -1664,6 +1946,69 @@ object SeekScrubLogic {
         if (span <= 0f) return 0f
         return ((xPx - r) / span).coerceIn(0f, 1f)
     }
+}
+
+/**
+ * Accessibility fast-unbind circuit breaker (v4.2.41, OPPO Find X8 /
+ * Android 17: system unbinds ~2s after bind). Bound <10s lost >=2x
+ * in 10min -> stop restart churn, stay on overlay fallback, show
+ * throttled repair guidance. A bind surviving >=30s is healthy and
+ * clears the history. Pure; caller persists the timestamps.
+ */
+object A11yBindLogic {
+    const val FAST_UNBIND_MS = 10_000L
+    const val HEALTHY_BOUND_MS = 30_000L
+    const val WINDOW_MS = 600_000L
+    const val TRIP_COUNT = 2
+    const val GUIDANCE_THROTTLE_MS = 600_000L
+
+    fun isFastUnbind(boundMs: Long): Boolean =
+        boundMs in 0 until FAST_UNBIND_MS
+
+    fun isHealthy(boundMs: Long): Boolean = boundMs >= HEALTHY_BOUND_MS
+
+    /** Record an unbind; returns trimmed history (wall ms). */
+    fun record(
+        history: List<Long>, boundMs: Long, nowMs: Long
+    ): List<Long> {
+        if (isHealthy(boundMs)) return emptyList()
+        if (!isFastUnbind(boundMs)) {
+            return history.filter { nowMs - it in 0..WINDOW_MS }
+        }
+        return (history.filter { nowMs - it in 0..WINDOW_MS } + nowMs)
+            .takeLast(8)
+    }
+
+    fun tripped(history: List<Long>, nowMs: Long): Boolean =
+        history.count { nowMs - it in 0..WINDOW_MS } >= TRIP_COUNT
+
+    /** Restart churn only when not tripped. */
+    fun mayRestart(history: List<Long>, nowMs: Long): Boolean =
+        !tripped(history, nowMs)
+
+    fun guidanceDue(
+        history: List<Long>, nowMs: Long, lastGuidanceMs: Long
+    ): Boolean = tripped(history, nowMs) &&
+        (lastGuidanceMs == 0L ||
+            nowMs - lastGuidanceMs >= GUIDANCE_THROTTLE_MS)
+
+    fun encode(history: List<Long>): String =
+        history.joinToString(",")
+
+    fun decode(raw: String?): List<Long> =
+        raw?.split(",")?.mapNotNull { it.trim().toLongOrNull() }
+            ?: emptyList()
+
+    /** Ordered repair steps for the fast-unbind state (minimalist). */
+    val repairSteps: List<String> = listOf(
+        "1 · App info → ⋮ → Allow restricted settings",
+        "2 · Battery → Unrestricted",
+        "3 · Auto-launch + Background activity → On",
+        "4 · Cleanup / Quick freeze exception → Add",
+        "5 · Pause if unused → Off",
+        "6 · Accessibility → Off, then On (last)",
+        "7 · Stay here 30s — should stay On"
+    )
 }
 
 /**
@@ -1689,32 +2034,6 @@ object SliderGestureLogic {
         if (widthPx <= 0f) downFraction.coerceIn(0f, 1f)
         else (downFraction + dxPx / widthPx).coerceIn(0f, 1f)
 }
-
-/**
- * Torch apply gate (FIX423-TORCH §2.4). Segment changes apply within
- * the throttle window even when a level is queued — the v4.2.2 gate
- * deferred every change during a continuous drag. Release flushes.
- */
-object TorchApplyGate {
-    enum class Decision { APPLY, QUEUE, SKIP }
-
-    fun decide(
-        nowMs: Long, lastApplyMs: Long, throttleMs: Long,
-        level: Int, lastAppliedLevel: Int, pendingLevel: Int?,
-        release: Boolean = false
-    ): Decision = when {
-        level == lastAppliedLevel && pendingLevel == null -> Decision.SKIP
-        release ->
-            if (level == lastAppliedLevel) Decision.SKIP else Decision.APPLY
-        nowMs - lastApplyMs >= throttleMs -> Decision.APPLY
-        else -> Decision.QUEUE
-    }
-
-    /** Trailing timer fires once, at the end of the throttle window. */
-    fun trailingDueAt(lastApplyMs: Long, throttleMs: Long): Long =
-        lastApplyMs + throttleMs
-}
-
 /**
  * Notification content fingerprint (FIX423-SWIPE §4.3): SHA-256 of
  * meaningful fields only — tick noise (elapsed, percent, ETA,
@@ -1907,66 +2226,67 @@ object SuppressionLogic {
 }
 
 /**
- * Charging stats (FIX423-SWIPE §7.2): magnitude-normalised voltage /
- * current with sentinel handling. No value is invented — every
- * displayed number traces to a logged raw reading.
+ * Charging stats (v4.2.53 honest wattage): voltage is documented
+ * mV (dual-cell packs accepted), current is NEVER magnitude-
+ * guessed — amps exist only with a measured divisor from
+ * [WattageLogic.Calibrator]. Until calibrated, watts are hidden.
+ * Raw 13,000 (100uA units) at 4.0V = ~5.2W, never 52W.
  */
 object ChargingStatsLogic {
     data class Voltage(val volts: Float?, val scale: String, val decimals: Int)
     data class Current(val amps: Float?, val source: String, val scale: String)
 
-    fun voltage(raw: Int): Voltage = when (raw) {
-        in 2500..5500 -> Voltage(raw / 1000f, "mV", 2)
-        in 250..549 -> Voltage(raw / 100f, "cV", 2)
-        in 25..54 -> Voltage(raw / 10f, "dV", 1)
-        in 3..5 -> Voltage(raw.toFloat(), "V", 1)
-        else -> Voltage(null, "none", 1)
+    fun voltage(raw: Int): Voltage {
+        val v = WattageLogic.voltageVolts(raw)
+        return if (v == null) Voltage(null, "none", 1)
+        else Voltage(v, "mV", 1)
     }
 
-    private fun normaliseCurrent(raw: Int, source: String): Current? {
-        if (raw == 0 || raw == Int.MIN_VALUE) return null
-        val mag = abs(raw.toLong())
-        return when {
-            mag >= 20_000L -> Current(mag / 1_000_000f, source, "uA")
-            mag >= 20L -> Current(mag / 1000f, source, "mA")
-            else -> null // trickle / sentinel-ish: not credible
-        }
-    }
-
-    /** CURRENT_NOW -> CURRENT_AVERAGE ladder. */
+    /** No divisor = uncalibrated = no amps. Ever. */
     fun current(rawNow: Int, rawAverage: Int): Current =
-        normaliseCurrent(rawNow, "now")
-            ?: normaliseCurrent(rawAverage, "average")
-            ?: Current(null, "none", "none")
+        Current(null, "uncalibrated", "none")
 
+    fun current(
+        rawNow: Int, rawAverage: Int, divisor: Double?
+    ): Current {
+        WattageLogic.amps(rawNow, divisor)?.let {
+            return Current(it, "now", "calibrated")
+        }
+        WattageLogic.amps(rawAverage, divisor)?.let {
+            return Current(it, "average", "calibrated")
+        }
+        return Current(null, "uncalibrated", "none")
+    }
+
+    /** Battery-side watts, plausibility-gated (<=70W generic;
+     *  SOC/ETA gates live in [WattageLogic.plausible]). */
     fun watts(volts: Float?, amps: Float?): Float? {
         if (volts == null || amps == null) return null
         val w = volts * amps
-        return if (w in 0.1f..120f) w else null
+        return if (w in 0.1f..70f) w else null
     }
 
-    /** Energy-counter delta (nWh over elapsed) -> average watts. */
+    /** Energy-counter delta (nWh over elapsed) -> average watts.
+     *  Anchor/calibration use only; not shown as live watts. */
     fun energyWatts(deltaNwh: Long, elapsedMs: Long): Float? {
         if (elapsedMs < 30_000L || deltaNwh <= 0L) return null
         val w = (deltaNwh * 0.0036 / elapsedMs).toFloat()
-        return if (w in 0.1f..120f) w else null
+        return if (w in 0.1f..70f) w else null
     }
 
     fun ema(previous: Float?, next: Float, alpha: Float = 0.35f): Float =
         if (previous == null) next else previous + alpha * (next - previous)
 
     fun formatVoltage(v: Voltage): String =
-        if (v.volts == null) ""
-        else String.format(java.util.Locale.US, "%.${v.decimals}f V", v.volts)
+        WattageLogic.formatVoltage(v.volts, v.decimals)
 
-    /** Parse `voltage: 4350` (mV) from dumpsys battery output. */
+    /** Kept for diagnostics parsing only; the Shizuku/dumpsys
+     *  voltage path is deleted (one-time Shizuku rule). */
     fun dumpsysVoltageMv(text: String): Int? =
         Regex("""voltage:\s*(\d+)""").find(text)
             ?.groupValues?.get(1)?.toIntOrNull()
 
-    fun formatWatts(w: Float?): String =
-        if (w == null) ""
-        else String.format(java.util.Locale.US, "%.1f W", w)
+    fun formatWatts(w: Float?): String = WattageLogic.formatWatts(w)
 }
 
 // ---------------------------------------------------------------------------
@@ -2027,6 +2347,26 @@ object PillTransitionLogic {
         displayedId: String?,
         liveId: String?,
         expanded: Boolean,
+        swipeDirection: Int = 0,
+        preset: AnimPresetLogic.Preset = AnimPresetLogic.Preset.SMOOTH
+    ): Plan {
+        val raw = planRaw(displayedId, liveId, expanded, swipeDirection)
+        if (preset == AnimPresetLogic.Preset.SMOOTH) return raw
+        fun sc(ms: Int) = AnimPresetLogic.scaleMs(ms, preset)
+        return raw.copy(
+            contentOutMs = sc(raw.contentOutMs),
+            shrinkMs = sc(raw.shrinkMs),
+            holdMs = sc(raw.holdMs),
+            growMs = sc(raw.growMs),
+            contentInDelayMs = sc(raw.contentInDelayMs),
+            contentInMs = sc(raw.contentInMs)
+        )
+    }
+
+    private fun planRaw(
+        displayedId: String?,
+        liveId: String?,
+        expanded: Boolean,
         swipeDirection: Int = 0
     ): Plan = when {
         expanded -> Plan(Kind.SYNC_EXPANDED)
@@ -2079,10 +2419,11 @@ object PillTransitionLogic {
     /** Critically-damped spring position (damping 1.0, stiffness
      *  400 -> omega 20): x(t) = x0 (1 + omega t) e^(-omega t).
      *  Never overshoots past centre. */
-    fun springBackOffset(fromPx: Float, elapsedMs: Long): Float {
+    fun springBackOffset(
+        fromPx: Float, elapsedMs: Long, omega: Float = 20f
+    ): Float {
         if (elapsedMs <= 0L) return fromPx
         val t = elapsedMs / 1000f
-        val omega = 20f
         return fromPx * (1f + omega * t) * kotlin.math.exp(-omega * t)
     }
 }
@@ -2839,7 +3180,11 @@ object StackScrollLogic {
         contentDp: Float, viewportDp: Float,
         valuePx: Int, maxValuePx: Int
     ): Indicator? {
-        if (maxValuePx <= 0 || contentDp <= 0f || viewportDp <= 0f) {
+        // Int.MAX_VALUE is ScrollState's pre-layout sentinel,
+        // not a real max (audit 2026-12-23 item 7).
+        if (maxValuePx <= 0 || maxValuePx == Int.MAX_VALUE ||
+            contentDp <= 0f || viewportDp <= 0f
+        ) {
             return null
         }
         val trackH = (viewportDp - 32f).coerceAtLeast(0f)
@@ -2914,16 +3259,20 @@ object PillOutlineLogic {
         val outerExtentDp: Float get() = insetDp - strokeDp / 2f
     }
 
+    // v4.2.42 Apple compact grammar (owner: coloured outline
+    // clutter removed): compact pill is pure black, leading +
+    // trailing glyphs only, NO perimeter outline — except the
+    // locked charging band arc, which encodes percent.
     fun forType(typeKey: String, percent: Int = -1): Outline = Outline(
         arcFraction = if (typeKey == "charging") {
             PerimeterArc.fraction(percent)
-        } else 1f,
+        } else 0f,
         insetDp = INSET_DP, strokeDp = STROKE_DP
     )
 
     fun forCapsule(eventName: String): Outline {
         @Suppress("UNUSED_EXPRESSION") eventName
-        return Outline(1f, INSET_DP, STROKE_DP)
+        return Outline(0f, INSET_DP, STROKE_DP)
     }
 
     /**
@@ -2936,7 +3285,157 @@ object PillOutlineLogic {
      * from each cap extreme as measured in the reference.
      */
     fun voiceArcSegments(): List<Pair<Float, Float>> =
-        listOf(0.17f to 0.33f, 0.67f to 0.83f)
+        emptyList() // v4.2.42: no cap arcs, waveform carries it
+}
+
+/** Four-finger hold summon (v4.2.42): count>=4 sustained
+ *  HOLD_MS triggers once; re-arm only after count drops
+ *  below RESET_BELOW so a lingering hand never re-fires. */
+object FourFingerLogic {
+    const val FINGERS = 4
+    const val HOLD_MS = 320L
+    const val RESET_BELOW = 2
+    data class State(
+        val sinceMs: Long = -1L, val fired: Boolean = false
+    )
+    /** Returns (nextState, shouldFire). */
+    fun onCount(
+        state: State, count: Int, nowMs: Long
+    ): Pair<State, Boolean> = when {
+        count < RESET_BELOW -> State() to false
+        state.fired -> state to false
+        count >= FINGERS -> {
+            val since = if (state.sinceMs < 0) nowMs
+                else state.sinceMs
+            if (nowMs - since >= HOLD_MS) {
+                State(since, fired = true) to true
+            } else State(since) to false
+        }
+        else -> State() to false
+    }
+    /** Glow envelope 0..1 over the summon animation. */
+    fun glowAlpha(elapsedMs: Long): Float {
+        val t = elapsedMs / 1100f
+        return when {
+            t < 0f -> 0f
+            t < 0.35f -> t / 0.35f
+            t < 0.65f -> 1f
+            t < 1f -> 1f - (t - 0.65f) / 0.35f
+            else -> 0f
+        }.coerceIn(0f, 1f)
+    }
+    const val GLOW_TOTAL_MS = 1100L
+    const val TOOLBOX_AT_MS = 420L
+}
+
+/** Download %/MB+ETA (v4.2.42): velocity from percent
+ *  samples, EMA-smoothed; MB only when progress extras are
+ *  byte-like (max > 10000), never invented. */
+object DownloadEtaLogic {
+    data class Sample(val percent: Int, val atMs: Long)
+    /** %/second EMA from consecutive samples; null until
+     *  two rising samples exist. Reset on percent drop. */
+    fun velocity(
+        prev: Sample?, prevVel: Double?, next: Sample
+    ): Double? {
+        if (prev == null) return null
+        val dt = (next.atMs - prev.atMs) / 1000.0
+        if (dt < 0.4) return prevVel
+        val dp = next.percent - prev.percent
+        if (dp < 0) return null // new download / reset
+        if (dp == 0) return prevVel?.times(0.7)
+        val inst = dp / dt
+        return if (prevVel == null) inst
+            else prevVel * 0.65 + inst * 0.35
+    }
+    fun etaSeconds(percent: Int, velPerSec: Double?): Long? {
+        if (velPerSec == null || velPerSec < 0.05) return null
+        if (percent >= 100) return 0L
+        return ((100 - percent) / velPerSec).toLong()
+            .coerceIn(1, 86_400)
+    }
+    fun formatEta(seconds: Long): String = when {
+        seconds < 60 -> "${seconds}s left"
+        seconds < 3600 -> {
+            val m = seconds / 60; val s = seconds % 60
+            if (s == 0L) "${m}m left" else "${m}m ${s}s left"
+        }
+        else -> "${seconds / 3600}h ${(seconds % 3600) / 60}m left"
+    }
+    fun isByteLike(max: Long): Boolean = max > 10_000L
+    fun formatMb(bytes: Long): String {
+        val mb = bytes / 1_000_000.0
+        return if (mb >= 100) "${mb.toInt()} MB"
+            else String.format(java.util.Locale.US, "%.1f MB", mb)
+    }
+    /** "42% · 18.2 MB of 43.0 MB · 35s left" (parts omitted
+     *  when unknown; percent always). */
+    fun detailText(
+        percent: Int, current: Long, max: Long,
+        etaSec: Long?
+    ): String {
+        val parts = mutableListOf("$percent%")
+        if (isByteLike(max) && current in 0..max) {
+            parts += "${formatMb(current)} of ${formatMb(max)}"
+        }
+        if (etaSec != null && percent in 0..99) {
+            parts += formatEta(etaSec)
+        }
+        return parts.joinToString(" · ")
+    }
+}
+
+/** Share-to-island shelf classification (v4.2.42). */
+object ShareShelfLogic {
+    fun isUrl(text: String): Boolean {
+        val t = text.trim()
+        return (t.startsWith("http://") ||
+            t.startsWith("https://")) &&
+            !t.contains(' ') && t.length > 10
+    }
+    /** Storage kind for a shared mime/text. */
+    fun kindFor(mime: String?, text: String?): String = when {
+        mime?.startsWith("image/") == true -> "photo"
+        mime != null && mime != "text/plain" -> "document"
+        text != null && isUrl(text) -> "link"
+        else -> "link"
+    }
+    fun titleFor(
+        subject: String?, text: String?, fileName: String?
+    ): String {
+        val raw = subject?.takeIf { it.isNotBlank() }
+            ?: fileName?.takeIf { it.isNotBlank() }
+            ?: text?.trim()?.lineSequence()?.firstOrNull()
+            ?: "Shared"
+        return raw.take(80)
+    }
+    /** Text/link shares also pin (shelf = pin + Storage);
+     *  files go to Storage only. */
+    fun shouldPin(kind: String): Boolean = kind == "link"
+}
+
+/** Promoted Live Update mirror selection (v4.2.42):
+ *  mirror only OUR activities (download progress, timer,
+ *  pomodoro, countdown) — never re-post another app's
+ *  already-promoted Live Update. */
+object LiveMirrorLogic {
+    fun mirrorable(typeKey: String, percent: Int): Boolean =
+        when (typeKey) {
+            "progress_indication" -> percent in 0..99
+            "clock", "countdown" -> true
+            else -> false
+        }
+    fun shortText(
+        typeKey: String, percent: Int, timeText: String
+    ): String = when (typeKey) {
+        "progress_indication" -> "$percent%"
+        else -> timeText.take(7)
+    }
+    /** Repost at most 1/s, and only on visible change. */
+    fun shouldPost(
+        lastAtMs: Long, lastKey: String,
+        nowMs: Long, key: String
+    ): Boolean = key != lastKey && nowMs - lastAtMs >= 900
 }
 
 /** Fixed pill slots (FIX424-PILL-SIZE §5.3). */
@@ -3552,7 +4051,7 @@ object CardGestureLogic {
     val LIVE_TYPES = setOf(
         "media", "charging", "flashlight", "clock", "screen_recording",
         "voice_recorder", "navigation", "progress_indication",
-        "sports_score", "app_uninstalled"
+        "sports_score", "app_uninstalled", "live_update"
     )
 
     /** Terminal live state (progress done/failed, voice saved,
@@ -3574,7 +4073,12 @@ object CardGestureLogic {
         isOn: Boolean, terminalState: Boolean = false
     ): Gesture = when {
         isPreview || sheetOpen || replyingThisCard -> Gesture.NONE
-        typeKey in setOf("volume", "brightness", "widget") -> Gesture.NONE
+        // v4.2.64: QR display is a persistent one-time card.
+        // No swipe-dismiss/reveal tray: that drag fought the
+        // internal QR switcher swipe and shook the card.
+        // Outside tap closes it (IslandState drops it on
+        // collapse, so no pill is kept).
+        typeKey in setOf("volume", "brightness", "widget", "scanner", "toolbox", "myqr") -> Gesture.NONE
         typeKey == "flashlight" && !isOn -> Gesture.NONE
         // Terminal progress/voice/sports: direct-dismissible when
         // the shade notification is clearable (shows once, then
@@ -3831,6 +4335,11 @@ object SessionHideLogic {
                 val new = stateSig.split("|")
                 val newManeuver = new.getOrNull(0) ?: ""
                 when {
+                    // <200m to the turn resurrects even when the
+                    // manoeuvre is still UNKNOWN (v4.2.26 nav fix):
+                    // the turn is now the news.
+                    new.getOrNull(2) == "near" &&
+                        old.getOrNull(2) != "near" -> "navNearTurn"
                     newManeuver.isEmpty() || newManeuver == "UNKNOWN" ->
                         null
                     old.getOrNull(0) != newManeuver -> "navManeuver"
@@ -3838,6 +4347,10 @@ object SessionHideLogic {
                     else -> null
                 }
             }
+            // Live Update stage change resurrects a session-hidden
+            // stepper (percent ticks are not in the signature).
+            "live_update" ->
+                if (record.stateSig != stateSig) "liveStage" else null
             else -> null
         }
     }
@@ -4017,8 +4530,14 @@ object NavParseLogic {
                     .ifBlank { instruction }
             }
 
-        /** Session-hide signature: manoeuvre+phase only. */
-        val stateSig: String get() = "${maneuver.name}|${phase.name}"
+        /** Session-hide signature: manoeuvre+phase+near-turn
+         *  bucket (v4.2.26: crossing into <200m resurrects). */
+        val stateSig: String get() = "${maneuver.name}|${phase.name}|" +
+            when {
+                distanceToTurnM == null -> "none"
+                distanceToTurnM < 200.0 -> "near"
+                else -> "far"
+            }
 
         /** Dedupe signature: identical repost => no publish. */
         fun dedupeSig(actionKinds: String, iconHash: String): String =
@@ -4048,24 +4567,94 @@ object NavParseLogic {
         "app.organicmaps", "com.mappls.map"
     )
 
+    /** Distance token in a shortCriticalText (v4.2.28: allow a
+     *  short prefix like an arrow glyph or "in", and long unit
+     *  spellings — the anchored form missed PiP shapes). */
+    fun hasDistance(text: String): Boolean =
+        distanceStart.containsMatchIn(text.trim()) ||
+            distanceAny.containsMatchIn(text.trim())
+
     fun candidate(
         pkg: String, category: String, ongoing: Boolean,
-        quality: Quality, hasExitAction: Boolean, hasLargeIcon: Boolean
+        quality: Quality, hasExitAction: Boolean, hasLargeIcon: Boolean,
+        channelId: String = "",
+        hasSctDistance: Boolean = false,
+        hasProgress: Boolean = false,
+        progressStyle: Boolean = false,
+        // v4.2.28 PiP shapes: segments/points progress, promoted
+        // flag, any sct, maneuver large icon.
+        hasSegments: Boolean = false,
+        promoted: Boolean = false,
+        hasSct: Boolean = false,
+        // v4.2.30: group summaries are never the nav card;
+        // ProgressStyle-alone / indeterminate progress is a
+        // WEAK candidate (degradation, never absence).
+        groupSummary: Boolean = false,
+        indeterminate: Boolean = false
     ): Candidate = when {
-        category == "navigation" -> Candidate.STRONG
+        groupSummary -> Candidate.NONE
+        category == "navigation" && ongoing -> Candidate.STRONG
+        // v4.2.27 owner PiP bug: Maps in PiP/home may post the
+        // Live Update form without the ongoing flag reaching us
+        // (category service/empty, android.text null, distance in
+        // shortCriticalText, ProgressStyle). Strong live signals
+        // are navigation even when not ongoing; a Maps promo has
+        // none of sct-distance / progress / exit and stays NONE.
+        pkg == "com.google.android.apps.maps" &&
+            (hasSctDistance || progressStyle || hasSegments ||
+                promoted || hasSct) &&
+            (hasExitAction || hasProgress || hasSegments ||
+                hasLargeIcon || promoted ||
+                quality != Quality.RAW) -> Candidate.STRONG
+        // Degradation, never absence: a Maps post carrying a
+        // maneuver arrow icon is navigation even in RAW form;
+        // promos carry no arrow/progress/sct/exit.
+        pkg == "com.google.android.apps.maps" && hasLargeIcon &&
+            (hasExitAction || hasProgress || hasSegments ||
+                hasSct || promoted) -> Candidate.WEAK
+        pkg in KNOWN_NAV_PKGS && quality == Quality.STRONG &&
+            hasExitAction -> Candidate.STRONG
+        category == "navigation" && quality == Quality.STRONG ->
+            Candidate.STRONG
+        // Maps Android 16 promoted form: known pkg + foreground
+        // navigation channel is STRONG even when quality is RAW
+        // (bare "Starting navigation…" title). Non-ongoing promos
+        // on other channels still fall to generic.
+        pkg == "com.google.android.apps.maps" && ongoing &&
+            channelId == "1_foreground_1" -> Candidate.STRONG
         pkg in KNOWN_NAV_PKGS && ongoing &&
             (quality != Quality.RAW || hasExitAction || hasLargeIcon) ->
             Candidate.STRONG
         pkg in KNOWN_NAV_PKGS && ongoing -> Candidate.WEAK
+        // ProgressStyle alone / indeterminate spinner from a
+        // known nav pkg: WEAK presence, never silent absence.
+        pkg in KNOWN_NAV_PKGS &&
+            (progressStyle || indeterminate || hasSegments) ->
+            Candidate.WEAK
+        category == "navigation" -> Candidate.WEAK
         else -> Candidate.NONE
     }
 
+    /** Format a remaining distance (metres) for the subtitle.
+     *  Imperial when the distance-to-turn unit is imperial. */
+    fun formatRemaining(metres: Double, imperial: Boolean): String {
+        if (metres < 0) return ""
+        return if (imperial) {
+            val miles = metres / 1609.344
+            if (miles < 0.1) "${(metres / 0.3048).toInt()} ft"
+            else "%.1f mi".format(miles)
+        } else {
+            if (metres < 1000) "${metres.toInt()} m"
+            else "%.1f km".format(metres / 1000.0)
+        }
+    }
+
     private val distanceStart = Regex(
-        """^\s*(\d+(?:[.,]\d+)?)\s*(km|mi|ft|yd|m)\b""",
+        """^\s*(\d+(?:[.,]\d+)?)\s*(km|mi|ft|yd|metres?|meters?|m)\b""",
         RegexOption.IGNORE_CASE
     )
     private val distanceAny = Regex(
-        """(\d+(?:[.,]\d+)?)\s*(km|mi|ft|yd|m)\b""",
+        """(\d+(?:[.,]\d+)?)\s*(km|mi|ft|yd|metres?|meters?|m)\b""",
         RegexOption.IGNORE_CASE
     )
     private val durationRe = Regex(
@@ -4101,7 +4690,10 @@ object NavParseLogic {
 
     fun parse(
         title: String, text: String, subText: String = "",
-        bigText: String = "", infoText: String = ""
+        bigText: String = "", infoText: String = "",
+        shortCriticalText: String = "",
+        progress: Int = 0, progressMax: Int = 0,
+        isMaps: Boolean = false
     ): NavState {
         val named = listOf(
             "title" to title, "text" to text, "sub" to subText,
@@ -4110,6 +4702,22 @@ object NavParseLogic {
             .filter { it.second.isNotBlank() }
             .distinctBy { it.second }
         if (named.isEmpty()) {
+            // ProgressStyle form: every text field null, distance
+            // only in shortCriticalText (v4.2.27).
+            val sctOnly = shortCriticalText.trim()
+            val m = distanceStart.find(sctOnly)
+            if (m != null) {
+                return NavState(
+                    distanceToTurnText = m.value.trim(),
+                    distanceToTurnM = toMetres(
+                        m.groupValues[1], m.groupValues[2]
+                    ),
+                    instruction = "",
+                    phase = Phase.GUIDING,
+                    quality = Quality.WEAK,
+                    distanceField = "sct"
+                )
+            }
             return NavState(quality = Quality.RAW, phase = Phase.UNKNOWN)
         }
         val hay = named.joinToString(" ") { it.second }.lowercase()
@@ -4165,25 +4773,51 @@ object NavParseLogic {
         val exitOrdinal = Regex(
             """(\d+)(?:st|nd|rd|th)\s+exit""", RegexOption.IGNORE_CASE
         ).find(instruction)?.groupValues?.get(1)?.toIntOrNull()
+        // v4.2.26 Maps Live Update form: distance-to-turn lives in
+        // shortCriticalText when the title is maneuver-only, and
+        // remaining distance = progressMax - progress (metres).
+        var finalDistText = distText
+        var finalDistM = distM
+        var finalDistField = distField
+        var imperial = distText.lowercase().let {
+            it.endsWith("ft") || it.endsWith("mi") || it.endsWith("yd")
+        }
+        val sct = shortCriticalText.trim()
+        if (sct.isNotEmpty()) {
+            distanceStart.find(sct)?.let { m ->
+                finalDistText = m.value.trim()
+                finalDistM = toMetres(m.groupValues[1], m.groupValues[2])
+                finalDistField = "sct"
+                imperial = m.groupValues[2].lowercase() in
+                    setOf("ft", "mi", "yd")
+            }
+        }
+        var finalRemainDist = remainDist
+        var finalRemainM = remainM
+        if (isMaps && progressMax > 0 && progress in 0..progressMax) {
+            val remain = (progressMax - progress).toDouble()
+            finalRemainM = remain
+            finalRemainDist = formatRemaining(remain, imperial)
+        }
         val quality = when {
-            distText.isNotBlank() && instruction.isNotBlank() ->
+            finalDistText.isNotBlank() && instruction.isNotBlank() ->
                 Quality.STRONG
-            instruction.isNotBlank() || distText.isNotBlank() ->
+            instruction.isNotBlank() || finalDistText.isNotBlank() ->
                 Quality.WEAK
             else -> Quality.RAW
         }
         return NavState(
-            distanceToTurnText = distText,
-            distanceToTurnM = distM,
+            distanceToTurnText = finalDistText,
+            distanceToTurnM = finalDistM,
             instruction = instruction,
             maneuver = maneuver,
             etaText = eta,
             remainingTimeText = remainTime,
-            remainingDistanceText = remainDist,
-            remainingDistanceM = remainM,
+            remainingDistanceText = finalRemainDist,
+            remainingDistanceM = finalRemainM,
             phase = phase,
             quality = quality,
-            distanceField = distField,
+            distanceField = finalDistField,
             etaField = etaEntry?.first ?: "none",
             roundaboutExit = exitOrdinal
         )
@@ -5201,6 +5835,15 @@ object PillCutoutLogic {
         val rightMarkRightAligned: Boolean
     )
 
+    /**
+     * Top-edge rects only (v4.2.60): in landscape the punch
+     * hole sits on a side edge (top >> 0); letting it centre
+     * the pill dropped the pill toward mid-screen and carved
+     * a false forbidden zone. Side rects never move the pill.
+     */
+    fun topEdgeRects(rects: List<RectDp>): List<RectDp> =
+        rects.filter { it.top <= 1f && it.bottom > it.top }
+
     fun syntheticRect(screenWidthDp: Float, safeInsetTopDp: Float): RectDp {
         val cx = screenWidthDp / 2f
         val h = if (safeInsetTopDp > 0f) safeInsetTopDp else 24f
@@ -5893,122 +6536,135 @@ object MasterSwitchLogic {
 }
 
 /**
- * v4.2.26 OTP copy pill: extract a one-time code from a
- * just-arrived notification. Keyword context is REQUIRED (a bare
- * number is never a code), digits only, 4-8 long. Pure; the caller
- * keeps the result in memory only — never logged, never persisted.
+ * Sports classification (v4.2.34): strict. Weather from the
+ * Google app matched the old bare keyword/fraction test
+ * ("period", a date like 18/12) and rendered temperature/
+ * forecast in batter/bowler slots. Now: weather excluded
+ * outright; a real score pattern AND sport context (or
+ * teams-vs + score) are both required. Bare fractions,
+ * dates, "period/goal/quarter/sports" alone never match.
  */
-object OtpLogic {
-    private val KEYWORDS = listOf(
-        "otp", "one-time", "one time", "verification code",
-        "verify code", "security code", "login code",
-        "confirmation code", "auth code", "authentication code",
-        "passcode", "your code", "code is", "code:", "use code",
-        "enter code", "verification pin", "otp is"
+object SportsClassifyLogic {
+    private val weather = listOf(
+        "weather", "forecast", "°c", "°f", "humidity",
+        "feels like", "sunny", "cloudy", "rainfall",
+        "precipitation", "aqi", "air quality", "uv index",
+        "wind speed", "chance of rain", "thunderstorm"
     )
-
-    // 4-8 digits, optionally grouped once by space/hyphen
-    // ("123 456", "123-456"), never part of a longer digit run.
-    private val CODE = Regex(
-        """(?<!\d)(\d{4,8}|\d{3,4}[ -]\d{3,4})(?!\d)"""
+    private val strongContext = listOf(
+        "live score", "cricket", "wicket", "innings",
+        "stumps", "overs", "ipl", "odi", "t20", "wbbl",
+        "big bash", "test match", "premier league",
+        "champions league", "la liga", "serie a", "epl",
+        "nba", "nfl", "mlb", "nhl", "kickoff", "full-time",
+        "full time", "won by"
     )
+    // Cricket runs/wickets: runs >= 20 or wickets <= 10 with
+    // overs/innings context handled by caller pairing.
+    private val cricketScore =
+        Regex("""\b(\d{2,3})\s*/\s*([0-9]|10)\b""")
+    private val dashScore =
+        Regex("""\b(\d{1,2})\s*[-–]\s*(\d{1,2})\b""")
+    private val vsTeams = Regex(
+        """[A-Za-z][A-Za-z .]{1,30}\s+(?:vs\.?|versus)\s+[A-Za-z]""",
+        RegexOption.IGNORE_CASE)
 
-    /** Code in [text], or null. Keyword must sit within 48 chars
-     *  before the code or 32 chars after it. */
-    fun extract(text: String): String? {
-        if (text.isBlank()) return null
-        val lower = text.lowercase()
-        val keywordSpans = KEYWORDS.flatMap { kw ->
-            generateSequence(lower.indexOf(kw)) { prev ->
-                lower.indexOf(kw, prev + 1).takeIf { it >= 0 }
-            }.takeWhile { it >= 0 }
-                .map { it to it + kw.length }.toList()
-        }
-        if (keywordSpans.isEmpty()) return null
-        for (m in CODE.findAll(text)) {
-            val digits = m.value.filter { it.isDigit() }
-            if (digits.length !in 4..8) continue
-            // Money / percent / date shapes are not codes even
-            // near a keyword ("code applied: 50% off 1234").
-            val before = text.substring(
-                maxOf(0, m.range.first - 3), m.range.first
-            )
-            val after = text.getOrNull(m.range.last + 1)
-            if (before.any { it in "₹$€£" } || after == '%') continue
-            val near = keywordSpans.any { (ks, ke) ->
-                (ke <= m.range.first && m.range.first - ke <= 48) ||
-                    (ks > m.range.last && ks - m.range.last <= 32)
-            }
-            if (near) return digits
-        }
-        return null
+    fun isWeather(title: String, text: String, big: String): Boolean {
+        val hay = "$title $text $big".lowercase()
+        return weather.any { hay.contains(it) }
     }
 
-    /** First code across fields, in order. */
-    fun extractFrom(vararg fields: String): String? {
-        for (f in fields) extract(f)?.let { return it }
-        return null
+    fun isSports(title: String, text: String, big: String): Boolean {
+        if (isWeather(title, text, big)) return false
+        val hay = "$title $text $big".lowercase()
+        val context = strongContext.any { hay.contains(it) }
+        val cricket = cricketScore.containsMatchIn(hay)
+        val dash = dashScore.containsMatchIn(hay)
+        val vs = vsTeams.containsMatchIn("$title $text $big")
+        return when {
+            // Teams + any score is unambiguous.
+            vs && (cricket || dash) -> true
+            // Cricket score needs cricket context (a date
+            // fraction alone is not a score).
+            cricket && context -> true
+            // Football/basketball dash score needs league/
+            // match context (temp ranges excluded above).
+            dash && context -> true
+            else -> false
+        }
     }
 }
 
-/** v4.2.26 polling backoff: healthy/idle states poll slower;
- *  anything unhealthy keeps the fast 1s heal loop. Pure. */
-object PollBackoffLogic {
-    fun gateDelayMs(
-        masterEnabled: Boolean, screenOn: Boolean, healthy: Boolean
-    ): Long = when {
-        !masterEnabled -> 5_000L
-        !screenOn -> 5_000L
-        healthy -> 3_000L
-        else -> 1_000L
-    }
+/** Pure black island (v4.2.42): toggle removes grey outline,
+ *  tint gradients and glow; semantic arcs (charging/call/OTP)
+ *  stay. ARGB in/out for JVM tests. */
+object PureBlackLogic {
+    const val BLACK: Int = 0xFF000000.toInt()
+    /** Neutral outline colour: transparent when pure black. */
+    fun neutralOutlineArgb(pureBlack: Boolean): Int =
+        if (pureBlack) 0 else 0x40FFFFFF
+    fun gradientArgb(colours: List<Int>, pureBlack: Boolean): List<Int> =
+        if (pureBlack) colours.map { BLACK } else colours
+    fun shellTintAlpha(alpha: Float, pureBlack: Boolean): Float =
+        if (pureBlack) 0f else alpha
+    /** Inner neutral border: transparent in pure black, so
+     *  no grey inner outlines survive the toggle (v4.2.60).
+     *  Semantic coloured borders never route through here. */
+    fun innerBorderArgb(pureBlack: Boolean, alpha: Float): Int =
+        if (pureBlack) 0
+        else ((alpha.coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 24) or
+            0x00FFFFFF
+}
 
-    /** Media tick: callbacks carry changes; the poll only
-     *  discovers session switches / late art. */
-    fun mediaDelayMs(
-        masterEnabled: Boolean, integrationEnabled: Boolean,
-        gateHidden: Boolean, hasSession: Boolean,
-        artMissing: Boolean
-    ): Long = when {
-        !masterEnabled || !integrationEnabled -> 5_000L
-        gateHidden -> 5_000L
-        !hasSession -> 4_000L
-        artMissing -> 1_000L
-        else -> 5_000L
-    }
-
-    /** Banner verify: drift observer is instant; this is the
-     *  belt-and-braces check, so healthy streaks back off. */
-    fun bannerVerifyDelayMs(healthyStreak: Int): Long = when {
-        healthyStreak >= 3 -> 240_000L
-        healthyStreak >= 1 -> 120_000L
-        else -> 60_000L
+/** Album-art identity (v4.2.42): notification thumbnail is only
+ *  used when its title matches the session track title, so a
+ *  previous track / other notification art never shows. */
+object MediaArtMatchLogic {
+    fun normalize(t: String): String =
+        t.lowercase().filter { it.isLetterOrDigit() }
+    fun matches(notificationTitle: String, trackTitle: String): Boolean {
+        val a = normalize(notificationTitle)
+        val b = normalize(trackTitle)
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (a == b) return true
+        val (short, long) = if (a.length <= b.length) a to b else b to a
+        return short.length >= 4 && long.contains(short)
     }
 }
 
-/** v4.2.26 media position: derived locally from the publish
- *  anchor so the 1s republish is gone. Pure. */
-object MediaPositionLogic {
-    fun currentMs(
-        positionMs: Long, anchorElapsedMs: Long,
-        nowElapsedMs: Long, playing: Boolean, durationMs: Long
-    ): Long {
-        var pos = positionMs
-        if (playing && anchorElapsedMs > 0 &&
-            nowElapsedMs > anchorElapsedMs
-        ) {
-            pos += nowElapsedMs - anchorElapsedMs
-        }
-        if (durationMs > 0) pos = pos.coerceIn(0, durationMs)
-        return pos.coerceAtLeast(0)
+/** Per-app seek route learning (v4.2.42): some players
+ *  (BitChord) advertise ACTION_SEEK_TO but ignore it. Two far
+ *  verifies mark the session route dead for that package;
+ *  stepping (FF/REW) is then used directly. */
+object SeekRouteLogic {
+    const val SESSION_OK = "session-ok"
+    const val SESSION_DEAD = "session-dead"
+    fun afterVerify(
+        near900: Boolean, near1800: Boolean
+    ): String = if (near900 || near1800) SESSION_OK else SESSION_DEAD
+    fun useSteppingFirst(learned: String?, seekSupported: Boolean): Boolean =
+        !seekSupported || learned == SESSION_DEAD
+    /** Stop stepping within half a measured step (no overshoot). */
+    fun shouldStop(remainingMs: Long, measuredStepMs: Long): Boolean {
+        val half = maxOf(2500L, measuredStepMs / 2)
+        return kotlin.math.abs(remainingMs) <= half
     }
+}
 
-    /** Publish dedupe signature: everything VISIBLE except the
-     *  position (derived locally) and the anchor. */
-    fun signature(
-        pkg: String, title: String, artist: String,
-        durationMs: Long, playing: Boolean, spoken: Boolean,
-        artKey: String
-    ): String =
-        "$pkg|$title|$artist|$durationMs|$playing|$spoken|$artKey"
+/** Toolbox sheet + arriving pill (v4.2.42): sheet must not
+ *  freeze the stack. Non-sheet cards stay scrollable and
+ *  swipe-dismissible; the sheet card itself keeps its own
+ *  gestures (pager/tools) and is preserved underneath. */
+object SheetStackLogic {
+    fun stackScrollEnabled(
+        expanded: Boolean, morphDone: Boolean,
+        replying: Boolean, dragging: Boolean
+    ): Boolean = expanded && morphDone && !replying && !dragging
+
+    fun cardDragEnabled(
+        expanded: Boolean, morphDone: Boolean,
+        sheetOpen: Boolean, isSheetCard: Boolean,
+        exiting: Boolean, replyingThisCard: Boolean
+    ): Boolean = expanded && morphDone && !exiting &&
+        !replyingThisCard && !(sheetOpen && isSheetCard)
 }

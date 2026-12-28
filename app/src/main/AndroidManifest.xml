@@ -7,8 +7,19 @@
     <!-- Persistence -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- HUD scanner camera from overlay (Android 14+ while-in-use):
+         IslandService must add TYPE_CAMERA to startForeground
+         while a scan is active + CAMERA granted, revert after. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Advanced Protection read (API 36+, install-time):
+         without it the probe throws and AP reads probe-fail,
+         sending the user into a dead off/on loop. Read-only;
+         we never turn AP off (no Shizuku shortcut, ever). -->
+    <uses-permission android:name="android.permission.QUERY_ADVANCED_PROTECTION_MODE" />
+    <!-- Promoted Live Updates (Android 16, opt-in mirror) -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- Features -->
@@ -39,6 +50,35 @@
     <uses-permission android:name="android.permission.CALL_COMPANION_APP" />
     <uses-permission android:name="android.permission.MANAGE_ONGOING_CALLS"
         tools:ignore="ProtectedPermissions" />
+    <!-- Optional SMS OTP route (v4.2.27): declared but NOT granted
+         unless the owner turns on "Read SMS for OTP" in
+         Notifications settings (default off). -->
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <!-- Toolbox timers via Clock (AlarmClock.ACTION_SET_TIMER) -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <!-- Scanners (v4.2.32): camera preview lives in the island
+         HUD overlay; CAMERA is requested only when a scan tile
+         is tapped (transparent trampoline, then back to HUD). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Notes voice notes: requested only when the mic
+         button in the Notes HUD is tapped (trampoline). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Calendar pill (v4.2.77): declared but NOT granted
+         unless the user turns on "Calendar pill" in
+         Features (default off, runtime request then). -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
+    <!-- ML Kit's metrics library merges INTERNET in; this app
+         must never hold it. Bundled barcode model + on-device
+         doc flow work fully offline without it. -->
+    <uses-permission
+        android:name="android.permission.INTERNET"
+        tools:node="remove" />
 
     <queries>
         <package android:name="com.google.android.apps.maps" />
@@ -53,7 +93,7 @@
         android:name=".IslandApplication"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
-        android:label="Mohnish Island"
+        android:label="${appLabel}"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.MohnishIsland"
@@ -71,6 +111,16 @@
             </intent-filter>
         </activity>
 
+        <!-- Charging lock wake (v4.2.52, default OFF):
+             showWhenLocked only, never dismisses keyguard,
+             finishes on unlock/call/screen-off/timeout. -->
+        <activity
+            android:name=".ChargingLockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <activity
             android:name=".WidgetConfigActivity"
             android:exported="false"
@@ -78,11 +128,74 @@
             android:configChanges="uiMode"
             android:theme="@style/Theme.MohnishIsland" />
 
+
+        <!-- Scanner trampoline ONLY: CAMERA permission request
+             and the optional Google document scanner need an
+             Activity; the scanner itself lives in the HUD
+             overlay. Transparent, no UI, finishes instantly and
+             returns to the HUD card. -->
+        <activity
+            android:name=".ScannerTrampolineActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Notes trampoline: Photos/Camera/Files picks,
+             voice-note permission + mic foreground host,
+             Add-to-Home shortcut open. Transparent, no UI;
+             results return to the Notes HUD underneath.
+             Exported so launcher pinned shortcuts can open
+             a note; modes only open notes/pickers. -->
+        <activity
+            android:name=".NotesTrampolineActivity"
+            android:taskAffinity="${applicationId}.notesTrampoline"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Share-to-island shelf (v4.2.42): transparent
+             trampoline, saves to Storage (+ pin text/link),
+             island pill confirms. No UI. -->
+        <activity
+            android:name=".ShareActivity"
+            android:exported="true"
+            android:label="Mohnish Island"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- Share saved scans (fallback storage route) -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.scannerfiles"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/scanner_file_paths" />
+        </provider>
+
         <!-- Persistence anchor: foreground service owns island liveness -->
         <service
             android:name=".IslandService"
             android:exported="false"
-            android:foregroundServiceType="specialUse"
+            android:foregroundServiceType="specialUse|camera"
             android:stopWithTask="false">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
@@ -151,6 +264,156 @@
             <meta-data
                 android:name="android.telecom.IN_CALL_SERVICE_UI"
                 android:value="false" />
+        </service>
+
+        <!-- SMS OTP receiver: inert unless the owner enables the
+             toggle AND grants RECEIVE_SMS. System-only sender via
+             BROADCAST_SMS permission. -->
+        <receiver
+            android:name=".SmsOtpReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter android:priority="100">
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Hold Power button -> Toolbox (v4.2.43): default-
+             assistant trio, opt-in only via system Settings.
+             All three services + meta-data must stay or the
+             app silently vanishes from the assistant picker.
+             Single process, no new permission, no
+             RECORD_AUDIO. Session delegates to the island
+             HUD; it never renders Toolbox itself and never
+             reads AssistStructure. -->
+        <service
+            android:name=".IslandVoiceInteractionService"
+            android:exported="true"
+            android:label="Mohnish Island"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/voice_interaction_service" />
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".IslandVoiceInteractionSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
+        <service
+            android:name=".IslandRecognitionService"
+            android:exported="true"
+            android:label="Mohnish Island">
+            <meta-data
+                android:name="android.speech"
+                android:resource="@xml/recognition_service" />
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
+
+        <!-- ACTION_ASSIST trampoline for OEMs that route the
+             assistant slot to an activity; also the QS tile
+             collapse target. Transparent, no UI. -->
+        <activity
+            android:name=".IslandAssistActivity"
+            android:exported="true"
+            android:label="Mohnish Island"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Screen Sense result (v4.2.66): full-screen
+             black sheet over the captured screen. The
+             screenshot lives in memory only. -->
+        <activity
+            android:name=".SenseScanActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.MohnishIsland" />
+
+        <!-- Screen Sense QS trampoline: collapses the
+             shade, starts capture, finishes. No UI. -->
+        <activity
+            android:name=".SenseScanTrampolineActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Screen Sense Quick Settings tile. -->
+        <service
+            android:name=".ScreenSenseTileService"
+            android:exported="true"
+            android:label="Screen Sense"
+            android:icon="@drawable/ic_tile_sense"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="false" />
+        </service>
+
+        <!-- Quick Settings fallback: Toolbox with no
+             assistant-role trade-off. -->
+        <service
+            android:name=".ToolboxTileService"
+            android:exported="true"
+            android:label="Toolbox"
+            android:icon="@drawable/ic_tile_toolbox"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="false" />
+        </service>
+
+        <!-- StandBy charging clock (v4.2.77, default OFF):
+             component stays disabled until the Features
+             toggle turns it on, so the dream cannot be
+             picked in system Settings while StandBy is off.
+             Turning the toggle off disables it again. -->
+        <!-- Fallback StandBy surface over the lock
+             screen when the system dream is not
+             configured (v4.2.78). Internal only. -->
+        <activity
+            android:name=".StandByActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:configChanges="orientation|screenSize|uiMode"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
+        <service
+            android:name=".StandByDreamService"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Mohnish Island StandBy"
+            android:icon="@drawable/dream_standby_preview"
+            android:permission="android.permission.BIND_DREAM_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data android:name="android.service.dream" android:resource="@xml/dream_standby" />
         </service>
 
         <!-- Shizuku provider -->

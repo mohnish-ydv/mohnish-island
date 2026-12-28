@@ -14,7 +14,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-enum class Glyph { PLAY, PLAY_SMALL, PAUSE, PREV, NEXT, BOLT, POWER, TORCH, CLOSE, CHECK, CHEVRON_RIGHT, CHEVRON_DOWN, FLAG, STOP, VOLUME, VIBRATE, SILENT, BRIGHTNESS, BRIGHTNESS_AUTO, MOON, WIFI, WIFI_OFF, BLUETOOTH, HEADPHONES, LOCK, ROTATE, USB, HOTSPOT, VPN, DND, TROPHY, PIN, DOWNLOAD, UPLOAD, CLOCK, TIMER, HOURGLASS, SEND, WAVE, QUEUE, WATTS, REROUTE, THERMOMETER, BATTERY_LOW, AIRPLANE, UPDATE, MIC, REPLY, MUTE, READ, DRAG, ARROW_BACK, NORTH_EAST, SETTINGS, APPS, TUNE, WIDGETS, MUSIC, NAV_ARROW, CRICKET, CALL, NOTIFICATIONS, NOTIFICATIONS_ACTIVE, ARROW_UP, ARROW_DOWN, LOCK_OPEN, SUN, RECORD, HOME }
+enum class Glyph { PLAY, PLAY_SMALL, PAUSE, PREV, NEXT, BOLT, POWER, TORCH, CLOSE, CHECK, CHEVRON_RIGHT, CHEVRON_DOWN, FLAG, STOP, VOLUME, VIBRATE, SILENT, BRIGHTNESS, BRIGHTNESS_AUTO, MOON, WIFI, WIFI_OFF, BLUETOOTH, HEADPHONES, LOCK, ROTATE, USB, HOTSPOT, VPN, DND, TROPHY, PIN, DOWNLOAD, UPLOAD, CLOCK, TIMER, HOURGLASS, SEND, WAVE, QUEUE, WATTS, REROUTE, THERMOMETER, BATTERY_LOW, AIRPLANE, UPDATE, MIC, REPLY, MUTE, READ, DRAG, ARROW_BACK, NORTH_EAST, SETTINGS, APPS, TUNE, WIDGETS, MUSIC, NAV_ARROW, CRICKET, CALL, NOTIFICATIONS, NOTIFICATIONS_ACTIVE, ARROW_UP, ARROW_DOWN, LOCK_OPEN, SUN, RECORD, HOME, QR, DOC, CAMERA, IMAGE, NOTE, FOLDER, TRASH, SPARKLE, INFO, PEN, SCAN, CALENDAR, ASSISTANT, COPY, SEARCH, SHARE, EXTRACT, EXPORT, QR_SCAN, SCREEN_SENSE, LASSO, CARD, CONTACT, MAIL, CHAT, BARCODE, COIN }
 
 /**
  * Material Symbols Rounded, filled (FILL=1, opsz 24), vendored from
@@ -31,7 +31,7 @@ private fun glyphPathData(glyph: Glyph): String? = when (glyph) {
         Glyph.NEXT -> "M660-280v-400q0-17 11.5-28.5T700-720q17 0 28.5 11.5T740-680v400q0 17-11.5 28.5T700-240q-17 0-28.5-11.5T660-280Zm-440-35v-330q0-18 12-29t28-11q5 0 11 1t11 5l248 166q9 6 13.5 14.5T548-480q0 10-4.5 18.5T530-447L282-281q-5 4-11 5t-11 1q-16 0-28-11t-12-29Z"
         Glyph.BOLT -> "M360-360H236q-24 0-35.5-21.5T203-423l299-430q10-14 26-19.5t33 .5q17 6 25 21t6 32l-32 259h155q26 0 36.5 23t-6.5 43L416-100q-11 13-27 17t-31-3q-15-7-23.5-21.5T328-139l32-221Z"
         Glyph.POWER -> "M440-480v-320q0-17 11.5-28.5T480-840q17 0 28.5 11.5T520-800v320q0 17-11.5 28.5T480-440q-17 0-28.5-11.5T440-480Zm40 360q-74 0-139.5-28.5T226-226q-49-49-77.5-114.5T120-480q0-69 25-131t70-112q12-14 29.5-14.5T275-725q11 11 10 27.5T273-668q-35 38-54 86t-19 102q0 116 82 198t198 82q117 0 198.5-82T760-480q0-54-18.5-102T688-668q-12-13-13-29.5t10-27.5q13-13 31-12.5t30 14.5q45 50 69.5 112T840-480q0 74-28.5 139.5t-77 114.5q-48.5 49-114 77.5T480-120Z"
-        Glyph.TORCH -> "M240-760v-40q0-33 23.5-56.5T320-880h320q33 0 56.5 23.5T720-800v40H240Zm240 420q25 0 42.5-17.5T540-400q0-25-17.5-42.5T480-460q-25 0-42.5 17.5T420-400q0 25 17.5 42.5T480-340ZM320-160v-360l-67-100q-7-10-10-21t-3-23v-16h480v16q0 12-3 23t-10 21l-67 100v360q0 33-23.5 56.5T560-80H400q-33 0-56.5-23.5T320-160Z"
+        Glyph.TORCH -> "M450-920h60v120h-60Z M245-875l55-32 58 100-55 32Z M715-875l-55-32-58 100 55 32Z M295-705h370l-52 185H347Z M390-520h180v355q0 65-65 65h-50q-65 0-65-65Z M480-405m-42 0a42 42 0 1 0 84 0a42 42 0 1 0-84 0Z"
         Glyph.CLOSE -> "M480-424 284-228q-11 11-28 11t-28-11q-11-11-11-28t11-28l196-196-196-196q-11-11-11-28t11-28q11-11 28-11t28 11l196 196 196-196q11-11 28-11t28 11q11 11 11 28t-11 28L536-480l196 196q11 11 11 28t-11 28q-11 11-28 11t-28-11L480-424Z"
         Glyph.CHECK -> "m382-354 339-339q12-12 28-12t28 12q12 12 12 28.5T777-636L410-268q-12 12-28 12t-28-12L182-440q-12-12-11.5-28.5T183-497q12-12 28.5-12t28.5 12l142 143Z"
         Glyph.CHEVRON_RIGHT -> "M504-480 348-636q-11-11-11-28t11-28q11-11 28-11t28 11l184 184q6 6 8.5 13t2.5 15q0 8-2.5 15t-8.5 13L404-268q-11 11-28 11t-28-11q-11-11-11-28t11-28l156-156Z"
@@ -89,11 +89,33 @@ private fun glyphPathData(glyph: Glyph): String? = when (glyph) {
         Glyph.ARROW_UP -> "M440-647 244-451q-12 12-28 11.5T188-452q-11-12-11.5-28t11.5-28l264-264q6-6 13-8.5t15-2.5q8 0 15 2.5t13 8.5l264 264q11 11 11 27.5T772-452q-12 12-28.5 12T715-452L520-647v447q0 17-11.5 28.5T480-160q-17 0-28.5-11.5T440-200v-447Z"
         Glyph.ARROW_DOWN -> "M440-313v-447q0-17 11.5-28.5T480-800q17 0 28.5 11.5T520-760v447l196-196q12-12 28-11.5t28 12.5q11 12 11.5 28T772-452L508-188q-6 6-13 8.5t-15 2.5q-8 0-15-2.5t-13-8.5L188-452q-11-11-11-27.5t11-28.5q12-12 28.5-12t28.5 12l195 195Z"
         Glyph.HOME -> "M240-200h120v-240h240v240h120v-360L480-740 240-560v360Zm-80 80v-480L480-850l320 250v480H560v-240H400v240H160Z"
-        Glyph.STOP, Glyph.LOCK_OPEN, Glyph.SUN, Glyph.RECORD -> null
+        // Library tab: folder silhouette (tab top-left).
+        Glyph.FOLDER -> "M160-160q-33 0-56.5-23.5T80-240v-480q0-33 23.5-56.5T160-800h200l80 80h360q33 0 56.5 23.5T880-640v400q0 33-23.5 56.5T800-160H160Z"
+        // Bin: lidded can, slots cut by reverse winding.
+        Glyph.TRASH -> "M280-160q-33 0-56.5-23.5T200-240v-480h-40q-17 0-28.5-11.5T120-760q0-17 11.5-28.5T160-800h200v-40q0-33 23.5-56.5T440-920h80q33 0 56.5 23.5T600-840v40h200q17 0 28.5 11.5T840-760q0 17-11.5 28.5T760-720h-40v480q0 33-23.5 56.5T680-160H280Zm80-120h80v-400h-80v400Zm160 0h80v-400h-80v400Z"
+        Glyph.SPARKLE -> "M480-120q-14 0-24-9.5T446-154q-4-110-50.5-184T286-446q-14-3-23.5-13T254-484q0-14 9.5-24T288-518q63-4 108-50.5T446-678q3-14 13-23.5T484-710q14 0 24 9.5T518-676q4 63 50.5 108T678-518q14 3 23.5 13T710-480q0 14-9.5 24T676-446q-63 4-108 50.5T518-286q-3 14-13 23.5T480-254v134ZM720-640q-8 0-14-6t-6-14q-2-44-24-73t-56-35q-8-2-14-8t-6-16q0-8 6-14t14-6q44-2 73-24t35-56q2-8 8-14t16-6q8 0 14 6t6 14q2 44 24 73t56 35q8 2 14 8t6 16q0 8-6 14t-14 6q-44 2-73 24t-35 56q-2 8-8 14t-16 6v112ZM240-80q-8 0-14-6t-6-14q-2-44-24-73t-56-35q-8-2-14-8t-6-16q0-8 6-14t14-6q44-2 73-24t35-56q2-8 8-14t16-6q8 0 14 6t6 14q2 44 24 73t56 35q8 2 14 8t6 16q0 8-6 14t-14 6q-44 2-73 24t-35 56q-2 8-8 14t-16 6v112Z"
+        Glyph.INFO -> "M480-160q-133 0-226.5-93.5T160-480q0-133 93.5-226.5T480-800q133 0 226.5 93.5T800-480q0 133-93.5 226.5T480-160Zm0-80q100 0 170-70t70-170q0-100-70-170t-170-70q-100 0-170 70t-70 170q0 100 70 170t170 70Zm0-160v-200q0-17 11.5-28.5T520-640q17 0 28.5 11.5T560-600v200q0 17-11.5 28.5T520-360q-17 0-28.5-11.5T480-400Zm40-320q-17 0-28.5-11.5T440-760q0-17 11.5-28.5T480-800q17 0 28.5 11.5T520-760q0 17-11.5 28.5T480-720Z"
+        Glyph.STOP, Glyph.LOCK_OPEN, Glyph.SUN, Glyph.RECORD,
+        Glyph.QR, Glyph.DOC, Glyph.CAMERA, Glyph.IMAGE,
+        Glyph.NOTE, Glyph.PEN, Glyph.SCAN,
+        Glyph.CALENDAR, Glyph.ASSISTANT,
+        Glyph.COPY, Glyph.SEARCH, Glyph.SHARE,
+        Glyph.EXTRACT, Glyph.EXPORT, Glyph.QR_SCAN,
+        Glyph.SCREEN_SENSE, Glyph.LASSO, Glyph.CARD,
+        Glyph.CONTACT, Glyph.MAIL, Glyph.CHAT,
+        Glyph.BARCODE, Glyph.COIN -> null
     }
 
 @Composable
 fun GlyphIcon(glyph: Glyph, tint: Color, size: Dp = 24.dp, modifier: Modifier = Modifier) {
+    // Pure black (v4.2.62): near-white glyphs dim to a
+    // readable neutral; semantic/accent tints unchanged.
+    // Settings (no LocalAlertColours) is untouched.
+    val resolvedColours = LocalAlertColours.current
+    @Suppress("NAME_SHADOWING")
+    val tint = if (resolvedColours != null) {
+        tint.dimForPureBlack(resolvedColours)
+    } else tint
     val path: Path? = remember(glyph) {
         glyphPathData(glyph)?.let { PathParser().parsePathString(it).toPath() }
     }
@@ -165,6 +187,475 @@ fun GlyphIcon(glyph: Glyph, tint: Color, size: Dp = 24.dp, modifier: Modifier = 
                     strokeWidth = w * 0.09f,
                     cap = androidx.compose.ui.graphics.StrokeCap.Round
                 )
+            }
+            return@Canvas
+        }
+        // Toolbox glyphs drawn directly (no vendored path):
+        // QR finder squares, document, camera, photo, note.
+        if (glyph == Glyph.QR || glyph == Glyph.DOC ||
+            glyph == Glyph.CAMERA || glyph == Glyph.IMAGE ||
+            glyph == Glyph.NOTE || glyph == Glyph.PEN ||
+            glyph == Glyph.SCAN || glyph == Glyph.CALENDAR ||
+            glyph == Glyph.ASSISTANT || glyph == Glyph.COPY ||
+            glyph == Glyph.SEARCH || glyph == Glyph.SHARE ||
+            glyph == Glyph.EXTRACT || glyph == Glyph.EXPORT ||
+            glyph == Glyph.QR_SCAN || glyph == Glyph.SCREEN_SENSE ||
+            glyph == Glyph.LASSO || glyph == Glyph.CARD ||
+            glyph == Glyph.CONTACT || glyph == Glyph.MAIL ||
+            glyph == Glyph.CHAT || glyph == Glyph.BARCODE ||
+            glyph == Glyph.COIN
+        ) {
+            val w = this.size.width; val h = this.size.height
+            val stroke = androidx.compose.ui.graphics.drawscope
+                .Stroke(width = w * 0.09f)
+            fun box(x: Float, y: Float, bw: Float, bh: Float,
+                    filled: Boolean = false) {
+                if (filled) {
+                    drawRect(tint, Offset(w * x, h * y),
+                        Size(w * bw, h * bh))
+                } else {
+                    drawRoundRect(
+                        tint, Offset(w * x, h * y),
+                        Size(w * bw, h * bh),
+                        CornerRadius(w * 0.08f), style = stroke)
+                }
+            }
+            when (glyph) {
+                Glyph.QR -> {
+                    box(0.08f, 0.08f, 0.34f, 0.34f)
+                    box(0.58f, 0.08f, 0.34f, 0.34f)
+                    box(0.08f, 0.58f, 0.34f, 0.34f)
+                    box(0.19f, 0.19f, 0.12f, 0.12f, true)
+                    box(0.69f, 0.19f, 0.12f, 0.12f, true)
+                    box(0.19f, 0.69f, 0.12f, 0.12f, true)
+                    box(0.58f, 0.58f, 0.14f, 0.14f, true)
+                    box(0.78f, 0.78f, 0.14f, 0.14f, true)
+                }
+                Glyph.DOC, Glyph.NOTE -> {
+                    box(0.22f, 0.06f, 0.56f, 0.88f)
+                    listOf(0.30f, 0.48f, 0.66f).forEach { y ->
+                        drawLine(
+                            tint, Offset(w * 0.34f, h * y),
+                            Offset(w * 0.66f, h * y),
+                            strokeWidth = w * 0.08f,
+                            cap = androidx.compose.ui.graphics
+                                .StrokeCap.Round)
+                    }
+                    if (glyph == Glyph.NOTE) {
+                        drawCircle(
+                            tint, radius = w * 0.10f,
+                            center = Offset(w * 0.78f, h * 0.16f))
+                    }
+                }
+                Glyph.CAMERA -> {
+                    box(0.06f, 0.24f, 0.88f, 0.58f)
+                    box(0.34f, 0.12f, 0.32f, 0.14f, true)
+                    drawCircle(
+                        tint, radius = w * 0.17f,
+                        center = Offset(w / 2, h * 0.53f),
+                        style = stroke)
+                }
+                Glyph.PEN -> {
+                    // Outline pencil, no underline (v4.2.75
+                    // Breeno uniform outline set).
+                    val pen = Path().apply {
+                        moveTo(w * 0.16f, h * 0.84f)
+                        lineTo(w * 0.23f, h * 0.59f)
+                        lineTo(w * 0.65f, h * 0.17f)
+                        lineTo(w * 0.83f, h * 0.35f)
+                        lineTo(w * 0.41f, h * 0.77f)
+                        close()
+                    }
+                    drawPath(
+                        pen, tint,
+                        style = androidx.compose.ui.graphics
+                            .drawscope.Stroke(
+                                width = w * 0.085f,
+                                join = androidx.compose.ui.graphics
+                                    .StrokeJoin.Round))
+                    drawLine(
+                        tint, Offset(w * 0.23f, h * 0.59f),
+                        Offset(w * 0.41f, h * 0.77f),
+                        strokeWidth = w * 0.085f)
+                }
+                Glyph.SCAN -> {
+                    // Corner brackets + scan line.
+                    listOf(
+                        0.08f to 0.08f, 0.92f to 0.08f,
+                        0.08f to 0.92f, 0.92f to 0.92f
+                    ).forEach { (cx, cy) ->
+                        val dx = if (cx < 0.5f) 1f else -1f
+                        val dy = if (cy < 0.5f) 1f else -1f
+                        drawLine(tint,
+                            Offset(w * cx, h * cy),
+                            Offset(w * (cx + dx * 0.24f),
+                                h * cy),
+                            strokeWidth = w * 0.10f,
+                            cap = androidx.compose.ui.graphics
+                                .StrokeCap.Round)
+                        drawLine(tint,
+                            Offset(w * cx, h * cy),
+                            Offset(w * cx,
+                                h * (cy + dy * 0.24f)),
+                            strokeWidth = w * 0.10f,
+                            cap = androidx.compose.ui.graphics
+                                .StrokeCap.Round)
+                    }
+                    drawLine(tint, Offset(w * 0.18f, h * 0.5f),
+                        Offset(w * 0.82f, h * 0.5f),
+                        strokeWidth = w * 0.09f,
+                        cap = androidx.compose.ui.graphics
+                            .StrokeCap.Round)
+                }
+                Glyph.CALENDAR -> {
+                    box(0.10f, 0.16f, 0.80f, 0.74f)
+                    drawLine(tint, Offset(w * 0.10f, h * 0.38f),
+                        Offset(w * 0.90f, h * 0.38f),
+                        strokeWidth = w * 0.09f)
+                    listOf(0.30f, 0.70f).forEach { x ->
+                        drawLine(tint,
+                            Offset(w * x, h * 0.06f),
+                            Offset(w * x, h * 0.26f),
+                            strokeWidth = w * 0.10f,
+                            cap = androidx.compose.ui.graphics
+                                .StrokeCap.Round)
+                    }
+                    drawCircle(tint, w * 0.09f,
+                        Offset(w * 0.5f, h * 0.64f))
+                }
+                Glyph.ASSISTANT -> {
+                    // Orb with sparkle core.
+                    drawCircle(tint, w * 0.38f,
+                        Offset(w / 2, h / 2), style = stroke)
+                    drawCircle(tint, w * 0.13f,
+                        Offset(w / 2, h / 2))
+                    drawCircle(tint, w * 0.07f,
+                        Offset(w * 0.82f, h * 0.18f))
+                }
+                Glyph.COPY -> {
+                    // Two outline sheets (v4.2.75).
+                    box(0.32f, 0.08f, 0.56f, 0.66f)
+                    box(0.12f, 0.26f, 0.56f, 0.66f)
+                }
+                Glyph.SEARCH -> {
+                    // Magnifier: thick ring + angled handle.
+                    drawCircle(
+                        tint, radius = w * 0.30f,
+                        center = Offset(w * 0.42f, h * 0.42f),
+                        style = androidx.compose.ui.graphics
+                            .drawscope.Stroke(width = w * 0.13f))
+                    drawLine(
+                        tint, Offset(w * 0.64f, h * 0.64f),
+                        Offset(w * 0.88f, h * 0.88f),
+                        strokeWidth = w * 0.15f,
+                        cap = androidx.compose.ui.graphics
+                            .StrokeCap.Round)
+                }
+                Glyph.SHARE -> {
+                    // Three connected nodes.
+                    val a = Offset(w * 0.78f, h * 0.18f)
+                    val b = Offset(w * 0.22f, h * 0.50f)
+                    val c = Offset(w * 0.78f, h * 0.82f)
+                    drawLine(tint, b, a, strokeWidth = w * 0.09f)
+                    drawLine(tint, b, c, strokeWidth = w * 0.09f)
+                    listOf(a, b, c).forEach {
+                        drawCircle(tint, w * 0.14f, it)
+                    }
+                }
+                Glyph.EXTRACT -> {
+                    // Scan corners + text lines (v4.2.75).
+                    listOf(
+                        0.08f to 0.08f, 0.92f to 0.08f,
+                        0.08f to 0.92f, 0.92f to 0.92f
+                    ).forEach { (cx, cy) ->
+                        val dx = if (cx < 0.5f) 1f else -1f
+                        val dy = if (cy < 0.5f) 1f else -1f
+                        drawLine(tint,
+                            Offset(w * cx, h * cy),
+                            Offset(w * (cx + dx * 0.22f),
+                                h * cy),
+                            strokeWidth = w * 0.085f,
+                            cap = androidx.compose.ui.graphics
+                                .StrokeCap.Round)
+                        drawLine(tint,
+                            Offset(w * cx, h * cy),
+                            Offset(w * cx,
+                                h * (cy + dy * 0.22f)),
+                            strokeWidth = w * 0.085f,
+                            cap = androidx.compose.ui.graphics
+                                .StrokeCap.Round)
+                    }
+                    listOf(0.34f, 0.50f, 0.66f).forEach { y ->
+                        drawLine(
+                            tint, Offset(w * 0.28f, h * y),
+                            Offset(w * 0.72f, h * y),
+                            strokeWidth = w * 0.085f,
+                            cap = androidx.compose.ui.graphics
+                                .StrokeCap.Round)
+                    }
+                }
+                Glyph.EXPORT -> {
+                    // Doc outline + diagonal arrow out
+                    // (v4.2.75, was iOS tray).
+                    box(0.14f, 0.30f, 0.56f, 0.62f)
+                    drawLine(
+                        tint, Offset(w * 0.52f, h * 0.48f),
+                        Offset(w * 0.84f, h * 0.16f),
+                        strokeWidth = w * 0.085f,
+                        cap = androidx.compose.ui.graphics
+                            .StrokeCap.Round)
+                    val head = Path().apply {
+                        moveTo(w * 0.60f, h * 0.14f)
+                        lineTo(w * 0.86f, h * 0.14f)
+                        lineTo(w * 0.86f, h * 0.40f)
+                    }
+                    drawPath(
+                        head, tint,
+                        style = androidx.compose.ui.graphics
+                            .drawscope.Stroke(
+                                width = w * 0.085f,
+                                cap = androidx.compose.ui.graphics
+                                    .StrokeCap.Round,
+                                join = androidx.compose.ui.graphics
+                                    .StrokeJoin.Round))
+                }
+                Glyph.QR_SCAN -> {
+                    // Camera viewfinder + real QR inside:
+                    // corner brackets, three finder rings
+                    // with solid cores, modules bottom-right.
+                    // Distinct from My QR (plain code, no
+                    // brackets) and Screen Sense (phone).
+                    listOf(
+                        0.06f to 0.06f, 0.94f to 0.06f,
+                        0.06f to 0.94f, 0.94f to 0.94f
+                    ).forEach { (cx, cy) ->
+                        val dx = if (cx < 0.5f) 1f else -1f
+                        val dy = if (cy < 0.5f) 1f else -1f
+                        val cap = androidx.compose.ui.graphics
+                            .StrokeCap.Round
+                        drawLine(tint, Offset(w * cx, h * cy),
+                            Offset(w * (cx + dx * 0.22f), h * cy),
+                            strokeWidth = w * 0.10f, cap = cap)
+                        drawLine(tint, Offset(w * cx, h * cy),
+                            Offset(w * cx, h * (cy + dy * 0.22f)),
+                            strokeWidth = w * 0.10f, cap = cap)
+                    }
+                    listOf(
+                        0.24f to 0.24f, 0.62f to 0.24f,
+                        0.24f to 0.62f
+                    ).forEach { (x, y) ->
+                        drawRoundRect(
+                            tint, Offset(w * x, h * y),
+                            Size(w * 0.20f, h * 0.20f),
+                            CornerRadius(w * 0.04f),
+                            style = androidx.compose.ui.graphics
+                                .drawscope.Stroke(width = w * 0.07f))
+                        box(x + 0.055f, y + 0.055f,
+                            0.09f, 0.09f, true)
+                    }
+                    box(0.62f, 0.62f, 0.09f, 0.09f, true)
+                    box(0.75f, 0.75f, 0.09f, 0.09f, true)
+                    box(0.75f, 0.62f, 0.05f, 0.05f, true)
+                    box(0.62f, 0.78f, 0.05f, 0.05f, true)
+                }
+                Glyph.SCREEN_SENSE -> {
+                    // Phone screen being read: tall rounded
+                    // handset, punch-hole, text lines on the
+                    // page, home bar, sparkle at the corner.
+                    // No brackets, no QR squares — never
+                    // confused with QR scan.
+                    drawRoundRect(
+                        tint, Offset(w * 0.22f, h * 0.05f),
+                        Size(w * 0.52f, h * 0.90f),
+                        CornerRadius(w * 0.13f),
+                        style = androidx.compose.ui.graphics
+                            .drawscope.Stroke(width = w * 0.09f))
+                    drawCircle(tint, w * 0.035f,
+                        Offset(w * 0.48f, h * 0.14f))
+                    listOf(
+                        0.30f to 0.62f, 0.44f to 0.62f,
+                        0.58f to 0.48f
+                    ).forEach { (y, x2) ->
+                        drawLine(
+                            tint, Offset(w * 0.34f, h * y),
+                            Offset(w * x2, h * y),
+                            strokeWidth = w * 0.075f,
+                            cap = androidx.compose.ui.graphics
+                                .StrokeCap.Round)
+                    }
+                    drawLine(
+                        tint, Offset(w * 0.40f, h * 0.86f),
+                        Offset(w * 0.56f, h * 0.86f),
+                        strokeWidth = w * 0.07f,
+                        cap = androidx.compose.ui.graphics
+                            .StrokeCap.Round)
+                    val s = Path().apply {
+                        moveTo(w * 0.84f, h * 0.02f)
+                        lineTo(w * 0.89f, h * 0.15f)
+                        lineTo(w * 0.99f, h * 0.20f)
+                        lineTo(w * 0.89f, h * 0.25f)
+                        lineTo(w * 0.84f, h * 0.38f)
+                        lineTo(w * 0.79f, h * 0.25f)
+                        lineTo(w * 0.69f, h * 0.20f)
+                        lineTo(w * 0.79f, h * 0.15f)
+                        close()
+                    }
+                    drawPath(s, tint)
+                }
+                Glyph.LASSO -> {
+                    // Head-in-loop circle-select (v4.2.75):
+                    // open loop around a head silhouette, NO
+                    // diagonal tail (the tail read as Search
+                    // in the v4.2.74 recording).
+                    drawArc(
+                        tint, startAngle = -55f,
+                        sweepAngle = 305f, useCenter = false,
+                        topLeft = Offset(w * 0.10f, h * 0.08f),
+                        size = Size(w * 0.80f, h * 0.80f),
+                        style = androidx.compose.ui.graphics
+                            .drawscope.Stroke(
+                                width = w * 0.085f,
+                                cap = androidx.compose.ui.graphics
+                                    .StrokeCap.Round))
+                    drawCircle(
+                        tint, radius = w * 0.13f,
+                        center = Offset(w * 0.50f, h * 0.40f),
+                        style = androidx.compose.ui.graphics
+                            .drawscope.Stroke(
+                                width = w * 0.085f))
+                    drawArc(
+                        tint, startAngle = 200f,
+                        sweepAngle = 140f, useCenter = false,
+                        topLeft = Offset(w * 0.28f, h * 0.52f),
+                        size = Size(w * 0.44f, h * 0.36f),
+                        style = androidx.compose.ui.graphics
+                            .drawscope.Stroke(
+                                width = w * 0.085f,
+                                cap = androidx.compose.ui.graphics
+                                    .StrokeCap.Round))
+                }
+                Glyph.CARD -> {
+                    // Bank card: body, stripe, chip.
+                    box(0.06f, 0.18f, 0.88f, 0.64f)
+                    drawRect(tint, Offset(w * 0.06f, h * 0.32f),
+                        Size(w * 0.88f, h * 0.13f))
+                    box(0.16f, 0.58f, 0.20f, 0.14f, true)
+                    drawLine(
+                        tint, Offset(w * 0.52f, h * 0.65f),
+                        Offset(w * 0.84f, h * 0.65f),
+                        strokeWidth = w * 0.07f,
+                        cap = androidx.compose.ui.graphics
+                            .StrokeCap.Round)
+                }
+                Glyph.CONTACT -> {
+                    // Person with a plus: add-contact.
+                    drawCircle(tint, w * 0.17f,
+                        Offset(w * 0.42f, h * 0.34f))
+                    val shoulders = Path().apply {
+                        moveTo(w * 0.10f, h * 0.88f)
+                        quadraticBezierTo(
+                            w * 0.12f, h * 0.58f,
+                            w * 0.42f, h * 0.58f)
+                        quadraticBezierTo(
+                            w * 0.66f, h * 0.58f,
+                            w * 0.70f, h * 0.88f)
+                        close()
+                    }
+                    drawPath(shoulders, tint)
+                    drawLine(tint, Offset(w * 0.82f, h * 0.62f),
+                        Offset(w * 0.82f, h * 0.92f),
+                        strokeWidth = w * 0.11f,
+                        cap = androidx.compose.ui.graphics
+                            .StrokeCap.Round)
+                    drawLine(tint, Offset(w * 0.67f, h * 0.77f),
+                        Offset(w * 0.97f, h * 0.77f),
+                        strokeWidth = w * 0.11f,
+                        cap = androidx.compose.ui.graphics
+                            .StrokeCap.Round)
+                }
+                Glyph.MAIL -> {
+                    // Envelope with flap.
+                    box(0.06f, 0.20f, 0.88f, 0.60f)
+                    val flap = Path().apply {
+                        moveTo(w * 0.10f, h * 0.26f)
+                        lineTo(w * 0.50f, h * 0.58f)
+                        lineTo(w * 0.90f, h * 0.26f)
+                    }
+                    drawPath(flap, tint,
+                        style = androidx.compose.ui.graphics
+                            .drawscope.Stroke(
+                                width = w * 0.09f,
+                                cap = androidx.compose.ui.graphics
+                                    .StrokeCap.Round,
+                                join = androidx.compose.ui.graphics
+                                    .StrokeJoin.Round))
+                }
+                Glyph.CHAT -> {
+                    // Speech bubble with tail + dots.
+                    val bubble = Path().apply {
+                        moveTo(w * 0.14f, h * 0.10f)
+                        lineTo(w * 0.86f, h * 0.10f)
+                        quadraticBezierTo(
+                            w * 0.96f, h * 0.10f,
+                            w * 0.96f, h * 0.24f)
+                        lineTo(w * 0.96f, h * 0.62f)
+                        quadraticBezierTo(
+                            w * 0.96f, h * 0.76f,
+                            w * 0.82f, h * 0.76f)
+                        lineTo(w * 0.42f, h * 0.76f)
+                        lineTo(w * 0.18f, h * 0.94f)
+                        lineTo(w * 0.18f, h * 0.76f)
+                        quadraticBezierTo(
+                            w * 0.04f, h * 0.76f,
+                            w * 0.04f, h * 0.62f)
+                        lineTo(w * 0.04f, h * 0.24f)
+                        quadraticBezierTo(
+                            w * 0.04f, h * 0.10f,
+                            w * 0.14f, h * 0.10f)
+                        close()
+                    }
+                    drawPath(bubble, tint)
+                    listOf(0.28f, 0.50f, 0.72f).forEach { x ->
+                        drawCircle(Color.Black, w * 0.055f,
+                            Offset(w * x, h * 0.43f))
+                    }
+                }
+                Glyph.BARCODE -> {
+                    // 1D barcode bars, varied widths.
+                    val bars = listOf(
+                        0.06f to 0.07f, 0.18f to 0.04f,
+                        0.27f to 0.10f, 0.42f to 0.04f,
+                        0.51f to 0.07f, 0.63f to 0.04f,
+                        0.72f to 0.10f, 0.87f to 0.07f)
+                    bars.forEach { (x, bw) ->
+                        drawRect(tint, Offset(w * x, h * 0.14f),
+                            Size(w * bw, h * 0.72f))
+                    }
+                }
+                Glyph.COIN -> {
+                    // Coin: ring with inner ring + centre dot.
+                    drawCircle(tint, w * 0.42f,
+                        Offset(w / 2, h / 2), style = stroke)
+                    drawCircle(tint, w * 0.27f,
+                        Offset(w / 2, h / 2), style = stroke)
+                    drawCircle(tint, w * 0.09f,
+                        Offset(w / 2, h / 2))
+                }
+                else -> { // IMAGE
+                    box(0.08f, 0.14f, 0.84f, 0.72f)
+                    drawCircle(
+                        tint, radius = w * 0.09f,
+                        center = Offset(w * 0.32f, h * 0.36f))
+                    val m = Path().apply {
+                        moveTo(w * 0.14f, h * 0.80f)
+                        lineTo(w * 0.42f, h * 0.50f)
+                        lineTo(w * 0.60f, h * 0.68f)
+                        lineTo(w * 0.72f, h * 0.56f)
+                        lineTo(w * 0.86f, h * 0.80f)
+                        close()
+                    }
+                    drawPath(m, tint)
+                }
             }
             return@Canvas
         }

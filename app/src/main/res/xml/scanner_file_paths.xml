@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path name="scans" path="Documents/" />
+    <files-path name="scans_internal" path="scans/" />
+    <files-path name="notes" path="notes/" />
+    <cache-path name="scans_cache" path="scans/" />
+    <cache-path name="pet_moments" path="moments/" />
+    <cache-path name="qr_cache" path="qr/" />
+    <cache-path name="backup_cache" path="backup/" />
+</paths>

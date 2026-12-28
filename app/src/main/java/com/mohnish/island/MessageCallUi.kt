@@ -67,12 +67,22 @@ fun TintedShell(
     glowAlpha: Float = 0.26f,
     content: @Composable () -> Unit
 ) {
+    val resolved = LocalAlertColours.current
+    val glowColour = when {
+        resolved?.pureBlack == true -> Color.Transparent
+        resolved?.accent != null -> resolved.accent!!
+        else -> accent
+    }
     Box(
         modifier
             .clip(RoundedCornerShape(MsgTokens.RADIUS_DP.dp))
             .background(
                 Brush.verticalGradient(
-                    listOf(MsgTokens.BaseTop, MsgTokens.BaseBottom)
+                    alertGradient(
+                        listOf(
+                            MsgTokens.BaseTop, MsgTokens.BaseBottom
+                        )
+                    )
                 )
             )
     ) {
@@ -80,8 +90,8 @@ fun TintedShell(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        accent.copy(alpha = glowAlpha),
-                        accent.copy(alpha = 0f)
+                        glowColour.copy(alpha = glowAlpha),
+                        glowColour.copy(alpha = 0f)
                     ),
                     center = Offset(52.dp.toPx(), 52.dp.toPx()),
                     radius = 190.dp.toPx()
@@ -90,17 +100,19 @@ fun TintedShell(
                 center = Offset(52.dp.toPx(), 52.dp.toPx())
             )
         }
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = 0.10f),
-                    0.18f to Color.White.copy(alpha = 0f)
+        if (resolved?.pureBlack != true) {
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = 0.10f),
+                        0.18f to Color.White.copy(alpha = 0f)
+                    )
                 )
             )
-        )
+        }
         Box(
             Modifier.fillMaxSize().border(
-                1.dp, Color.White.copy(alpha = 0.09f),
+                1.dp, pureBlackInnerBorder(0.09f),
                 RoundedCornerShape(MsgTokens.RADIUS_DP.dp)
             )
         )
@@ -118,17 +130,27 @@ fun AvatarBadge(
     size: Dp,
     badge: Boolean = true,
     pulseRing: Boolean = false,
+    // Compact pill: no coloured accent ring (v4.2.42 Apple
+    // grammar); expanded card keeps it.
+    ring: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val accent = card.accent
-    val transition = rememberInfiniteTransition(label = "avatarPulse")
-    val pulse by transition.animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            tween(1_600, easing = LinearEasing), RepeatMode.Restart
-        ),
-        label = "pulse"
-    )
+    // Opt Fix 9: pulse clock only while the ring is shown.
+    val pulse = if (pulseRing) {
+        val transition = rememberInfiniteTransition(
+            label = "avatarPulse"
+        )
+        val p by transition.animateFloat(
+            initialValue = 0f, targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                tween(1_600, easing = LinearEasing),
+                RepeatMode.Restart
+            ),
+            label = "pulse"
+        )
+        p
+    } else 0f
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
         if (pulseRing) {
             Box(
@@ -152,15 +174,15 @@ fun AvatarBadge(
                 photo!!.asImageBitmap(), null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().clip(CircleShape)
-                    .border(2.dp, accent.copy(alpha = 0.60f), CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                    .then(if (ring) Modifier.border(2.dp, accent.copy(alpha = 0.60f), CircleShape) else Modifier)
+                    .border(1.dp, pureBlackInnerBorder(0.12f), CircleShape)
             )
             AvatarLogic.Source.APP_LOGO -> Image(
                 card.iconBitmap!!.asImageBitmap(), null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().clip(CircleShape)
-                    .border(2.dp, accent.copy(alpha = 0.60f), CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                    .then(if (ring) Modifier.border(2.dp, accent.copy(alpha = 0.60f), CircleShape) else Modifier)
+                    .border(1.dp, pureBlackInnerBorder(0.12f), CircleShape)
             )
             AvatarLogic.Source.INITIAL -> Box(
                 Modifier.fillMaxSize().clip(CircleShape)
@@ -169,8 +191,8 @@ fun AvatarBadge(
                             listOf(accent, accentDarkOf(accent))
                         )
                     )
-                    .border(2.dp, accent.copy(alpha = 0.60f), CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape),
+                    .then(if (ring) Modifier.border(2.dp, accent.copy(alpha = 0.60f), CircleShape) else Modifier)
+                    .border(1.dp, pureBlackInnerBorder(0.12f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Text(

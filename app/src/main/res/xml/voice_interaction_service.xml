@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Default-assistant trio (v4.2.43): session + recognizer
+     must both be named here or the app silently never
+     appears in the assistant picker. No lock-screen
+     launch: Toolbox never opens over the keyguard. -->
+<voice-interaction-service
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="com.mohnish.island.IslandVoiceInteractionSessionService"
+    android:recognitionService="com.mohnish.island.IslandRecognitionService"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="false" />

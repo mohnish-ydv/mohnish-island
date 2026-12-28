@@ -71,6 +71,7 @@ class IslandInCallService : InCallService() {
                 endpointTypes = emptyList()
             }
             try { call.unregisterCallback(callback) } catch (e: Exception) { }
+            PetEventHub.post(PetEvent.CALL_END)
             DiagLog.log(DiagLog.STATE, "callDiag companion callRemoved")
         }
         super.onCallRemoved(call)

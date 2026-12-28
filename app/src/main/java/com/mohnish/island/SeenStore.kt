@@ -26,7 +26,7 @@ object SeenStore {
     }
 
     private fun loadLocked() {
-        val raw = sp?.getString(KEY, "") ?: ""
+        val raw = (try { sp?.all?.get(KEY) as? String } catch (t: Throwable) { null }) ?: ""
         val parsed = SeenLogic.decodeAll(raw)
         val pruned = SeenLogic.prune(parsed, System.currentTimeMillis())
         cache = pruned.toMutableList()

@@ -9,17 +9,31 @@ enum class CardType(val key: String, val heightDp: Int, val condensedDp: Int) {
     MEDIA("media", 196, 140), // taller than navigation (219)
     GRAVL("gravl", 188, 100),
     NAVIGATION("navigation", 196, 104),
-    FLASHLIGHT("flashlight", 112, 112),
-    CLOCK("clock", 92, 92),
-    SCREEN_RECORDING("screen_recording", 84, 76),
-    CHARGING("charging", 124, 84),
-    SPORTS("sports_score", 276, 96),
+    FLASHLIGHT("flashlight", 104, 104),
+    CLOCK("clock", 88, 88),
+    SCREEN_RECORDING("screen_recording", 68, 64),
+    CHARGING("charging", 112, 84),
+    SPORTS("sports_score", 276, 76),
     VOICE("voice_recorder", 112, 92),
-    PROGRESS("progress_indication", 112, 96),
-    UNINSTALL("app_uninstalled", 100, 84),
+    PROGRESS("progress_indication", 88, 88),
+    UNINSTALL("app_uninstalled", 88, 80),
     VOLUME("volume", 104, 104),
-    BRIGHTNESS("brightness", 104, 104),
-    WIDGET("widget", 160, 160);
+    BRIGHTNESS("brightness", 88, 88), // compact sun + Auto + thick slider
+    WIDGET("widget", 160, 160),
+    // v4.2.26 glimpse/live cards (design spec heights).
+    OTP("otp", 132, 132),
+    PAYMENT("payment", 96, 96),
+    LIVE_UPDATE("live_update", 132, 96),
+    TOOLBOX("toolbox", 216, 216),
+    COUNTDOWN("countdown", 80, 80),
+    // v4.2.32 HUD scanner: ~55% screen while scanning, shrinks
+    // to a result strip (phase heights in cardHeightDp).
+    SCANNER("scanner", 460, 460),
+    // v4.2.49: idle time+battery / pet home (lowest priority;
+    // collapsed form is the uniform 136x41 pill, expanded is
+    // the pet / time+battery card) and the My QR card.
+    IDLE("idle", 148, 148),
+    MYQR("myqr", 360, 360);
 
     companion object {
         fun fromKey(key: String): CardType? = entries.firstOrNull { it.key == key }
@@ -127,7 +141,11 @@ data class CapsuleData(
     /** Bluetooth device kind for artwork, null = not Bluetooth. */
     val btKind: BtKind? = null,
     val icon: Icon? = null,
-    val postedAtElapsed: Long = android.os.SystemClock.elapsedRealtime()
+    val postedAtElapsed: Long = android.os.SystemClock.elapsedRealtime(),
+    /** Test-preview capsule: fires even if the row is off
+     *  (master switch still gates), so every quick story is
+     *  reachable from Quick alerts preview buttons. */
+    val isPreview: Boolean = false
 )
 
 /**
@@ -229,10 +247,27 @@ object Tokens {
 
 /** Rendered card height; notification height depends on actions/reply. */
 fun cardHeightDp(card: CardData, condensed: Boolean): Int {
+    // v4.2.57 story stage: 88dp scene replaces the full
+    // card while the pet story plays.
+    if (!condensed && Prefs.petEnabled &&
+        IslandState.state.value.previewStripCardId == card.id
+    ) return StoryGeometry457.HEIGHT_DP
+    // HUD modes (pin/scans): tall overlay, height stamped
+    // at open time as ~55% of screen (HudLogic).
+    if (card.type == CardType.TOOLBOX &&
+        HudLogic.isHudMode(card.extra["mode"])
+    ) {
+        return card.extra["hudHeightDp"]?.toIntOrNull()
+            ?.coerceIn(340, 620) ?: 440
+    }
+    if (card.type == CardType.FLASHLIGHT &&
+        card.extra["binaryOnly"] == "true") {
+        return 96
+    }
     if (card.type == CardType.SCREEN_RECORDING) {
         // v4.2.8 direct Pause/Resume + End (no Open controls):
         // fixed heights, no route-dependent button sets.
-        return if (condensed) 76 else 84
+        return if (condensed) 64 else 68
     }
     if (card.type == CardType.NAVIGATION) {
         if (condensed) return 104
@@ -243,7 +278,13 @@ fun cardHeightDp(card: CardData, condensed: Boolean): Int {
                 ActionMatch.classify(it.label, it.semanticAction) ==
                     ActionMatch.Kind.EXIT
             }
-        return if (hasExit) 196 else 132
+        return if (hasExit) 196 else 168
+    }
+    if (card.type == CardType.PAYMENT &&
+        card.extra["payee"].isNullOrBlank()
+    ) {
+        // Payee line omitted -> content-only height (design §2b).
+        return if (condensed) 80 else 80
     }
     if (card.type == CardType.GRAVL &&
         card.extra["kind"] == RestTimerLogic.KIND
@@ -256,6 +297,26 @@ fun cardHeightDp(card: CardData, condensed: Boolean): Int {
         // One layout plan for height + render (FIX426-A §4.1):
         // the reply bar can never be the element that clips.
         return replyPlanFor(card, condensed).heightDp
+    }
+    if (card.type == CardType.IDLE) {
+        // Pet home is taller (play/games/style); plain
+        // time+battery stays compact 148.
+        return 148 // pet companion card, no games/tabs
+    }
+    if (card.type == CardType.MYQR) {
+        // MyQrCard content (tabs + 232dp QR + caption)
+        // measures ~374dp; 360 would clip the caption.
+        return 380
+    }
+    if (card.type == CardType.SCANNER) {
+        // Scanner HUD morphs by phase; never condensed.
+        // v4.2.49 UPI preview result keeps the tall HUD.
+        if (card.extra["upi"] == "true") return 460
+        // Parsed QR result card (contact/event taller).
+        if (card.extra["phase"] == ScannerPhase.RESULT.name) {
+            card.extra["resultH"]?.toIntOrNull()?.let { return it }
+        }
+        return ScannerLogic.heightForPhase(card.extra["phase"])
     }
     return if (condensed) card.type.condensedDp else card.type.heightDp
 }

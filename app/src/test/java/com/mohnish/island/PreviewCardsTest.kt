@@ -85,13 +85,13 @@ class PreviewCardsTest {
         assertTrue(
             CardType.MEDIA.heightDp >= CardType.NAVIGATION.heightDp
         )
-        assertEquals(112, CardType.PROGRESS.heightDp)
+        assertEquals(88, CardType.PROGRESS.heightDp)
         val rest = CardData(
             type = CardType.GRAVL,
             extra = mapOf("kind" to RestTimerLogic.KIND)
         )
-        assertEquals(104, cardHeightDp(rest, condensed = false))
-        assertEquals(84, cardHeightDp(rest, condensed = true))
+        assertEquals(92, cardHeightDp(rest, condensed = false))
+        assertEquals(72, cardHeightDp(rest, condensed = true))
         assertTrue(RestTimerLogic.isRestCard(rest))
         assertFalse(
             RestTimerLogic.isRestCard(CardData(type = CardType.GRAVL))
@@ -134,8 +134,14 @@ class PreviewCardsTest {
         assertTrue("message_alerts" in Prefs.DEFAULT_ORDER)
         assertTrue("gravl" in Prefs.DEFAULT_ORDER)
         val names = Prefs.INTEGRATIONS.toMap()
-        assertEquals("Gravl", names["gravl"])
-        assertEquals("Message alerts", names["message_alerts"])
+        assertEquals("Rest timer", names["gravl"])
+        // v4.2.52: message alerts row removed from Features
+        // (Notifications owns it); key stays in priority order.
+        assertEquals(null, names["message_alerts"])
+        assertEquals("Delivery & rides", names["live_update"])
+        Prefs.INTEGRATIONS.forEach { (key, name) ->
+            assertTrue(key, !name.contains("_"))
+        }
         // No prefs init in unit tests: defaults stay enabled.
         assertTrue(Prefs.messageAlertsEnabled())
     }

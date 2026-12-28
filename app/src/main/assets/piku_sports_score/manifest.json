@@ -1,0 +1,9 @@
+{
+ "frameCount": 30,
+ "fps": 24,
+ "width": 680,
+ "height": 168,
+ "pattern": "frame_%03d.webp",
+ "source": "piku-live-a/webp/sports",
+ "note": "alpha16 WebP; contiguous rename of shipped subset where applicable"
+}

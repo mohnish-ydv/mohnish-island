@@ -74,8 +74,8 @@ object RestTimerLogic {
     const val PREVIEW_SECONDS = 45L
     /** Workout lime (same as Tokens.WorkoutLime). */
     const val LIME_ARGB = 0xFFCBFF00.toInt()
-    const val CARD_HEIGHT_DP = 104
-    const val CONDENSED_HEIGHT_DP = 84
+    const val CARD_HEIGHT_DP = 92
+    const val CONDENSED_HEIGHT_DP = 72
 
     fun isRestCard(card: CardData): Boolean =
         card.type == CardType.GRAVL && card.extra["kind"] == KIND

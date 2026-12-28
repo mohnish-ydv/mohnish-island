@@ -38,9 +38,9 @@ class Logic435Test {
     }
 
     @Test fun compactCardHeights() {
-        assertEquals(84, CardType.SCREEN_RECORDING.heightDp)
+        assertEquals(68, CardType.SCREEN_RECORDING.heightDp)
         assertEquals(276, CardType.SPORTS.heightDp)
         assertEquals(104, CardType.VOLUME.heightDp)
-        assertEquals(112, CardType.PROGRESS.heightDp)
+        assertEquals(88, CardType.PROGRESS.heightDp)
     }
 }

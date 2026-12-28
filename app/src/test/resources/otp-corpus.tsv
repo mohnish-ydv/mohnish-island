@@ -1,0 +1,648 @@
+# Mohnish Island OTP corpus v2 - FAKE data only. Columns: id expect code pkg category template actions sender isSms title text bigText
+otp-0001	otp	117813	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	117813 is your OTP for HDFC Bank. Do not share it with anyone.	
+otp-0002	otp	420348	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	Your OTP for SBI login is 420348. Valid for 10 minutes.	
+otp-0003	otp	939128	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	OTP: 939128. Use it to verify your ICICI Bank account. Do not share.	
+otp-0004	otp	706842	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	706842 is the OTP for your transaction. Valid for 5 mins. -Axis Bank	
+otp-0005	otp	226296	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	Dear customer, your one-time password for Kotak is 226296.	
+otp-0006	otp	928393	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	Your verification code is 928393. It expires in 10 minutes. Metro Bank	
+otp-0007	otp	190421	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	190421 is your Acme Pay verification code. Do not share.	
+otp-0008	otp	452942	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	OTP for ShopKart is 452942, valid till 10 minutes from now.	
+otp-0009	otp	217745	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	Use OTP 217745 to log in to RailBook. Never share this code.	
+otp-0010	otp	542946	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	Your OTP is 542946. OTP ID: 998877. Do not share. Foodly	
+otp-0011	otp	789792	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	OTP ID: 112233. Your OTP is 789792. Valid for 3 minutes.	
+otp-0012	otp	366881	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	Rs 4999 debited from your account. OTP for next txn is 366881.	
+otp-0013	otp	116419	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	116419 is your OTP. Amount Rs 1250 will be debited after verification.	
+otp-0014	otp	918973	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	Your OTP for transaction of Rs 750 is 918973. Do not share.	
+otp-0015	otp	722041	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	Enter OTP 722041 to confirm your Kotak payment.	
+otp-0016	otp	407345	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	Security code: 407345 for Metro Bank. Valid for 15 minutes.	
+otp-0017	otp	518209	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	Your login code for Acme Pay is 518209.	
+otp-0018	otp	921499	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	Passcode 921499 for ShopKart sign in. Valid for 5 minutes.	
+otp-0019	otp	223016	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	223016 is your one time passcode for RailBook.	
+otp-0020	otp	711915	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	आपका OTP 711915 है। किसी से साझा न करें। Foodly	
+otp-0021	otp	402934	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	आपका कोड 402934 है, 10 मिनट के लिए मान्य।	
+otp-0022	otp	436685	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	सत्यापन कोड: 436685। किसी से साझा न करें।	
+otp-0023	otp	138368	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	138368 is your OTP for ICICI Bank. Do not share it with anyone.	
+otp-0024	otp	975460	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	Your OTP for Axis Bank login is 975460. Valid for 10 minutes.	
+otp-0025	otp	532100	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	OTP: 532100. Use it to verify your Kotak account. Do not share.	
+otp-0026	otp	210766	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	210766 is the OTP for your transaction. Valid for 5 mins. -Metro Bank	
+otp-0027	otp	566178	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	Dear customer, your one-time password for Acme Pay is 566178.	
+otp-0028	otp	829318	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	Your verification code is 829318. It expires in 10 minutes. ShopKart	
+otp-0029	otp	122199	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	122199 is your RailBook verification code. Do not share.	
+otp-0030	otp	340565	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	OTP for Foodly is 340565, valid till 10 minutes from now.	
+otp-0031	otp	189697	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-AXISBK	0	JM-AXISBK	Use OTP 189697 to log in to HDFC Bank. Never share this code.	
+otp-0032	otp	374588	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-AXISBK	0	JM-AXISBK	Your OTP is 374588. OTP ID: 998877. Do not share. SBI	
+otp-0033	otp	183612	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-AXISBK	0	JM-AXISBK	OTP ID: 112233. Your OTP is 183612. Valid for 3 minutes.	
+otp-0034	otp	651266	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-AXISBK	0	JM-AXISBK	Rs 4999 debited from your account. OTP for next txn is 651266.	
+otp-0035	otp	759725	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-AXISBK	0	JM-AXISBK	759725 is your OTP. Amount Rs 1250 will be debited after verification.	
+otp-0036	otp	648494	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-AXISBK	0	JM-AXISBK	Your OTP for transaction of Rs 750 is 648494. Do not share.	
+otp-0037	otp	629999	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-AXISBK	0	JM-AXISBK	Enter OTP 629999 to confirm your Acme Pay payment.	
+otp-0038	otp	297215	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-AXISBK	0	JM-AXISBK	Security code: 297215 for ShopKart. Valid for 15 minutes.	
+otp-0039	otp	801373	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-AXISBK	0	JM-AXISBK	Your login code for RailBook is 801373.	
+otp-0040	otp	863765	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-AXISBK	0	JM-AXISBK	Passcode 863765 for Foodly sign in. Valid for 5 minutes.	
+otp-0041	otp	669674	com.google.android.apps.messaging	msg	MessagingStyle	-	VK-KOTAKB-S	0	VK-KOTAKB-S	669674 is your one time passcode for HDFC Bank.	
+otp-0042	otp	120570	com.google.android.apps.messaging	msg	MessagingStyle	-	VK-KOTAKB-S	0	VK-KOTAKB-S	आपका OTP 120570 है। किसी से साझा न करें। SBI	
+otp-0043	otp	600681	com.google.android.apps.messaging	msg	MessagingStyle	-	VK-KOTAKB-S	0	VK-KOTAKB-S	आपका कोड 600681 है, 10 मिनट के लिए मान्य।	
+otp-0044	otp	354992	com.google.android.apps.messaging	msg	MessagingStyle	-	VK-KOTAKB-S	0	VK-KOTAKB-S	सत्यापन कोड: 354992। किसी से साझा न करें।	
+otp-0045	otp	979022	com.google.android.apps.messaging	msg	MessagingStyle	-	VK-KOTAKB-S	0	VK-KOTAKB-S	979022 is your OTP for Kotak. Do not share it with anyone.	
+otp-0046	otp	591564	com.google.android.apps.messaging	msg	MessagingStyle	-	VK-KOTAKB-S	0	VK-KOTAKB-S	Your OTP for Metro Bank login is 591564. Valid for 10 minutes.	
+otp-0047	otp	651634	com.google.android.apps.messaging	msg	MessagingStyle	-	VK-KOTAKB-S	0	VK-KOTAKB-S	OTP: 651634. Use it to verify your Acme Pay account. Do not share.	
+otp-0048	otp	196847	com.google.android.apps.messaging	msg	MessagingStyle	-	VK-KOTAKB-S	0	VK-KOTAKB-S	196847 is the OTP for your transaction. Valid for 5 mins. -ShopKart	
+otp-0049	otp	752331	com.google.android.apps.messaging	msg	MessagingStyle	-	VK-KOTAKB-S	0	VK-KOTAKB-S	Dear customer, your one-time password for RailBook is 752331.	
+otp-0050	otp	625309	com.google.android.apps.messaging	msg	MessagingStyle	-	VK-KOTAKB-S	0	VK-KOTAKB-S	Your verification code is 625309. It expires in 10 minutes. Foodly	
+otp-0051	otp	889093	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-ACMEPY-T	0	AD-ACMEPY-T	889093 is your HDFC Bank verification code. Do not share.	
+otp-0052	otp	478986	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-ACMEPY-T	0	AD-ACMEPY-T	OTP for SBI is 478986, valid till 10 minutes from now.	
+otp-0053	otp	584053	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-ACMEPY-T	0	AD-ACMEPY-T	Use OTP 584053 to log in to ICICI Bank. Never share this code.	
+otp-0054	otp	619301	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-ACMEPY-T	0	AD-ACMEPY-T	Your OTP is 619301. OTP ID: 998877. Do not share. Axis Bank	
+otp-0055	otp	688132	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-ACMEPY-T	0	AD-ACMEPY-T	OTP ID: 112233. Your OTP is 688132. Valid for 3 minutes.	
+otp-0056	otp	999590	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-ACMEPY-T	0	AD-ACMEPY-T	Rs 4999 debited from your account. OTP for next txn is 999590.	
+otp-0057	otp	285831	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-ACMEPY-T	0	AD-ACMEPY-T	285831 is your OTP. Amount Rs 1250 will be debited after verification.	
+otp-0058	otp	993725	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-ACMEPY-T	0	AD-ACMEPY-T	Your OTP for transaction of Rs 750 is 993725. Do not share.	
+otp-0059	otp	335538	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-ACMEPY-T	0	AD-ACMEPY-T	Enter OTP 335538 to confirm your RailBook payment.	
+otp-0060	otp	212200	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-ACMEPY-T	0	AD-ACMEPY-T	Security code: 212200 for Foodly. Valid for 15 minutes.	
+otp-0061	otp	418484	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	418 484 is your OTP for HDFC Bank. Do not share.	
+otp-0062	otp	17366472	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	1736-6472 is your OTP for SBI. Do not share.	
+otp-0063	otp	5370	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	53 70 is your OTP for ICICI Bank. Do not share.	
+otp-0064	otp	6897152	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-AXISBK	0	JM-AXISBK	689 7152 is your OTP for Axis Bank. Do not share.	
+otp-0065	otp	320318	com.google.android.apps.messaging	msg	MessagingStyle	-	VK-KOTAKB-S	0	VK-KOTAKB-S	G-320318 is your OTP for Kotak. Do not share.	
+otp-0066	otp	227086	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-ACMEPY-T	0	AD-ACMEPY-T	२२७०८६ is your OTP for Metro Bank. Do not share.	
+otp-0067	otp	349807	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-SHPKRT-S	0	VM-SHPKRT-S	349 807 is your OTP for Acme Pay. Do not share.	
+otp-0068	otp	49080551	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-RAILBK-T	0	BP-RAILBK-T	4908-0551 is your OTP for ShopKart. Do not share.	
+otp-0069	otp	1421	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-FOODLY-S	0	JM-FOODLY-S	14 21 is your OTP for RailBook. Do not share.	
+otp-0070	otp	4684781	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-EXMBNK-G	0	AD-EXMBNK-G	468 4781 is your OTP for Foodly. Do not share.	
+otp-0071	otp	537813	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	G-537813 is your OTP for HDFC Bank. Do not share.	
+otp-0072	otp	648948	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	६४८९४८ is your OTP for SBI. Do not share.	
+otp-0073	otp	410719	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	410 719 is your OTP for ICICI Bank. Do not share.	
+otp-0074	otp	49295213	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-AXISBK	0	JM-AXISBK	4929-5213 is your OTP for Axis Bank. Do not share.	
+otp-0075	otp	3264	com.google.android.apps.messaging	msg	MessagingStyle	-	VK-KOTAKB-S	0	VK-KOTAKB-S	32 64 is your OTP for Kotak. Do not share.	
+otp-0076	otp	9570851	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-ACMEPY-T	0	AD-ACMEPY-T	957 0851 is your OTP for Metro Bank. Do not share.	
+otp-0077	otp	380972	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-SHPKRT-S	0	VM-SHPKRT-S	G-380972 is your OTP for Acme Pay. Do not share.	
+otp-0078	otp	996222	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-RAILBK-T	0	BP-RAILBK-T	९९६२२२ is your OTP for ShopKart. Do not share.	
+otp-0079	otp	831428	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-FOODLY-S	0	JM-FOODLY-S	831 428 is your OTP for RailBook. Do not share.	
+otp-0080	otp	64211361	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-EXMBNK-G	0	AD-EXMBNK-G	6421-1361 is your OTP for Foodly. Do not share.	
+otp-0081	otp	1222	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	12 22 is your OTP for HDFC Bank. Do not share.	
+otp-0082	otp	7383586	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	738 3586 is your OTP for SBI. Do not share.	
+otp-0083	otp	521737	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	G-521737 is your OTP for ICICI Bank. Do not share.	
+otp-0084	otp	931648	com.google.android.apps.messaging	msg	MessagingStyle	-	JM-AXISBK	0	JM-AXISBK	९३१६४८ is your OTP for Axis Bank. Do not share.	
+otp-0085	otp	8063	com.google.android.apps.messaging	msg		-	VK-KOTAKB-S	0	VK-KOTAKB-S	Your OTP is 8063. Valid for 10 minutes.	
+otp-0086	otp	1502	com.google.android.apps.messaging	msg		-	AD-ACMEPY-T	0	AD-ACMEPY-T	Your OTP is 1502. Valid for 10 minutes.	
+otp-0087	otp	4301	com.google.android.apps.messaging	msg		-	VM-SHPKRT-S	0	VM-SHPKRT-S	Your OTP is 4301. Valid for 10 minutes.	
+otp-0088	otp	9317	com.google.android.apps.messaging	msg		-	BP-RAILBK-T	0	BP-RAILBK-T	Your OTP is 9317. Valid for 10 minutes.	
+otp-0089	otp	13716	com.google.android.apps.messaging	msg		-	AD-ACMEPY-T	0	AD-ACMEPY-T	Your OTP is 13716. Valid for 10 minutes.	
+otp-0090	otp	14140	com.google.android.apps.messaging	msg		-	VM-SHPKRT-S	0	VM-SHPKRT-S	Your OTP is 14140. Valid for 10 minutes.	
+otp-0091	otp	32022	com.google.android.apps.messaging	msg		-	BP-RAILBK-T	0	BP-RAILBK-T	Your OTP is 32022. Valid for 10 minutes.	
+otp-0092	otp	26443	com.google.android.apps.messaging	msg		-	JM-FOODLY-S	0	JM-FOODLY-S	Your OTP is 26443. Valid for 10 minutes.	
+otp-0093	otp	583370	com.google.android.apps.messaging	msg		-	VM-SHPKRT-S	0	VM-SHPKRT-S	Your OTP is 583370. Valid for 10 minutes.	
+otp-0094	otp	620360	com.google.android.apps.messaging	msg		-	BP-RAILBK-T	0	BP-RAILBK-T	Your OTP is 620360. Valid for 10 minutes.	
+otp-0095	otp	932089	com.google.android.apps.messaging	msg		-	JM-FOODLY-S	0	JM-FOODLY-S	Your OTP is 932089. Valid for 10 minutes.	
+otp-0096	otp	682018	com.google.android.apps.messaging	msg		-	AD-EXMBNK-G	0	AD-EXMBNK-G	Your OTP is 682018. Valid for 10 minutes.	
+otp-0097	otp	7616317	com.google.android.apps.messaging	msg		-	BP-RAILBK-T	0	BP-RAILBK-T	Your OTP is 7616317. Valid for 10 minutes.	
+otp-0098	otp	3908952	com.google.android.apps.messaging	msg		-	JM-FOODLY-S	0	JM-FOODLY-S	Your OTP is 3908952. Valid for 10 minutes.	
+otp-0099	otp	6808295	com.google.android.apps.messaging	msg		-	AD-EXMBNK-G	0	AD-EXMBNK-G	Your OTP is 6808295. Valid for 10 minutes.	
+otp-0100	otp	9735810	com.google.android.apps.messaging	msg		-	VM-HDFCBK-T	0	VM-HDFCBK-T	Your OTP is 9735810. Valid for 10 minutes.	
+otp-0101	otp	81051349	com.google.android.apps.messaging	msg		-	JM-FOODLY-S	0	JM-FOODLY-S	Your OTP is 81051349. Valid for 10 minutes.	
+otp-0102	otp	40449538	com.google.android.apps.messaging	msg		-	AD-EXMBNK-G	0	AD-EXMBNK-G	Your OTP is 40449538. Valid for 10 minutes.	
+otp-0103	otp	52271424	com.google.android.apps.messaging	msg		-	VM-HDFCBK-T	0	VM-HDFCBK-T	Your OTP is 52271424. Valid for 10 minutes.	
+otp-0104	otp	70578139	com.google.android.apps.messaging	msg		-	AD-SBIBNK-S	0	AD-SBIBNK-S	Your OTP is 70578139. Valid for 10 minutes.	
+otp-0105	otp	145816	sms			-	VM-HDFCBK-T	1		145816 is your OTP for HDFC Bank. Do not share it with anyone.	
+otp-0106	otp	832250	sms			-	AD-SBIBNK-S	1		Your OTP for SBI login is 832250. Valid for 10 minutes.	
+otp-0107	otp	940912	sms			-	BP-ICICIB-T	1		OTP: 940912. Use it to verify your ICICI Bank account. Do not share.	
+otp-0108	otp	554526	sms			-	JM-AXISBK	1		554526 is the OTP for your transaction. Valid for 5 mins. -Axis Bank	
+otp-0109	otp	521663	sms			-	VK-KOTAKB-S	1		Dear customer, your one-time password for Kotak is 521663.	
+otp-0110	otp	570760	sms			-	AD-ACMEPY-T	1		Your verification code is 570760. It expires in 10 minutes. Metro Bank	
+otp-0111	otp	877745	sms			-	VM-SHPKRT-S	1		877745 is your Acme Pay verification code. Do not share.	
+otp-0112	otp	225974	sms			-	BP-RAILBK-T	1		OTP for ShopKart is 225974, valid till 10 minutes from now.	
+otp-0113	otp	310833	sms			-	JM-FOODLY-S	1		Use OTP 310833 to log in to RailBook. Never share this code.	
+otp-0114	otp	547517	sms			-	AD-EXMBNK-G	1		Your OTP is 547517. OTP ID: 998877. Do not share. Foodly	
+otp-0115	otp	800554	sms			-	VM-HDFCBK-T	1		OTP ID: 112233. Your OTP is 800554. Valid for 3 minutes.	
+otp-0116	otp	240983	sms			-	AD-SBIBNK-S	1		Rs 4999 debited from your account. OTP for next txn is 240983.	
+otp-0117	otp	636349	sms			-	BP-ICICIB-T	1		636349 is your OTP. Amount Rs 1250 will be debited after verification.	
+otp-0118	otp	100193	sms			-	JM-AXISBK	1		Your OTP for transaction of Rs 750 is 100193. Do not share.	
+otp-0119	otp	122523	sms			-	VK-KOTAKB-S	1		Enter OTP 122523 to confirm your Kotak payment.	
+otp-0120	otp	562582	sms			-	AD-ACMEPY-T	1		Security code: 562582 for Metro Bank. Valid for 15 minutes.	
+otp-0121	otp	573388	sms			-	VM-SHPKRT-S	1		Your login code for Acme Pay is 573388.	
+otp-0122	otp	947102	sms			-	BP-RAILBK-T	1		Passcode 947102 for ShopKart sign in. Valid for 5 minutes.	
+otp-0123	otp	643396	sms			-	JM-FOODLY-S	1		643396 is your one time passcode for RailBook.	
+otp-0124	otp	695438	sms			-	AD-EXMBNK-G	1		आपका OTP 695438 है। किसी से साझा न करें। Foodly	
+otp-0125	otp	129856	sms			-	VM-HDFCBK-T	1		आपका कोड 129856 है, 10 मिनट के लिए मान्य।	
+otp-0126	otp	150575	sms			-	AD-SBIBNK-S	1		सत्यापन कोड: 150575। किसी से साझा न करें।	
+otp-0127	otp	945287	sms			-	BP-ICICIB-T	1		945287 is your OTP for ICICI Bank. Do not share it with anyone.	
+otp-0128	otp	514849	sms			-	JM-AXISBK	1		Your OTP for Axis Bank login is 514849. Valid for 10 minutes.	
+otp-0129	otp	494714	sms			-	VK-KOTAKB-S	1		OTP: 494714. Use it to verify your Kotak account. Do not share.	
+otp-0130	otp	851247	sms			-	AD-ACMEPY-T	1		851247 is the OTP for your transaction. Valid for 5 mins. -Metro Bank	
+otp-0131	otp	415643	sms			-	VM-SHPKRT-S	1		Dear customer, your one-time password for Acme Pay is 415643.	
+otp-0132	otp	428198	sms			-	BP-RAILBK-T	1		Your verification code is 428198. It expires in 10 minutes. ShopKart	
+otp-0133	otp	580348	sms			-	JM-FOODLY-S	1		580348 is your RailBook verification code. Do not share.	
+otp-0134	otp	334100	sms			-	AD-EXMBNK-G	1		OTP for Foodly is 334100, valid till 10 minutes from now.	
+otp-0135	otp	944497	com.google.android.gm	email		-		0	Your verification code	Your verification code is 944497. It expires soon.	Your verification code is 944497. It expires soon. If you did not request this, ignore this email.
+otp-0136	otp	496065	com.google.android.gm	email		-		0	SBI security code	496065 is your SBI verification code. Do not share it.	496065 is your SBI verification code. Do not share it. If you did not request this, ignore this email.
+otp-0137	otp	242855	com.google.android.gm	email		-		0	Sign-in code for ICICI Bank	Use code 242855 to sign in to your account.	Use code 242855 to sign in to your account. If you did not request this, ignore this email.
+otp-0138	otp	249447	com.google.android.gm	email		-		0	OTP for Axis Bank	Your OTP is 249447. Valid for 10 minutes.	Your OTP is 249447. Valid for 10 minutes. If you did not request this, ignore this email.
+otp-0139	otp	350284	com.google.android.gm	email		-		0	Your one-time password	One-time password: 350284. Never share it.	One-time password: 350284. Never share it. If you did not request this, ignore this email.
+otp-0140	otp	917255	com.google.android.gm	email		-		0	Verification code	917255	917255 If you did not request this, ignore this email.
+otp-0141	otp	539869	com.google.android.gm	email		-		0	Your OTP	539869 is valid for 5 minutes. Do not share.	539869 is valid for 5 minutes. Do not share. If you did not request this, ignore this email.
+otp-0142	otp	364585	com.google.android.gm	email		-		0	ShopKart login code	Login code 364585 for your ShopKart account.	Login code 364585 for your ShopKart account. If you did not request this, ignore this email.
+otp-0143	otp	808838	com.google.android.gm	email		-		0	Your verification code	Your verification code is 808838. It expires soon.	Your verification code is 808838. It expires soon. If you did not request this, ignore this email.
+otp-0144	otp	848478	com.google.android.gm	email		-		0	Foodly security code	848478 is your Foodly verification code. Do not share it.	848478 is your Foodly verification code. Do not share it. If you did not request this, ignore this email.
+otp-0145	otp	221869	com.google.android.gm	email		-		0	Sign-in code for HDFC Bank	Use code 221869 to sign in to your account.	Use code 221869 to sign in to your account. If you did not request this, ignore this email.
+otp-0146	otp	522868	com.google.android.gm	email		-		0	OTP for SBI	Your OTP is 522868. Valid for 10 minutes.	Your OTP is 522868. Valid for 10 minutes. If you did not request this, ignore this email.
+otp-0147	otp	543636	com.google.android.gm	email		-		0	Your one-time password	One-time password: 543636. Never share it.	One-time password: 543636. Never share it. If you did not request this, ignore this email.
+otp-0148	otp	901732	com.google.android.gm	email		-		0	Verification code	901732	901732 If you did not request this, ignore this email.
+otp-0149	otp	732128	com.google.android.gm	email		-		0	Your OTP	732128 is valid for 5 minutes. Do not share.	732128 is valid for 5 minutes. Do not share. If you did not request this, ignore this email.
+otp-0150	otp	663619	com.google.android.gm	email		-		0	Metro Bank login code	Login code 663619 for your Metro Bank account.	Login code 663619 for your Metro Bank account. If you did not request this, ignore this email.
+otp-0151	otp	740903	com.google.android.gm	email		-		0	Your verification code	Your verification code is 740903. It expires soon.	Your verification code is 740903. It expires soon. If you did not request this, ignore this email.
+otp-0152	otp	333876	com.google.android.gm	email		-		0	ShopKart security code	333876 is your ShopKart verification code. Do not share it.	333876 is your ShopKart verification code. Do not share it. If you did not request this, ignore this email.
+otp-0153	otp	733669	com.google.android.gm	email		-		0	Sign-in code for RailBook	Use code 733669 to sign in to your account.	Use code 733669 to sign in to your account. If you did not request this, ignore this email.
+otp-0154	otp	462889	com.google.android.gm	email		-		0	OTP for Foodly	Your OTP is 462889. Valid for 10 minutes.	Your OTP is 462889. Valid for 10 minutes. If you did not request this, ignore this email.
+otp-0155	otp	561436	com.google.android.gm	email		-		0	Your one-time password	One-time password: 561436. Never share it.	One-time password: 561436. Never share it. If you did not request this, ignore this email.
+otp-0156	otp	539910	com.google.android.gm	email		-		0	Verification code	539910	539910 If you did not request this, ignore this email.
+otp-0157	otp	606561	com.google.android.gm	email		-		0	Your OTP	606561 is valid for 5 minutes. Do not share.	606561 is valid for 5 minutes. Do not share. If you did not request this, ignore this email.
+otp-0158	otp	742008	com.google.android.gm	email		-		0	Axis Bank login code	Login code 742008 for your Axis Bank account.	Login code 742008 for your Axis Bank account. If you did not request this, ignore this email.
+otp-0159	otp	251953	com.google.android.gm	email		-		0	Your verification code	Your verification code is 251953. It expires soon.	Your verification code is 251953. It expires soon. If you did not request this, ignore this email.
+otp-0160	otp	530691	com.google.android.gm	email		-		0	Metro Bank security code	530691 is your Metro Bank verification code. Do not share it.	530691 is your Metro Bank verification code. Do not share it. If you did not request this, ignore this email.
+otp-0161	otp	865872	com.google.android.gm	email		-		0	Sign-in code for Acme Pay	Use code 865872 to sign in to your account.	Use code 865872 to sign in to your account. If you did not request this, ignore this email.
+otp-0162	otp	552519	com.google.android.gm	email		-		0	OTP for ShopKart	Your OTP is 552519. Valid for 10 minutes.	Your OTP is 552519. Valid for 10 minutes. If you did not request this, ignore this email.
+otp-0163	otp	699567	com.google.android.gm	email		-		0	Your one-time password	One-time password: 699567. Never share it.	One-time password: 699567. Never share it. If you did not request this, ignore this email.
+otp-0164	otp	996847	com.google.android.gm	email		-		0	Verification code	996847	996847 If you did not request this, ignore this email.
+otp-0165	otp	840723	com.google.android.gm	email		-		0	Your OTP	840723 is valid for 5 minutes. Do not share.	840723 is valid for 5 minutes. Do not share. If you did not request this, ignore this email.
+otp-0166	otp	303756	com.google.android.gm	email		-		0	SBI login code	Login code 303756 for your SBI account.	Login code 303756 for your SBI account. If you did not request this, ignore this email.
+otp-0167	otp	701657	com.phonepe.app			-		0	HDFC Bank	Your OTP is 701657. Do not share it with anyone.	
+otp-0168	otp	998589	net.one97.paytm			-		0	SBI	Your OTP is 998589. Do not share it with anyone.	
+otp-0169	otp	483803	in.org.npci.upiapp			-		0	ICICI Bank	Your OTP is 483803. Do not share it with anyone.	
+otp-0170	otp	399227	com.phonepe.app			-		0	Axis Bank	Your OTP is 399227. Do not share it with anyone.	
+otp-0171	otp	303653	net.one97.paytm			-		0	Kotak	Your OTP is 303653. Do not share it with anyone.	
+otp-0172	otp	299378	in.org.npci.upiapp			-		0	Metro Bank	Your OTP is 299378. Do not share it with anyone.	
+otp-0173	otp	316776	com.phonepe.app			-		0	Acme Pay	Your OTP is 316776. Do not share it with anyone.	
+otp-0174	otp	159083	net.one97.paytm			-		0	ShopKart	Your OTP is 159083. Do not share it with anyone.	
+otp-0175	otp	400053	in.org.npci.upiapp			-		0	RailBook	Your OTP is 400053. Do not share it with anyone.	
+otp-0176	otp	214612	com.phonepe.app			-		0	Foodly	Your OTP is 214612. Do not share it with anyone.	
+otp-0177	otp	953677	net.one97.paytm			-		0	HDFC Bank	Your OTP is 953677. Do not share it with anyone.	
+otp-0178	otp	148718	in.org.npci.upiapp			-		0	SBI	Your OTP is 148718. Do not share it with anyone.	
+otp-0179	otp	606200	com.phonepe.app			-		0	ICICI Bank	Your OTP is 606200. Do not share it with anyone.	
+otp-0180	otp	291956	net.one97.paytm			-		0	Axis Bank	Your OTP is 291956. Do not share it with anyone.	
+otp-0181	otp	894869	in.org.npci.upiapp			-		0	Kotak	Your OTP is 894869. Do not share it with anyone.	
+otp-0182	otp	584090	com.phonepe.app			-		0	Metro Bank	Your OTP is 584090. Do not share it with anyone.	
+otp-0183	otp	208401	net.one97.paytm			-		0	Acme Pay	Your OTP is 208401. Do not share it with anyone.	
+otp-0184	otp	346348	in.org.npci.upiapp			-		0	ShopKart	Your OTP is 346348. Do not share it with anyone.	
+otp-0185	otp	786763	com.example.service0			-		0	HDFC Bank	786763 is your OTP for HDFC Bank. Do not share.	
+otp-0186	otp	311699	com.example.service1			-		0	SBI	Your verification code is 311699. Valid for 10 minutes.	
+otp-0187	otp	206137	com.example.service2			-		0	ICICI Bank	OTP: 206137 for login.	
+otp-0188	otp	245744	com.example.service3			-		0	Axis Bank	245744 is your OTP for Axis Bank. Do not share.	
+otp-0189	otp	951417	com.example.service4			-		0	Kotak	Your verification code is 951417. Valid for 10 minutes.	
+otp-0190	otp	554086	com.example.service0			-		0	Metro Bank	OTP: 554086 for login.	
+otp-0191	otp	918528	com.example.service1			-		0	Acme Pay	918528 is your OTP for Acme Pay. Do not share.	
+otp-0192	otp	686089	com.example.service2			-		0	ShopKart	Your verification code is 686089. Valid for 10 minutes.	
+otp-0193	otp	442541	com.example.service3			-		0	RailBook	OTP: 442541 for login.	
+otp-0194	otp	372477	com.example.service4			-		0	Foodly	372477 is your OTP for Foodly. Do not share.	
+otp-0195	otp	358731	com.example.service0			-		0	HDFC Bank	Your verification code is 358731. Valid for 10 minutes.	
+otp-0196	otp	278172	com.example.service1			-		0	SBI	OTP: 278172 for login.	
+otp-0197	otp	331843	com.example.service2			-		0	ICICI Bank	331843 is your OTP for ICICI Bank. Do not share.	
+otp-0198	otp	128204	com.example.service3			-		0	Axis Bank	Your verification code is 128204. Valid for 10 minutes.	
+otp-0199	otp	225799	com.example.service4			-		0	Kotak	OTP: 225799 for login.	
+otp-0200	otp	961119	com.example.service0			-		0	Metro Bank	961119 is your OTP for Metro Bank. Do not share.	
+otp-0201	otp	142862	com.example.service1			-		0	Acme Pay	Your verification code is 142862. Valid for 10 minutes.	
+otp-0202	otp	653823	com.example.service2			-		0	ShopKart	OTP: 653823 for login.	
+otp-0203	otp	727823	com.example.service3			-		0	RailBook	727823 is your OTP for RailBook. Do not share.	
+otp-0204	otp	658334	com.example.service4			-		0	Foodly	Your verification code is 658334. Valid for 10 minutes.	
+otp-0205	otp	451183	com.example.service0			-		0	HDFC Bank	OTP: 451183 for login.	
+otp-0206	otp	964295	com.example.service1			-		0	SBI	964295 is your OTP for SBI. Do not share.	
+otp-0207	otp	846388	com.example.service2			-		0	ICICI Bank	Your verification code is 846388. Valid for 10 minutes.	
+otp-0208	otp	722608	com.example.service3			-		0	Axis Bank	OTP: 722608 for login.	
+otp-0209	otp	9005	com.example.service			-		0	Example	Use code 9005 to log in to your account.	
+otp-0210	otp	3662	com.example.service			-		0	Example	Use code 3662 to log in to your account.	
+otp-0211	otp	6327	com.example.service			-		0	Example	Use code 6327 to log in to your account.	
+otp-0212	otp	4257	com.example.service			-		0	Example	Use code 4257 to log in to your account.	
+otp-0213	otp	1753	com.example.service			-		0	Example	Use code 1753 to log in to your account.	
+otp-0214	otp	8344	com.example.service			-		0	Example	Use code 8344 to log in to your account.	
+otp-0215	otp	1218	com.example.service			-		0	Example	Use code 1218 to log in to your account.	
+otp-0216	otp	7535	com.example.service			-		0	Example	Use code 7535 to log in to your account.	
+otp-0217	otp	730315	com.whatsapp	msg	MessagingStyle	reply		0	Example Business	Your OTP is 730315. Valid for 5 minutes. Do not share it.	
+otp-0218	otp	506348	com.whatsapp	msg	MessagingStyle	reply		0	Example Business	Your OTP is 506348. Valid for 5 minutes. Do not share it.	
+otp-0219	otp	924446	com.whatsapp	msg	MessagingStyle	reply		0	Example Business	Your OTP is 924446. Valid for 5 minutes. Do not share it.	
+otp-0220	otp	995181	com.whatsapp	msg	MessagingStyle	reply		0	Example Business	Your OTP is 995181. Valid for 5 minutes. Do not share it.	
+otp-0221	otp	573185	com.whatsapp	msg	MessagingStyle	reply		0	Example Business	Your OTP is 573185. Valid for 5 minutes. Do not share it.	
+otp-0222	otp	396944	com.whatsapp	msg	MessagingStyle	reply		0	Example Business	Your OTP is 396944. Valid for 5 minutes. Do not share it.	
+otp-0223	otp	175225	com.whatsapp	msg	MessagingStyle	reply		0	Example Business	Your OTP is 175225. Valid for 5 minutes. Do not share it.	
+otp-0224	otp	562062	com.whatsapp	msg	MessagingStyle	reply		0	Example Business	Your OTP is 562062. Valid for 5 minutes. Do not share it.	
+otp-0225	otp	302867	com.whatsapp	msg	MessagingStyle	reply		0	Example Business	Your OTP is 302867. Valid for 5 minutes. Do not share it.	
+otp-0226	otp	413167	com.whatsapp	msg	MessagingStyle	reply		0	Example Business	Your OTP is 413167. Valid for 5 minutes. Do not share it.	
+otp-0227	otp	242211	com.whatsapp	msg	MessagingStyle	reply		0	Example Business	Your OTP is 242211. Valid for 5 minutes. Do not share it.	
+otp-0228	otp	864651	com.whatsapp	msg	MessagingStyle	reply		0	Example Business	Your OTP is 864651. Valid for 5 minutes. Do not share it.	
+otp-0229	otp	736990	com.whatsapp	msg	MessagingStyle	copy,reply		0	Example Business	Your OTP is 736990.	
+otp-0230	otp	535134	com.whatsapp	msg	MessagingStyle	copy,reply		0	Example Business	Your OTP is 535134.	
+otp-0231	otp	275500	com.whatsapp	msg	MessagingStyle	copy,reply		0	Example Business	Your OTP is 275500.	
+otp-0232	otp	983050	com.whatsapp	msg	MessagingStyle	copy,reply		0	Example Business	Your OTP is 983050.	
+otp-0233	otp	219916	com.whatsapp	msg	MessagingStyle	copy,reply		0	Example Business	Your OTP is 219916.	
+otp-0234	otp	460665	com.whatsapp	msg	MessagingStyle	copy,reply		0	Example Business	Your OTP is 460665.	
+otp-0235	otp	332678	com.whatsapp	msg	MessagingStyle	copy,reply		0	Example Business	Your OTP is 332678.	
+otp-0236	otp	486180	com.whatsapp	msg	MessagingStyle	copy,reply		0	Example Business	Your OTP is 486180.	
+otp-0237	otp	448190	sms			-	+919876543210	1		Forwarding: your OTP is 448190, valid for 5 minutes. Do not share.	
+otp-0238	otp	413372	sms			-	+919876543210	1		Forwarding: your OTP is 413372, valid for 5 minutes. Do not share.	
+otp-0239	otp	771951	sms			-	+919876543210	1		Forwarding: your OTP is 771951, valid for 5 minutes. Do not share.	
+otp-0240	otp	866723	sms			-	+919876543210	1		Forwarding: your OTP is 866723, valid for 5 minutes. Do not share.	
+otp-0241	otp	356690	sms			-	+919876543210	1		Forwarding: your OTP is 356690, valid for 5 minutes. Do not share.	
+otp-0242	otp	280444	sms			-	+919876543210	1		Forwarding: your OTP is 280444, valid for 5 minutes. Do not share.	
+otp-0243	otp	591560	sms			-	+919876543210	1		Forwarding: your OTP is 591560, valid for 5 minutes. Do not share.	
+otp-0244	otp	143847	sms			-	+919876543210	1		Forwarding: your OTP is 143847, valid for 5 minutes. Do not share.	
+otp-0245	otp	638947	com.example.service			-		0	Your OTP	638947	
+otp-0246	otp	567922	com.example.service			-		0	Your OTP	567922	
+otp-0247	otp	700455	com.example.service			-		0	Your OTP	700455	
+otp-0248	otp	376720	com.example.service			-		0	Your OTP	376720	
+otp-0249	otp	295578	com.example.service			-		0	Your OTP	295578	
+otp-0250	otp	106613	com.example.service			-		0	Your OTP	106613	
+otp-0251	otp	307010	com.example.service			-		0	Your OTP	307010	
+otp-0252	otp	857525	com.example.service			-		0	Your OTP	857525	
+otp-0253	none	-	com.anthropic.claude	msg		-		0	Muse	The verification code flow uses 492953 as an example value.	
+otp-0254	none	-	com.anthropic.claude	msg		-		0	Muse	Use code 532670 in your test to log in.	
+otp-0255	none	-	com.anthropic.claude	msg		-		0	Muse	The passcode demo PIN is 282460 in this sample.	
+otp-0256	none	-	com.anthropic.claude	msg		-		0	Muse	Security code review found 389906 lines changed in the build.	
+otp-0257	none	-	com.anthropic.claude	msg		-		0	Muse	Your OTP handling should reject 412861 when it is a test value.	
+otp-0258	none	-	com.anthropic.claude	msg		-		0	Muse	In this tutorial, the OTP is 232257. Do not use it in production.	
+otp-0259	none	-	com.anthropic.claude	msg		-		0	Muse	The sample verification code 304888 shows the format.	
+otp-0260	none	-	com.anthropic.claude	msg		-		0	Muse	How to test OTP: enter 834007 on the demo screen.	
+otp-0261	none	-	com.anthropic.claude	msg		-		0	Muse	A fake OTP like 713229 must never be accepted.	
+otp-0262	none	-	com.anthropic.claude	msg		-		0	Muse	The debug build prints OTP 900383 to the log.	
+otp-0263	none	-	com.anthropic.claude	msg		-		0	Muse	Screenshot shows OTP 669543 on the login screen.	
+otp-0264	none	-	com.anthropic.claude	msg		-		0	Muse	Version 543808 fixes the verification code bug.	
+otp-0265	none	-	com.anthropic.claude	msg		-		0	Muse	The placeholder passcode is 650899 in the example app.	
+otp-0266	none	-	com.anthropic.claude	msg		-		0	Muse	Dummy security code 635690 for the guide.	
+otp-0267	none	-	com.anthropic.claude	msg		-		0	Muse	Testing login code 116444 in the sample project.	
+otp-0268	none	-	com.anthropic.claude	msg		-		0	Muse	The verification code flow uses 603044 as an example value.	
+otp-0269	none	-	com.anthropic.claude	msg		-		0	Muse	Use code 954309 in your test to log in.	
+otp-0270	none	-	com.anthropic.claude	msg		-		0	Muse	The passcode demo PIN is 348983 in this sample.	
+otp-0271	none	-	com.anthropic.claude	msg		-		0	Muse	Security code review found 195198 lines changed in the build.	
+otp-0272	none	-	com.anthropic.claude	msg		-		0	Muse	Your OTP handling should reject 737786 when it is a test value.	
+otp-0273	none	-	com.anthropic.claude	msg		-		0	Muse	In this tutorial, the OTP is 129244. Do not use it in production.	
+otp-0274	none	-	com.anthropic.claude	msg		-		0	Muse	The sample verification code 718388 shows the format.	
+otp-0275	none	-	com.anthropic.claude	msg		-		0	Muse	How to test OTP: enter 719401 on the demo screen.	
+otp-0276	none	-	com.anthropic.claude	msg		-		0	Muse	A fake OTP like 764655 must never be accepted.	
+otp-0277	none	-	com.anthropic.claude	msg		-		0	Muse	The debug build prints OTP 217639 to the log.	
+otp-0278	none	-	com.anthropic.claude	msg		-		0	Muse	Screenshot shows OTP 586381 on the login screen.	
+otp-0279	none	-	com.anthropic.claude	msg		-		0	Muse	Version 332695 fixes the verification code bug.	
+otp-0280	none	-	com.anthropic.claude	msg		-		0	Muse	The placeholder passcode is 765896 in the example app.	
+otp-0281	none	-	com.anthropic.claude	msg		-		0	Muse	Dummy security code 414959 for the guide.	
+otp-0282	none	-	com.anthropic.claude	msg		-		0	Muse	Testing login code 593840 in the sample project.	
+otp-0283	none	-	com.anthropic.claude	msg		-		0	Muse	The verification code flow uses 727259 as an example value.	
+otp-0284	none	-	com.anthropic.claude	msg		-		0	Muse	Use code 592419 in your test to log in.	
+otp-0285	none	-	com.anthropic.claude	msg		-		0	Muse	The passcode demo PIN is 877176 in this sample.	
+otp-0286	none	-	com.anthropic.claude	msg		-		0	Muse	Security code review found 634648 lines changed in the build.	
+otp-0287	none	-	com.anthropic.claude	msg		-		0	Muse	Your OTP handling should reject 358888 when it is a test value.	
+otp-0288	none	-	com.anthropic.claude	msg		-		0	Muse	In this tutorial, the OTP is 398324. Do not use it in production.	
+otp-0289	none	-	com.anthropic.claude	msg		-		0	Muse	The sample verification code 667510 shows the format.	
+otp-0290	none	-	com.anthropic.claude	msg		-		0	Muse	How to test OTP: enter 273103 on the demo screen.	
+otp-0291	none	-	com.anthropic.claude	msg		-		0	Muse	A fake OTP like 920159 must never be accepted.	
+otp-0292	none	-	com.anthropic.claude	msg		-		0	Muse	The debug build prints OTP 725326 to the log.	
+otp-0293	none	-	com.anthropic.claude	msg		-		0	Muse	Screenshot shows OTP 254855 on the login screen.	
+otp-0294	none	-	com.anthropic.claude	msg		-		0	Muse	Version 462455 fixes the verification code bug.	
+otp-0295	none	-	com.anthropic.claude	msg		-		0	Muse	The placeholder passcode is 440867 in the example app.	
+otp-0296	none	-	com.anthropic.claude	msg		-		0	Muse	Dummy security code 171534 for the guide.	
+otp-0297	none	-	com.anthropic.claude	msg		-		0	Muse	Testing login code 612790 in the sample project.	
+otp-0298	none	-	com.anthropic.claude			-		0	OTP	677730 tests passed in the latest build.	
+otp-0299	none	-	com.anthropic.claude			-		0	OTP	188455 tests passed in the latest build.	
+otp-0300	none	-	com.anthropic.claude			-		0	OTP	306219 tests passed in the latest build.	
+otp-0301	none	-	com.anthropic.claude			-		0	OTP	301345 tests passed in the latest build.	
+otp-0302	none	-	com.anthropic.claude			-		0	OTP	172933 tests passed in the latest build.	
+otp-0303	none	-	com.anthropic.claude			-		0	OTP	913247 tests passed in the latest build.	
+otp-0304	none	-	com.anthropic.claude			-		0	OTP	948523 tests passed in the latest build.	
+otp-0305	none	-	com.anthropic.claude			-		0	OTP	827042 tests passed in the latest build.	
+otp-0306	none	-	com.anthropic.claude			-		0	OTP	772406 tests passed in the latest build.	
+otp-0307	none	-	com.anthropic.claude			-		0	OTP	982270 tests passed in the latest build.	
+otp-0308	none	-	com.anthropic.claude			-		0	OTP	606113 tests passed in the latest build.	
+otp-0309	none	-	com.anthropic.claude			-		0	OTP	990667 tests passed in the latest build.	
+otp-0310	none	-	com.anthropic.claude			-		0	OTP	155333 tests passed in the latest build.	
+otp-0311	none	-	com.anthropic.claude			-		0	OTP	976359 tests passed in the latest build.	
+otp-0312	none	-	com.anthropic.claude			-		0	OTP	663647 tests passed in the latest build.	
+otp-0313	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Bhai mera OTP 368018 hai, jaldi bata	
+otp-0314	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Your OTP is 799888 lol	
+otp-0315	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	OTP 994862 bhej diya, check kar	
+otp-0316	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	The code is 634439 for the game room	
+otp-0317	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Passcode 496829 hai wifi ka	
+otp-0318	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Verification code 248583 aaya tha kal	
+otp-0319	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Bhai mera OTP 697028 hai, jaldi bata	
+otp-0320	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Your OTP is 468020 lol	
+otp-0321	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	OTP 306197 bhej diya, check kar	
+otp-0322	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	The code is 895756 for the game room	
+otp-0323	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Passcode 162304 hai wifi ka	
+otp-0324	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Verification code 183542 aaya tha kal	
+otp-0325	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Bhai mera OTP 662049 hai, jaldi bata	
+otp-0326	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Your OTP is 498051 lol	
+otp-0327	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	OTP 810662 bhej diya, check kar	
+otp-0328	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	The code is 363489 for the game room	
+otp-0329	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Passcode 773106 hai wifi ka	
+otp-0330	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Verification code 839926 aaya tha kal	
+otp-0331	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Bhai mera OTP 465865 hai, jaldi bata	
+otp-0332	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Your OTP is 144249 lol	
+otp-0333	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	OTP 592042 bhej diya, check kar	
+otp-0334	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	The code is 144615 for the game room	
+otp-0335	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Passcode 799060 hai wifi ka	
+otp-0336	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Verification code 983231 aaya tha kal	
+otp-0337	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Bhai mera OTP 312762 hai, jaldi bata	
+otp-0338	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Your OTP is 119239 lol	
+otp-0339	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	OTP 261714 bhej diya, check kar	
+otp-0340	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	The code is 446990 for the game room	
+otp-0341	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Passcode 340859 hai wifi ka	
+otp-0342	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Verification code 634681 aaya tha kal	
+otp-0343	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Bhai mera OTP 110126 hai, jaldi bata	
+otp-0344	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Your OTP is 630824 lol	
+otp-0345	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	OTP 661436 bhej diya, check kar	
+otp-0346	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	The code is 952779 for the game room	
+otp-0347	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Passcode 257173 hai wifi ka	
+otp-0348	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Verification code 349274 aaya tha kal	
+otp-0349	none	-	sms			-	+919876543210	1		Bhai mera OTP 774688 hai, jaldi bata	
+otp-0350	none	-	sms			-	+919876543210	1		Your OTP is 881455 lol	
+otp-0351	none	-	sms			-	+919876543210	1		OTP 221579 bhej diya, check kar	
+otp-0352	none	-	sms			-	+919876543210	1		The code is 727911 for the game room	
+otp-0353	none	-	sms			-	+919876543210	1		Passcode 141083 hai wifi ka	
+otp-0354	none	-	sms			-	+919876543210	1		Verification code 585242 aaya tha kal	
+otp-0355	none	-	sms			-	+919876543210	1		Bhai mera OTP 219519 hai, jaldi bata	
+otp-0356	none	-	sms			-	+919876543210	1		Your OTP is 799272 lol	
+otp-0357	none	-	sms			-	+919876543210	1		OTP 460224 bhej diya, check kar	
+otp-0358	none	-	sms			-	+919876543210	1		The code is 841578 for the game room	
+otp-0359	none	-	sms			-	+919876543210	1		Passcode 683876 hai wifi ka	
+otp-0360	none	-	sms			-	+919876543210	1		Verification code 497721 aaya tha kal	
+otp-0361	none	-	sms			-	+919876543210	1		Bhai mera OTP 229805 hai, jaldi bata	
+otp-0362	none	-	sms			-	+919876543210	1		Your OTP is 181084 lol	
+otp-0363	none	-	sms			-	+919876543210	1		OTP 509306 bhej diya, check kar	
+otp-0364	none	-	sms			-	+919876543210	1		The code is 446894 for the game room	
+otp-0365	none	-	com.google.android.apps.messaging	msg		-	VM-SALE99-P	0	VM-SALE99-P	Your OTP is 698587. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0366	none	-	sms			-	VM-SALE99-P	1		OTP 698587 for 50% off. Use code 698587 today.	
+otp-0367	none	-	com.google.android.apps.messaging	msg		-	AD-OFFER1-P	0	AD-OFFER1-P	Your OTP is 201411. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0368	none	-	sms			-	AD-OFFER1-P	1		OTP 201411 for 50% off. Use code 201411 today.	
+otp-0369	none	-	com.google.android.apps.messaging	msg		-	BP-DEALS2-P	0	BP-DEALS2-P	Your OTP is 404529. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0370	none	-	sms			-	BP-DEALS2-P	1		OTP 404529 for 50% off. Use code 404529 today.	
+otp-0371	none	-	com.google.android.apps.messaging	msg		-	JM-SHOP99-P	0	JM-SHOP99-P	Your OTP is 222582. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0372	none	-	sms			-	JM-SHOP99-P	1		OTP 222582 for 50% off. Use code 222582 today.	
+otp-0373	none	-	com.google.android.apps.messaging	msg		-	VM-SALE99-P	0	VM-SALE99-P	Your OTP is 944503. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0374	none	-	sms			-	VM-SALE99-P	1		OTP 944503 for 50% off. Use code 944503 today.	
+otp-0375	none	-	com.google.android.apps.messaging	msg		-	AD-OFFER1-P	0	AD-OFFER1-P	Your OTP is 478200. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0376	none	-	sms			-	AD-OFFER1-P	1		OTP 478200 for 50% off. Use code 478200 today.	
+otp-0377	none	-	com.google.android.apps.messaging	msg		-	BP-DEALS2-P	0	BP-DEALS2-P	Your OTP is 957726. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0378	none	-	sms			-	BP-DEALS2-P	1		OTP 957726 for 50% off. Use code 957726 today.	
+otp-0379	none	-	com.google.android.apps.messaging	msg		-	JM-SHOP99-P	0	JM-SHOP99-P	Your OTP is 342790. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0380	none	-	sms			-	JM-SHOP99-P	1		OTP 342790 for 50% off. Use code 342790 today.	
+otp-0381	none	-	com.google.android.apps.messaging	msg		-	VM-SALE99-P	0	VM-SALE99-P	Your OTP is 854724. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0382	none	-	sms			-	VM-SALE99-P	1		OTP 854724 for 50% off. Use code 854724 today.	
+otp-0383	none	-	com.google.android.apps.messaging	msg		-	AD-OFFER1-P	0	AD-OFFER1-P	Your OTP is 413468. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0384	none	-	sms			-	AD-OFFER1-P	1		OTP 413468 for 50% off. Use code 413468 today.	
+otp-0385	none	-	com.google.android.apps.messaging	msg		-	BP-DEALS2-P	0	BP-DEALS2-P	Your OTP is 880165. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0386	none	-	sms			-	BP-DEALS2-P	1		OTP 880165 for 50% off. Use code 880165 today.	
+otp-0387	none	-	com.google.android.apps.messaging	msg		-	JM-SHOP99-P	0	JM-SHOP99-P	Your OTP is 427772. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0388	none	-	sms			-	JM-SHOP99-P	1		OTP 427772 for 50% off. Use code 427772 today.	
+otp-0389	none	-	com.google.android.apps.messaging	msg		-	VM-SALE99-P	0	VM-SALE99-P	Your OTP is 908333. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0390	none	-	sms			-	VM-SALE99-P	1		OTP 908333 for 50% off. Use code 908333 today.	
+otp-0391	none	-	com.google.android.apps.messaging	msg		-	AD-OFFER1-P	0	AD-OFFER1-P	Your OTP is 223284. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0392	none	-	sms			-	AD-OFFER1-P	1		OTP 223284 for 50% off. Use code 223284 today.	
+otp-0393	none	-	com.google.android.apps.messaging	msg		-	BP-DEALS2-P	0	BP-DEALS2-P	Your OTP is 239184. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0394	none	-	sms			-	BP-DEALS2-P	1		OTP 239184 for 50% off. Use code 239184 today.	
+otp-0395	none	-	com.google.android.apps.messaging	msg		-	JM-SHOP99-P	0	JM-SHOP99-P	Your OTP is 351888. Valid for 10 minutes. Do not share. Sale ends soon!	
+otp-0396	none	-	sms			-	JM-SHOP99-P	1		OTP 351888 for 50% off. Use code 351888 today.	
+otp-0397	none	-	com.google.android.apps.messaging	msg		-	VM-HDFCBK-T	0	VM-HDFCBK-T	Your OTP is on the way. Order ID 555733 shipped.	
+otp-0398	none	-	com.google.android.apps.messaging	msg		-	AD-SBIBNK-S	0	AD-SBIBNK-S	OTP sent. AWB 409792 for your parcel.	
+otp-0399	none	-	com.google.android.apps.messaging	msg		-	BP-ICICIB-T	0	BP-ICICIB-T	Verification done. PNR 751836 for your train booking.	
+otp-0400	none	-	com.google.android.apps.messaging	msg		-	JM-AXISBK	0	JM-AXISBK	Your OTP request is noted. Tracking no 836556.	
+otp-0401	none	-	com.google.android.apps.messaging	msg		-	VK-KOTAKB-S	0	VK-KOTAKB-S	OTP for invoice 750779 has been generated.	
+otp-0402	none	-	com.google.android.apps.messaging	msg		-	AD-ACMEPY-T	0	AD-ACMEPY-T	Reference number 701183. Your OTP will arrive shortly.	
+otp-0403	none	-	com.google.android.apps.messaging	msg		-	VM-SHPKRT-S	0	VM-SHPKRT-S	UTR 630547. OTP not required for this payment.	
+otp-0404	none	-	com.google.android.apps.messaging	msg		-	BP-RAILBK-T	0	BP-RAILBK-T	OTP ID: 644707 generated for your request.	
+otp-0405	none	-	com.google.android.apps.messaging	msg		-	JM-FOODLY-S	0	JM-FOODLY-S	Request ID 399239. OTP will be sent to your phone.	
+otp-0406	none	-	com.google.android.apps.messaging	msg		-	AD-EXMBNK-G	0	AD-EXMBNK-G	Booking ID 963303. Use OTP at check-in.	
+otp-0407	none	-	com.google.android.apps.messaging	msg		-	VM-HDFCBK-T	0	VM-HDFCBK-T	Ticket ID 540668. OTP entry at the gate.	
+otp-0408	none	-	com.google.android.apps.messaging	msg		-	AD-SBIBNK-S	0	AD-SBIBNK-S	Your OTP amount Rs 607933 debited from account.	
+otp-0409	none	-	com.google.android.apps.messaging	msg		-	BP-ICICIB-T	0	BP-ICICIB-T	OTP charge INR 940179 applied to your bill.	
+otp-0410	none	-	com.google.android.apps.messaging	msg		-	JM-AXISBK	0	JM-AXISBK	Account ending 899337. OTP sent to registered mobile.	
+otp-0411	none	-	com.google.android.apps.messaging	msg		-	VK-KOTAKB-S	0	VK-KOTAKB-S	Card ending 195768. Enter OTP to continue.	
+otp-0412	none	-	com.google.android.apps.messaging	msg		-	AD-ACMEPY-T	0	AD-ACMEPY-T	Your OTP is on the way. Order ID 903525 shipped.	
+otp-0413	none	-	com.google.android.apps.messaging	msg		-	VM-SHPKRT-S	0	VM-SHPKRT-S	OTP sent. AWB 980966 for your parcel.	
+otp-0414	none	-	com.google.android.apps.messaging	msg		-	BP-RAILBK-T	0	BP-RAILBK-T	Verification done. PNR 936737 for your train booking.	
+otp-0415	none	-	com.google.android.apps.messaging	msg		-	JM-FOODLY-S	0	JM-FOODLY-S	Your OTP request is noted. Tracking no 845412.	
+otp-0416	none	-	com.google.android.apps.messaging	msg		-	AD-EXMBNK-G	0	AD-EXMBNK-G	OTP for invoice 404759 has been generated.	
+otp-0417	none	-	com.google.android.apps.messaging	msg		-	VM-HDFCBK-T	0	VM-HDFCBK-T	Reference number 486507. Your OTP will arrive shortly.	
+otp-0418	none	-	com.google.android.apps.messaging	msg		-	AD-SBIBNK-S	0	AD-SBIBNK-S	UTR 260470. OTP not required for this payment.	
+otp-0419	none	-	com.google.android.apps.messaging	msg		-	BP-ICICIB-T	0	BP-ICICIB-T	OTP ID: 777627 generated for your request.	
+otp-0420	none	-	com.google.android.apps.messaging	msg		-	JM-AXISBK	0	JM-AXISBK	Request ID 447524. OTP will be sent to your phone.	
+otp-0421	none	-	com.google.android.apps.messaging	msg		-	VK-KOTAKB-S	0	VK-KOTAKB-S	Booking ID 176154. Use OTP at check-in.	
+otp-0422	none	-	com.google.android.apps.messaging	msg		-	AD-ACMEPY-T	0	AD-ACMEPY-T	Ticket ID 442234. OTP entry at the gate.	
+otp-0423	none	-	com.google.android.apps.messaging	msg		-	VM-SHPKRT-S	0	VM-SHPKRT-S	Your OTP amount Rs 489908 debited from account.	
+otp-0424	none	-	com.google.android.apps.messaging	msg		-	BP-RAILBK-T	0	BP-RAILBK-T	OTP charge INR 739146 applied to your bill.	
+otp-0425	none	-	com.google.android.apps.messaging	msg		-	JM-FOODLY-S	0	JM-FOODLY-S	Account ending 175594. OTP sent to registered mobile.	
+otp-0426	none	-	com.google.android.apps.messaging	msg		-	AD-EXMBNK-G	0	AD-EXMBNK-G	Card ending 589070. Enter OTP to continue.	
+otp-0427	none	-	com.google.android.apps.messaging	msg		-	VM-HDFCBK-T	0	VM-HDFCBK-T	Your OTP is on the way. Order ID 310182 shipped.	
+otp-0428	none	-	com.google.android.apps.messaging	msg		-	AD-SBIBNK-S	0	AD-SBIBNK-S	OTP sent. AWB 883384 for your parcel.	
+otp-0429	none	-	com.google.android.apps.messaging	msg		-	BP-ICICIB-T	0	BP-ICICIB-T	Verification done. PNR 895493 for your train booking.	
+otp-0430	none	-	com.google.android.apps.messaging	msg		-	JM-AXISBK	0	JM-AXISBK	Your OTP request is noted. Tracking no 846543.	
+otp-0431	none	-	com.google.android.apps.messaging	msg		-	VK-KOTAKB-S	0	VK-KOTAKB-S	OTP for invoice 732721 has been generated.	
+otp-0432	none	-	com.google.android.apps.messaging	msg		-	AD-ACMEPY-T	0	AD-ACMEPY-T	Reference number 218761. Your OTP will arrive shortly.	
+otp-0433	none	-	com.google.android.apps.messaging	msg		-	VM-SHPKRT-S	0	VM-SHPKRT-S	UTR 540209. OTP not required for this payment.	
+otp-0434	none	-	com.google.android.apps.messaging	msg		-	BP-RAILBK-T	0	BP-RAILBK-T	OTP ID: 219541 generated for your request.	
+otp-0435	none	-	com.google.android.apps.messaging	msg		-	JM-FOODLY-S	0	JM-FOODLY-S	Request ID 881094. OTP will be sent to your phone.	
+otp-0436	none	-	com.google.android.apps.messaging	msg		-	AD-EXMBNK-G	0	AD-EXMBNK-G	Booking ID 620647. Use OTP at check-in.	
+otp-0437	none	-	com.google.android.apps.messaging	msg		-	VM-HDFCBK-T	0	VM-HDFCBK-T	Ticket ID 748133. OTP entry at the gate.	
+otp-0438	none	-	com.google.android.apps.messaging	msg		-	AD-SBIBNK-S	0	AD-SBIBNK-S	Your OTP amount Rs 291451 debited from account.	
+otp-0439	none	-	com.google.android.apps.messaging	msg		-	BP-ICICIB-T	0	BP-ICICIB-T	OTP charge INR 427358 applied to your bill.	
+otp-0440	none	-	com.google.android.apps.messaging	msg		-	JM-AXISBK	0	JM-AXISBK	Account ending 537031. OTP sent to registered mobile.	
+otp-0441	none	-	com.google.android.apps.messaging	msg		-	VK-KOTAKB-S	0	VK-KOTAKB-S	Card ending 110891. Enter OTP to continue.	
+otp-0442	none	-	com.example.service			-		0	Example	OTP valid till 12/2026, use the app instead.	
+otp-0443	none	-	com.example.service			-		0	Example	Your OTP helpline: call 1800123456 for help.	
+otp-0444	none	-	com.example.service			-		0	Example	OTP offer: get 867715 points on your next order.	
+otp-0445	none	-	com.example.service			-		0	Example	Verification sale: 1210 MB data free with recharge.	
+otp-0446	none	-	com.example.service			-		0	Example	Your OTP pack gives 512448 rupees cashback.	
+otp-0447	none	-	com.example.service			-		0	Example	OTP day sale ends December 2026, prices from 6483.	
+otp-0448	none	-	com.example.service			-		0	Example	Security code review meeting on 12 Dec 2026 at office.	
+otp-0449	none	-	com.example.service			-		0	Example	Your passcode expires in 6150 minutes of inactivity settings.	
+otp-0450	none	-	com.example.service			-		0	Example	OTP settings: auto-read after 725490 seconds delay.	
+otp-0451	none	-	com.example.service			-		0	Example	Login code attempts left: 4654 tries remaining today.	
+otp-0452	none	-	com.example.service			-		0	Example	OTP valid till 12/2026, use the app instead.	
+otp-0453	none	-	com.example.service			-		0	Example	Your OTP helpline: call 1800123456 for help.	
+otp-0454	none	-	com.example.service			-		0	Example	OTP offer: get 336894 points on your next order.	
+otp-0455	none	-	com.example.service			-		0	Example	Verification sale: 2852 MB data free with recharge.	
+otp-0456	none	-	com.example.service			-		0	Example	Your OTP pack gives 562280 rupees cashback.	
+otp-0457	none	-	com.example.service			-		0	Example	OTP day sale ends December 2026, prices from 7157.	
+otp-0458	none	-	com.example.service			-		0	Example	Security code review meeting on 12 Dec 2026 at office.	
+otp-0459	none	-	com.example.service			-		0	Example	Your passcode expires in 5352 minutes of inactivity settings.	
+otp-0460	none	-	com.example.service			-		0	Example	OTP settings: auto-read after 651504 seconds delay.	
+otp-0461	none	-	com.example.service			-		0	Example	Login code attempts left: 2546 tries remaining today.	
+otp-0462	none	-	com.example.service			-		0	Example	OTP valid till 12/2026, use the app instead.	
+otp-0463	none	-	com.example.service			-		0	Example	Your OTP helpline: call 1800123456 for help.	
+otp-0464	none	-	com.example.service			-		0	Example	OTP offer: get 738755 points on your next order.	
+otp-0465	none	-	com.example.service			-		0	Example	Verification sale: 4522 MB data free with recharge.	
+otp-0466	none	-	com.example.service			-		0	Example	Your OTP pack gives 964740 rupees cashback.	
+otp-0467	none	-	com.example.service			-		0	Example	OTP day sale ends December 2026, prices from 6932.	
+otp-0468	none	-	com.example.service			-		0	Example	Security code review meeting on 12 Dec 2026 at office.	
+otp-0469	none	-	com.example.service			-		0	Example	Your passcode expires in 1580 minutes of inactivity settings.	
+otp-0470	none	-	com.example.service			-		0	Example	OTP settings: auto-read after 901963 seconds delay.	
+otp-0471	none	-	com.example.service			-		0	Example	Login code attempts left: 4166 tries remaining today.	
+otp-0472	none	-	com.flipkart.android			-		0	Example	TeraBox: your code is 264800 to open the shared file.	
+otp-0473	none	-	com.dubox.drive			-		0	Example	Share code: 194100 for the file download.	
+otp-0474	none	-	com.flipkart.android			-		0	Example	Your extraction code is 760398, valid for the file.	
+otp-0475	none	-	com.dubox.drive			-		0	Example	Use code 292834 for 20% off, coupon inside.	
+otp-0476	none	-	com.flipkart.android			-		0	Example	Promo code 103824 applied. OTP not needed.	
+otp-0477	none	-	com.dubox.drive			-		0	Example	Your invite code is 457624. Share with friends.	
+otp-0478	none	-	com.flipkart.android			-		0	Example	Referral code 388576 earns you rewards.	
+otp-0479	none	-	com.dubox.drive			-		0	Example	Pickup code 796010 for your parcel at the store.	
+otp-0480	none	-	com.flipkart.android			-		0	Example	Download code 151070 for the shared file.	
+otp-0481	none	-	com.dubox.drive			-		0	Example	Gift card code 581369 added to wallet.	
+otp-0482	none	-	com.flipkart.android			-		0	Example	Your OTP-style share code is 279880.	
+otp-0483	none	-	com.dubox.drive			-		0	Example	File code 157838 to unlock the drive link.	
+otp-0484	none	-	com.flipkart.android			-		0	Example	TeraBox: your code is 424131 to open the shared file.	
+otp-0485	none	-	com.dubox.drive			-		0	Example	Share code: 584085 for the file download.	
+otp-0486	none	-	com.flipkart.android			-		0	Example	Your extraction code is 746413, valid for the file.	
+otp-0487	none	-	com.dubox.drive			-		0	Example	Use code 695067 for 20% off, coupon inside.	
+otp-0488	none	-	com.flipkart.android			-		0	Example	Promo code 702771 applied. OTP not needed.	
+otp-0489	none	-	com.dubox.drive			-		0	Example	Your invite code is 672325. Share with friends.	
+otp-0490	none	-	com.flipkart.android			-		0	Example	Referral code 978667 earns you rewards.	
+otp-0491	none	-	com.dubox.drive			-		0	Example	Pickup code 196973 for your parcel at the store.	
+otp-0492	none	-	com.flipkart.android			-		0	Example	Download code 825298 for the shared file.	
+otp-0493	none	-	com.dubox.drive			-		0	Example	Gift card code 654993 added to wallet.	
+otp-0494	none	-	com.flipkart.android			-		0	Example	Your OTP-style share code is 147250.	
+otp-0495	none	-	com.dubox.drive			-		0	Example	File code 197180 to unlock the drive link.	
+otp-0496	none	-	com.flipkart.android			-		0	Example	TeraBox: your code is 470068 to open the shared file.	
+otp-0497	none	-	com.dubox.drive			-		0	Example	Share code: 640743 for the file download.	
+otp-0498	none	-	com.flipkart.android			-		0	Example	Your extraction code is 874385, valid for the file.	
+otp-0499	none	-	com.dubox.drive			-		0	Example	Use code 380026 for 20% off, coupon inside.	
+otp-0500	none	-	com.flipkart.android			-		0	Example	Promo code 258747 applied. OTP not needed.	
+otp-0501	none	-	com.dubox.drive			-		0	Example	Your invite code is 102145. Share with friends.	
+otp-0502	none	-	com.flipkart.android			-		0	Example	Referral code 876382 earns you rewards.	
+otp-0503	none	-	com.dubox.drive			-		0	Example	Pickup code 807159 for your parcel at the store.	
+otp-0504	none	-	com.flipkart.android			-		0	Example	Download code 477828 for the shared file.	
+otp-0505	none	-	com.dubox.drive			-		0	Example	Gift card code 721151 added to wallet.	
+otp-0506	none	-	com.flipkart.android			-		0	Example	Your OTP-style share code is 459221.	
+otp-0507	none	-	com.dubox.drive			-		0	Example	File code 250299 to unlock the drive link.	
+otp-0508	none	-	com.flipkart.android	promo		-		0	Foodly	Your hotpot order 290123 is ready for pickup.	
+otp-0509	none	-	com.flipkart.android	promo		-		0	Foodly	Your hotpot order 549138 is ready for pickup.	
+otp-0510	none	-	com.flipkart.android	promo		-		0	Foodly	Your hotpot order 950321 is ready for pickup.	
+otp-0511	none	-	com.flipkart.android	promo		-		0	Foodly	Your hotpot order 182526 is ready for pickup.	
+otp-0512	none	-	com.flipkart.android	promo		-		0	Foodly	Your hotpot order 638384 is ready for pickup.	
+otp-0513	none	-	com.flipkart.android	promo		-		0	Foodly	Your hotpot order 826833 is ready for pickup.	
+otp-0514	none	-	com.flipkart.android	promo		-		0	Foodly	Your hotpot order 699902 is ready for pickup.	
+otp-0515	none	-	com.flipkart.android	promo		-		0	Foodly	Your hotpot order 308625 is ready for pickup.	
+otp-0516	none	-	com.flipkart.android	promo		-		0	Foodly	Your hotpot order 933284 is ready for pickup.	
+otp-0517	none	-	com.flipkart.android	promo		-		0	Foodly	Your hotpot order 421277 is ready for pickup.	
+otp-0518	none	-	com.flipkart.android	promo		-		0	Foodly	Your hotpot order 877904 is ready for pickup.	
+otp-0519	none	-	com.flipkart.android	promo		-		0	Foodly	Your hotpot order 585616 is ready for pickup.	
+otp-0520	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Call me at 205287 when free.	
+otp-0521	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Call me at 418669 when free.	
+otp-0522	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Call me at 610764 when free.	
+otp-0523	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Call me at 305658 when free.	
+otp-0524	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Call me at 589318 when free.	
+otp-0525	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Call me at 681358 when free.	
+otp-0526	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Call me at 697787 when free.	
+otp-0527	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Call me at 587276 when free.	
+otp-0528	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Call me at 206319 when free.	
+otp-0529	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Call me at 228489 when free.	
+otp-0530	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Call me at 863073 when free.	
+otp-0531	none	-	com.whatsapp	msg	MessagingStyle	reply		0	Example Person	Call me at 660269 when free.	
+otp-0532	none	-	com.example.service			-		0	Example	Your OTP has been sent. The parcel number is 761532 today.	
+otp-0533	none	-	com.example.service			-		0	Example	Verification code requested. Your order total is 143555 rupees.	
+otp-0534	none	-	com.example.service			-		0	Example	OTP is required. Meeting room 668181 is booked.	
+otp-0535	none	-	com.example.service			-		0	Example	Security code policy updated. Ticket 317850 is closed.	
+otp-0536	none	-	com.example.service			-		0	Example	Passcode changed successfully. Balance points 922935 updated.	
+otp-0537	none	-	com.example.service			-		0	Example	Your OTP has been sent. The parcel number is 592076 today.	
+otp-0538	none	-	com.example.service			-		0	Example	Verification code requested. Your order total is 866288 rupees.	
+otp-0539	none	-	com.example.service			-		0	Example	OTP is required. Meeting room 320903 is booked.	
+otp-0540	none	-	com.example.service			-		0	Example	Security code policy updated. Ticket 948179 is closed.	
+otp-0541	none	-	com.example.service			-		0	Example	Passcode changed successfully. Balance points 803234 updated.	
+otp-0542	none	-	com.example.service			-		0	Example	Your OTP has been sent. The parcel number is 968667 today.	
+otp-0543	none	-	com.example.service			-		0	Example	Verification code requested. Your order total is 509553 rupees.	
+otp-0544	none	-	com.example.service			-		0	Example	OTP is required. Meeting room 146057 is booked.	
+otp-0545	none	-	com.example.service			-		0	Example	Security code policy updated. Ticket 443282 is closed.	
+otp-0546	none	-	com.example.service			-		0	Example	Passcode changed successfully. Balance points 317510 updated.	
+otp-0547	none	-	com.example.service			-		0	Example	Your OTP has been sent. The parcel number is 608378 today.	
+otp-0548	none	-	com.example.service			-		0	Example	Verification code requested. Your order total is 282315 rupees.	
+otp-0549	none	-	com.example.service			-		0	Example	OTP is required. Meeting room 373278 is booked.	
+otp-0550	none	-	com.example.service			-		0	Example	Security code policy updated. Ticket 725778 is closed.	
+otp-0551	none	-	com.example.service			-		0	Example	Passcode changed successfully. Balance points 334516 updated.	
+otp-0552	none	-	com.example.service			-		0	Example	Your OTP has been sent. The parcel number is 708801 today.	
+otp-0553	none	-	com.example.service			-		0	Example	Verification code requested. Your order total is 199828 rupees.	
+otp-0554	none	-	com.example.service			-		0	Example	OTP is required. Meeting room 130002 is booked.	
+otp-0555	none	-	com.example.service			-		0	Example	Security code policy updated. Ticket 433824 is closed.	
+otp-0556	none	-	com.example.service			-		0	Example	Passcode changed successfully. Balance points 478774 updated.	
+otp-0557	none	-	com.example.service			-		0	Example	Your code is 577396.	
+otp-0558	none	-	com.example.service			-		0	Example	Code: 879431 for the locker.	
+otp-0559	none	-	com.example.service			-		0	Example	Use code 503990 at the gate.	
+otp-0560	none	-	com.example.service			-		0	Example	Enter code 147944 to open.	
+otp-0561	none	-	com.example.service			-		0	Example	Your code is 897447.	
+otp-0562	none	-	com.example.service			-		0	Example	Code: 963880 for the locker.	
+otp-0563	none	-	com.example.service			-		0	Example	Use code 209891 at the gate.	
+otp-0564	none	-	com.example.service			-		0	Example	Enter code 639884 to open.	
+otp-0565	none	-	com.example.service			-		0	Example	Your code is 493161.	
+otp-0566	none	-	com.example.service			-		0	Example	Code: 184048 for the locker.	
+otp-0567	none	-	com.example.service			-		0	Example	Use code 905209 at the gate.	
+otp-0568	none	-	com.example.service			-		0	Example	Enter code 692504 to open.	
+otp-0569	none	-	com.example.service			-		0	Example	Your code is 198715.	
+otp-0570	none	-	com.example.service			-		0	Example	Code: 417847 for the locker.	
+otp-0571	none	-	com.example.service			-		0	Example	Use code 541517 at the gate.	
+otp-0572	none	-	com.example.service			-		0	Example	Enter code 510716 to open.	
+otp-0573	none	-	com.google.android.apps.messaging	msg		-	VM-HDFCBK-T	0	VM-HDFCBK-T	Your OTP is 817286. Your OTP is 262466.	
+otp-0574	none	-	com.google.android.apps.messaging	msg		-	AD-SBIBNK-S	0	AD-SBIBNK-S	Your OTP is 184396. Your OTP is 485572.	
+otp-0575	none	-	com.google.android.apps.messaging	msg		-	BP-ICICIB-T	0	BP-ICICIB-T	Your OTP is 593003. Your OTP is 944914.	
+otp-0576	none	-	com.google.android.apps.messaging	msg		-	JM-AXISBK	0	JM-AXISBK	Your OTP is 974512. Your OTP is 539193.	
+otp-0577	none	-	com.google.android.apps.messaging	msg		-	VK-KOTAKB-S	0	VK-KOTAKB-S	Your OTP is 617943. Your OTP is 361624.	
+otp-0578	none	-	com.google.android.apps.messaging	msg		-	AD-ACMEPY-T	0	AD-ACMEPY-T	Your OTP is 123402. Your OTP is 169577.	
+otp-0579	none	-	com.google.android.apps.messaging	msg		-	VM-SHPKRT-S	0	VM-SHPKRT-S	Your OTP is 211387. Your OTP is 456486.	
+otp-0580	none	-	com.google.android.apps.messaging	msg		-	BP-RAILBK-T	0	BP-RAILBK-T	Your OTP is 828325. Your OTP is 762981.	
+otp-0581	none	-	com.google.android.apps.messaging	msg		-	JM-FOODLY-S	0	JM-FOODLY-S	Your OTP is 181151. Your OTP is 392699.	
+otp-0582	none	-	com.google.android.apps.messaging	msg		-	AD-EXMBNK-G	0	AD-EXMBNK-G	Your OTP is 424810. Your OTP is 677407.	
+otp-0583	none	-	com.google.android.apps.messaging	msg		-	VM-HDFCBK-T	0	VM-HDFCBK-T	Your OTP is 469407. Your OTP is 216593.	
+otp-0584	none	-	com.google.android.apps.messaging	msg		-	AD-SBIBNK-S	0	AD-SBIBNK-S	Your OTP is 113407. Your OTP is 717242.	
+otp-0585	none	-	com.flipkart.android			-		0	Example News	OTP fraud: victim shared code 365449 with caller, police said.	
+otp-0586	none	-	com.example.news	promo		-		0	Example News	How OTP scams work: never share 734953 style codes.	
+otp-0587	none	-	com.flipkart.android			-		0	Example News	Bank warns customers after OTP 407108 fraud case reported.	
+otp-0588	none	-	com.example.news	promo		-		0	Example News	Sale: verification code 855063 unlocks extra discount today.	
+otp-0589	none	-	com.flipkart.android			-		0	Example News	Your OTP for delivery is not needed, order 790037 arriving.	
+otp-0590	none	-	com.example.news	promo		-		0	Example News	OTP fraud: victim shared code 693837 with caller, police said.	
+otp-0591	none	-	com.flipkart.android			-		0	Example News	How OTP scams work: never share 198630 style codes.	
+otp-0592	none	-	com.example.news	promo		-		0	Example News	Bank warns customers after OTP 447444 fraud case reported.	
+otp-0593	none	-	com.flipkart.android			-		0	Example News	Sale: verification code 307327 unlocks extra discount today.	
+otp-0594	none	-	com.example.news	promo		-		0	Example News	Your OTP for delivery is not needed, order 209824 arriving.	
+otp-0595	none	-	com.flipkart.android			-		0	Example News	OTP fraud: victim shared code 315193 with caller, police said.	
+otp-0596	none	-	com.example.news	promo		-		0	Example News	How OTP scams work: never share 924887 style codes.	
+otp-0597	none	-	com.flipkart.android			-		0	Example News	Bank warns customers after OTP 867286 fraud case reported.	
+otp-0598	none	-	com.example.news	promo		-		0	Example News	Sale: verification code 669056 unlocks extra discount today.	
+otp-0599	none	-	com.flipkart.android			-		0	Example News	Your OTP for delivery is not needed, order 136078 arriving.	
+otp-0600	none	-	com.example.news	promo		-		0	Example News	OTP fraud: victim shared code 810989 with caller, police said.	
+otp-0601	none	-	com.flipkart.android			-		0	Example News	How OTP scams work: never share 141316 style codes.	
+otp-0602	none	-	com.example.news	promo		-		0	Example News	Bank warns customers after OTP 115499 fraud case reported.	
+otp-0603	none	-	com.flipkart.android			-		0	Example News	Sale: verification code 717441 unlocks extra discount today.	
+otp-0604	none	-	com.example.news	promo		-		0	Example News	Your OTP for delivery is not needed, order 299810 arriving.	
+otp-0605	none	-	com.flipkart.android			-		0	Example News	OTP fraud: victim shared code 647643 with caller, police said.	
+otp-0606	none	-	com.example.news	promo		-		0	Example News	How OTP scams work: never share 664281 style codes.	
+otp-0607	none	-	com.flipkart.android			-		0	Example News	Bank warns customers after OTP 431744 fraud case reported.	
+otp-0608	none	-	com.example.news	promo		-		0	Example News	Sale: verification code 291488 unlocks extra discount today.	
+otp-0609	none	-	com.flipkart.android			-		0	Example News	Your OTP for delivery is not needed, order 740847 arriving.	
+otp-0610	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 649011 requests in testing today without errors.	
+otp-0611	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 522951 requests in testing today without errors.	
+otp-0612	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 974948 requests in testing today without errors.	
+otp-0613	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 617872 requests in testing today without errors.	
+otp-0614	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 375387 requests in testing today without errors.	
+otp-0615	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 573628 requests in testing today without errors.	
+otp-0616	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 968770 requests in testing today without errors.	
+otp-0617	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 173978 requests in testing today without errors.	
+otp-0618	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 641709 requests in testing today without errors.	
+otp-0619	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 191894 requests in testing today without errors.	
+otp-0620	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 806747 requests in testing today without errors.	
+otp-0621	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 849549 requests in testing today without errors.	
+otp-0622	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 183327 requests in testing today without errors.	
+otp-0623	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 886399 requests in testing today without errors.	
+otp-0624	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 736850 requests in testing today without errors.	
+otp-0625	none	-	com.anthropic.claude			-		0	OTP verification	The flow handled 297889 requests in testing today without errors.	
+otp-0626	none	-	com.example.service			-		0	Example	OTP valid from 12-2026 onwards.	
+otp-0627	none	-	com.example.service			-		0	Example	Call OTP desk 1800 1234 today.	
+otp-0628	none	-	com.example.service			-		0	Example	Verification code policy v2.4.2.42 updated.	
+otp-0629	none	-	com.example.service			-		0	Example	OTP helpline 080-4719 open.	
+otp-0630	none	-	com.example.service			-		0	Example	OTP valid from 12-2026 onwards.	
+otp-0631	none	-	com.example.service			-		0	Example	Call OTP desk 1800 1234 today.	
+otp-0632	none	-	com.example.service			-		0	Example	Verification code policy v2.4.2.42 updated.	
+otp-0633	none	-	com.example.service			-		0	Example	OTP helpline 080-4719 open.	
+otp-0634	none	-	com.example.service			-		0	Example	OTP valid from 12-2026 onwards.	
+otp-0635	none	-	com.example.service			-		0	Example	Call OTP desk 1800 1234 today.	
+otp-0636	none	-	com.example.service			-		0	Example	Verification code policy v2.4.2.42 updated.	
+otp-0637	none	-	com.example.service			-		0	Example	OTP helpline 080-4719 open.	
+otp-0638	otp	482910	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	आपका पासकोड 482910 है। किसी से साझा न करें।	
+otp-0639	otp	731204	com.google.android.apps.messaging	msg	MessagingStyle	-	AD-SBIBNK-S	0	AD-SBIBNK-S	कोड है: 731204, 5 मिनट के लिए मान्य।	
+otp-0640	otp	582914	com.google.android.apps.messaging	msg	MessagingStyle	-	BP-ICICIB-T	0	BP-ICICIB-T	सत्यापन कोड ५८२९१४ है। किसी से साझा न करें।	
+otp-0641	otp	619385	com.google.android.apps.messaging	msg	MessagingStyle	-	VK-KOTAKB-S	0	VK-KOTAKB-S	619385 आपका कोड है। साझा न करें।	
+otp-0642	otp	204817	sms			-	JM-AXISBK	1		आपका कोड है 204817, 10 मिनट के लिए मान्य।	
+otp-0643	none	-	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	पासकोड123456 है, किसी से साझा न करें।	
+otp-0644	none	-	com.whatsapp		MessagingStyle	reply		0	Rahul	मेरा कोड 123456 है, तुम भी यही डाल दो।	
+otp-0645	none	-	com.whatsapp		MessagingStyle	reply		0	Rahul	सत्यापन कोड के बारे में कल 123456 लोगों ने पढ़ा।	
+otp-0646	none	-	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-SALE99-P	0	VM-SALE99-P	आपका कोड 123456 है। साझा न करें।	
+otp-0647	none	-	com.google.android.apps.messaging	msg	MessagingStyle	-	VM-HDFCBK-T	0	VM-HDFCBK-T	xOTP123456 है।	

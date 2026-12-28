@@ -107,6 +107,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sign
@@ -129,11 +130,11 @@ class DampedDragAnimation(
     val onDragStopped: DampedDragAnimation.() -> Unit,
     val onDrag: DampedDragAnimation.(size: IntSize, dragAmount: Offset) -> Unit,
 ) {
-    private val valueAnimationSpec = spring(1f, 1000f, visibilityThreshold)
+    private val valueAnimationSpec = spring(0.86f, 720f, visibilityThreshold)
     private val velocityAnimationSpec = spring(0.5f, 300f, visibilityThreshold * 10f)
-    private val pressProgressAnimationSpec = spring(1f, 1000f, 0.001f)
-    private val scaleXAnimationSpec = spring(0.6f, 250f, 0.001f)
-    private val scaleYAnimationSpec = spring(0.7f, 250f, 0.001f)
+    private val pressProgressAnimationSpec = spring(0.92f, 760f, 0.001f)
+    private val scaleXAnimationSpec = spring(0.62f, 380f, 0.001f)
+    private val scaleYAnimationSpec = spring(0.72f, 380f, 0.001f)
 
     private val valueAnimation = Animatable(initialValue, visibilityThreshold)
     private val velocityAnimation = Animatable(0f, 5f)
@@ -292,8 +293,8 @@ class InteractiveHighlight(
     val animationScope: CoroutineScope,
     val position: (size: Size, offset: Offset) -> Offset = { _, offset -> offset }
 ) {
-    private val pressProgressAnimationSpec = spring(0.5f, 300f, 0.001f)
-    private val positionAnimationSpec = spring(0.5f, 300f, Offset.VisibilityThreshold)
+    private val pressProgressAnimationSpec = spring(0.68f, 420f, 0.001f)
+    private val positionAnimationSpec = spring(0.78f, 560f, Offset.VisibilityThreshold)
 
     private val pressProgressAnimation = Animatable(0f, 0.001f)
     private val positionAnimation =
@@ -384,6 +385,8 @@ half4 main(float2 coord) {
         }
 }
 
+// Shared motion springs live in IslandMotion.kt (single source).
+
 // ------------------------------------------------------------------
 // Liquid glass toggle — 64x28 track, 40x24 thumb, drag or tap.
 // Rest: white thumb. Pressed/dragging: thumb turns to real glass,
@@ -396,7 +399,11 @@ fun LiquidGlassToggle(
     onCheckedChange: (Boolean) -> Unit,
     accent: Color,
     dark: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // When true, turning ON needs confirmation first (payment
+    // disclaimer): the thumb must not slide ON before the
+    // owner confirms — it stays OFF until checked flips.
+    confirmBeforeOn: Boolean = false
 ) {
     val backdrop = LocalGlassBackdrop.current
     val trackColor =
@@ -423,12 +430,28 @@ fun LiquidGlassToggle(
             onDragStarted = {},
             onDragStopped = {
                 if (didDrag) {
-                    fraction = if (targetValue >= 0.5f) 1f else 0f
-                    currentOnChange(fraction == 1f)
+                    val wantOn = targetValue >= 0.5f
+                    fraction = if (wantOn &&
+                        !(confirmBeforeOn && !currentChecked)
+                    ) 1f else 0f
+                    currentOnChange(wantOn)
                     didDrag = false
+                } else if (confirmBeforeOn && !currentChecked) {
+                    // Tap to turn on: ask first, thumb stays.
+                    fraction = 0f
+                    currentOnChange(true)
                 } else {
                     fraction = if (currentChecked) 0f else 1f
                     currentOnChange(fraction == 1f)
+                }
+                // v4.2.28 honesty snapback: if the owner did not
+                // actually flip checked (e.g. permission denied),
+                // thumb returns to the real state instead of
+                // looking ON while off.
+                animationScope.launch {
+                    delay(700)
+                    val real = if (currentChecked) 1f else 0f
+                    if (fraction != real) fraction = real
                 }
             },
             onDrag = { _, dragAmount ->

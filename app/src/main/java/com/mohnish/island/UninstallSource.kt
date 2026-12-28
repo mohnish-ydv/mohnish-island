@@ -50,7 +50,7 @@ object UninstallSource {
                     labelCache[info.packageName] =
                         pm.getApplicationLabel(info).toString()
                 }
-            } catch (e: Exception) { /* generic title fallback */ }
+            } catch (t: Throwable) { /* generic title fallback */ }
         }.start()
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) =

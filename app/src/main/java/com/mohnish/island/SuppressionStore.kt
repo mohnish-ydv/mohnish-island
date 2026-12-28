@@ -30,14 +30,14 @@ object SuppressionStore {
 
     private fun loadLocked() {
         val now = System.currentTimeMillis()
-        val rawV2 = sp?.getString(KEY_V2, null)
+        val rawV2 = try { sp?.all?.get(KEY_V2) as? String } catch (t: Throwable) { null }
         val parsed: List<SuppressionRecord>
         val migrated: Boolean
         if (rawV2 != null) {
             parsed = SuppressionCodec.decodeAll(rawV2)
             migrated = false
         } else {
-            val rawV1 = sp?.getString(KEY_V1, "") ?: ""
+            val rawV1 = (try { sp?.all?.get(KEY_V1) as? String } catch (t: Throwable) { null }) ?: ""
             parsed = SuppressionCodec.decodeAll(rawV1, v1 = true)
             migrated = rawV1.isNotBlank()
         }
@@ -207,17 +207,21 @@ object SuppressionStore {
 
     // ---- Own-source epochs (charging plug / torch on) ----
     fun epoch(name: String): Int = synchronized(lock) {
-        sp?.getInt("epoch_$name", 0) ?: 0
+        (try {
+            (sp?.all?.get("epoch_$name") as? Number)?.toInt()
+        } catch (t: Throwable) { null }) ?: 0
     }
 
     fun bumpEpoch(name: String): Int = synchronized(lock) {
-        val next = (sp?.getInt("epoch_$name", 0) ?: 0) + 1
+        val next = epoch(name) + 1
         sp?.edit()?.putInt("epoch_$name", next)?.commit()
         next
     }
 
     fun lastPlugType(): Int = synchronized(lock) {
-        sp?.getInt("last_plug_type", 0) ?: 0
+        (try {
+            (sp?.all?.get("last_plug_type") as? Number)?.toInt()
+        } catch (t: Throwable) { null }) ?: 0
     }
 
     fun setLastPlugType(v: Int) {

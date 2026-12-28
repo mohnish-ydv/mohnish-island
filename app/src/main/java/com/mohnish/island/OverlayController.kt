@@ -16,9 +16,12 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloat
@@ -38,6 +41,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.draw.clipToBounds
@@ -46,6 +52,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.async
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -59,7 +66,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -77,10 +83,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -122,6 +126,32 @@ import kotlin.math.roundToInt
 val FastOutSlowIn = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
 val LinearOutSlowIn = CubicBezierEasing(0f, 0f, 0.2f, 1f)
 
+// IslandMotion adapters (v4.2.43): pure tokens -> Compose specs.
+// Geometry tokens become springs (interruptible, velocity is
+// carried across retargets by Animatable); fade tokens become
+// tweens whose delay/duration derive from the geometry spring.
+private fun IslandMotion.Spring.spec(
+    visibilityThreshold: Float = 0.002f
+) = spring(
+    dampingRatio = damping, stiffness = stiffness,
+    visibilityThreshold = visibilityThreshold
+)
+
+private fun IslandMotion.Fade.spec() = tween<Float>(
+    durationMillis = durationMs, delayMillis = delayMs,
+    easing = CubicBezierEasing(
+        easing.x1, easing.y1, easing.x2, easing.y2
+    )
+)
+
+private fun IslandMotion.Fade.specColor() =
+    tween<androidx.compose.ui.graphics.Color>(
+        durationMillis = durationMs, delayMillis = delayMs,
+        easing = CubicBezierEasing(
+            easing.x1, easing.y1, easing.x2, easing.y2
+        )
+    )
+
 private class OverlayOwners : LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
     private val registry = LifecycleRegistry(this)
     override val lifecycle: Lifecycle get() = registry
@@ -160,17 +190,219 @@ private class OverlayOwners : LifecycleOwner, ViewModelStoreOwner, SavedStateReg
  * (2038) is only a fallback because a 2038 pill in the status-bar band
  * loses every touch to SystemUI (v4.0.1 root cause).
  */
+// Charging comet passes (width dp, alpha scale, white lerp),
+// hoisted so the draw loop allocates nothing per frame.
+private val COMET_PASSES = listOf(
+    Triple(8f, 0.14f, 0.84f),
+    Triple(5.2f, 0.30f, 0.93f),
+    Triple(3.2f, 0.62f, 0.97f),
+    Triple(0.8f, 1.0f, 0.99f)
+)
+
+/**
+ * Pill-tap reliability decisions (audit 2026-12-23), pure so the
+ * dead-zone regression is unit-testable without a window.
+ *
+ * Root cause fixed here: touch enable was driven by the 5%-bucket
+ * quantised progress flow while the decision read raw progress
+ * > 0.02. The quantised value hits 0 below 0.025; if that collect
+ * landed in (0.02, 0.025) it disabled touch and distinctUntilChanged
+ * suppressed every later 0 emission, so touch never re-enabled and
+ * the collapsed pill stayed dead. Touch now follows its own boolean
+ * flow ([touchEnabled]); the quantised flow drives dim/blur only.
+ */
+internal object PillTapLogic {
+    /** Raw morph progress above which the pill touch rect yields
+     *  to the expanded visual window (unchanged v4.2.48 value). */
+    const val PROGRESS_TOUCH_THRESHOLD = 0.02f
+
+    /** Stale-sheet grace: sheet-open sequences upsert the card
+     *  before setting the sheet, but a cross-thread interleave can
+     *  still show sheet-without-card for a tick. Only a sustained
+     *  absence is repaired. */
+    const val STALE_SHEET_GRACE_MS = 1_500L
+
+    /** Boolean touch decision for the dedicated snapshotFlow. */
+    fun touchEnabled(expandedTarget: Boolean, progress: Float): Boolean =
+        !(expandedTarget || progress > PROGRESS_TOUCH_THRESHOLD)
+
+    /** 5% bucket, diag only (never a touch decision input). */
+    fun progressBucket(progress: Float): Float =
+        (progress.coerceIn(0f, 1f) * 20f).roundToInt() / 20f
+
+    /** Poller heal: collapsed, no sheet/reply/keyboard, yet the
+     *  pill touch rect is wanted-off — that state can only be a
+     *  leftover (dead-zone, recreation race), never intent. */
+    fun healTouchNeeded(
+        expanded: Boolean,
+        sheetNull: Boolean,
+        replyNull: Boolean,
+        textInputActive: Boolean,
+        touchWanted: Boolean
+    ): Boolean = !expanded && sheetNull && replyNull &&
+        !textInputActive && !touchWanted
+
+    enum class InvariantRepair { NONE, COLLAPSE_EXPANDED, CLEAR_STALE_SHEET }
+
+    /**
+     * Stale expanded/sheet state rendering collapsed (audit
+     * secondary): expanded with nothing to expand, or a sheet
+     * whose card is gone. Text input is never repaired under the
+     * keyboard; the expanded watchdog owns that path.
+     */
+    fun invariantRepair(
+        expanded: Boolean,
+        cardCount: Int,
+        sheetPresent: Boolean,
+        sheetCardPresent: Boolean,
+        textInputActive: Boolean,
+        sheetAbsentForMs: Long
+    ): InvariantRepair = when {
+        textInputActive -> InvariantRepair.NONE
+        sheetPresent && !sheetCardPresent &&
+            sheetAbsentForMs >= STALE_SHEET_GRACE_MS ->
+            InvariantRepair.CLEAR_STALE_SHEET
+        expanded && cardCount == 0 && !sheetPresent ->
+            InvariantRepair.COLLAPSE_EXPANDED
+        else -> InvariantRepair.NONE
+    }
+
+    /** Expanded watchdog must not force the visual window
+     *  NOT_TOUCHABLE while the Toolbox Save popup is pending:
+     *  the popup lives in that window and would go dead. */
+    fun watchdogForceVisualAllowed(toolboxGuardPending: Boolean): Boolean =
+        !toolboxGuardPending
+
+    /**
+     * ACTION_CANCEL salvage (2026-12-27 diag: dozens of
+     * effect=None source=cancel, cards=2, never expanded).
+     * The system cancels an overlay gesture when the touch
+     * window is relaid out / hidden mid-press or another
+     * window takes the stream; the reducer then dropped a
+     * press that was indistinguishable from a tap. A short,
+     * stationary, non-dragging press that never long-pressed
+     * still counts as the tap it was. A dragging press
+     * (swipe-swap / swipe-dismiss intent), a fired
+     * long-press, a long hold, or a press that travelled
+     * past tap tolerance (e.g. shade pull-down takeover)
+     * never salvages — swipe behaviour is unchanged.
+     * [maxDistPx] is the largest displacement seen during
+     * the press, not the cancel event's coords (unreliable).
+     */
+    fun cancelSalvagesTap(
+        wasDown: Boolean,
+        dragging: Boolean,
+        longPressed: Boolean,
+        heldMs: Long,
+        maxDistPx: Float,
+        tapMovePx: Float
+    ): Boolean = wasDown && !dragging && !longPressed &&
+        heldMs in 0L until PillGestureReducer.SLOW_TAP_MAX_MS &&
+        maxDistPx <= tapMovePx
+
+    /**
+     * Touch-window relayout must never land mid-gesture:
+     * updateViewLayout on the window being touched makes
+     * the system cancel the stream (same diag as above).
+     * Geometry keeps updating in the fields; the rect is
+     * applied once the gesture ends. Forced applies
+     * (attach) always go through.
+     */
+    fun deferTouchRect(gestureActive: Boolean, force: Boolean): Boolean =
+        gestureActive && !force
+
+    // ScrollState.maxValue is Int.MAX_VALUE before first layout.
+    // Treating the sentinel as a real max showed a spurious
+    // bottom fade and polluted stackScroll diag.
+    fun stackAtBottom(valuePx: Int, maxValuePx: Int): Boolean =
+        maxValuePx == Int.MAX_VALUE || maxValuePx <= 0 ||
+            valuePx >= maxValuePx - 2
+
+    fun stackScrollEndLoggable(maxValuePx: Int): Boolean =
+        maxValuePx > 0 && maxValuePx != Int.MAX_VALUE
+
+    /** Diag form of maxValue: -1 = pre-layout sentinel. */
+    fun stackMaxForDiag(maxValuePx: Int): Int =
+        if (maxValuePx == Int.MAX_VALUE) -1 else maxValuePx
+}
+
 object OverlayController {
-    private var visualView: ComposeView? = null
+    /** Screen Sense capture gate (v4.2.66): while true the
+     *  island window is GONE so the screenshot reads the app
+     *  underneath, never our own pill. Restored immediately
+     *  after capture; a watchdog clears it if a caller dies. */
+    @Volatile private var captureHidden = false
+    private var captureWatchdog: Runnable? = null
+
+    /** Screen Sense overlay gate (v4.2.75): while the
+     *  scan overlay is up the island pill is suppressed
+     *  (it floated over the scanned page, duplicating
+     *  the status area — recorded defect). Restored on
+     *  dismiss and while an external screen is up. */
+    @Volatile private var senseHidden = false
+
+    fun setSenseHidden(hidden: Boolean) {
+        if (senseHidden == hidden) return
+        senseHidden = hidden
+        handler.post {
+            lastVisualVisible = null
+            lastTouchVisible = null
+            updateVisibility()
+        }
+    }
+
+    fun setCaptureHidden(hidden: Boolean) {
+        captureHidden = hidden
+        handler.post {
+            captureWatchdog?.let { handler.removeCallbacks(it) }
+            captureWatchdog = null
+            if (hidden) {
+                val watchdog = Runnable {
+                    captureHidden = false
+                    lastVisualVisible = null
+                    lastTouchVisible = null
+                    updateVisibility()
+                }
+                captureWatchdog = watchdog
+                handler.postDelayed(watchdog, 3_000L)
+            }
+            lastVisualVisible = null
+            lastTouchVisible = null
+            updateVisibility()
+        }
+    }
+
+    private var visualView: View? = null
+    private var composeView: ComposeView? = null
     private var touchView: PillTouchView? = null
     private var owners: OverlayOwners? = null
     private var windowManager: WindowManager? = null
+    private var savedBrightness = -1f
+    fun applyMyQrBoost(on: Boolean) {
+        val wm = windowManager ?: return
+        val view = visualView ?: return
+        val params = view.layoutParams as?
+            WindowManager.LayoutParams ?: return
+        if (on) {
+            if (savedBrightness < 0f) {
+                savedBrightness = params.screenBrightness
+            }
+            params.screenBrightness = 1f
+        } else {
+            params.screenBrightness =
+                if (savedBrightness >= 0f) savedBrightness else -1f
+            savedBrightness = -1f
+        }
+        try { wm.updateViewLayout(view, params) }
+        catch (t: Throwable) { }
+    }
     private var appContext: Context? = null
+
+    fun appContextRef(): Context? = appContext
     private var panelAvoidance = false
     private var panelSetAtMs = 0L
     private var panelSource = ""
     private var pollerTicks = 0
-    private var lastCrashArmMs = 0L
     private var lastNoWindowLogMs = 0L
     // No-permission attach throttle (QA defect 2026-12-14): without a
     // legal window type, non-forced attach attempts (1s poller,
@@ -185,6 +417,38 @@ object OverlayController {
     private val handler = Handler(Looper.getMainLooper())
     private var gatePoller: Runnable? = null
     private var gateReceiverRegistered = false
+
+    // v4.2.46 safe mode is a real kill switch for the
+    // overlay: attach/bind/poller all stop here, not just
+    // in Application/MainActivity (audit-v446: system
+    // rebinds resurrected the crashing surface in safe
+    // mode). Fail closed: an unreadable flag = safe.
+    internal fun safeModeOn(): Boolean = try {
+        Prefs.safeMode
+    } catch (t: Throwable) { true }
+
+    /** Stop the 1s gate poller (safe mode). A later
+     *  attach() after safe mode clears restarts it. */
+    private fun stopGatePolling() {
+        gatePoller?.let { handler.removeCallbacks(it) }
+        gatePoller = null
+    }
+
+    // Expanded/sheet watchdog (audit-v446): last real
+    // interaction with the touch-modal window, and the
+    // expanded signature it belongs to. No interaction
+    // for WindowSpec.EXPANDED_WATCHDOG_MS (120s for text
+    // input) -> forced collapse, so a stuck/dead
+    // composition can never keep eating every touch.
+    @Volatile private var lastExpandedInteractionMs = 0L
+    private var watchdogSignature: String? = null
+    private var watchdogGuardFired = false
+
+    internal fun noteExpandedInteraction() {
+        lastExpandedInteractionMs =
+            android.os.SystemClock.elapsedRealtime()
+        watchdogGuardFired = false
+    }
 
     @Volatile var accessibilityBound = false
         private set
@@ -218,7 +482,58 @@ object OverlayController {
     @Volatile private var pillTopDp = 8f
     @Volatile private var pillWidthDp = IslandGeometry.PILL_WIDTH_DP
     @Volatile private var pillHeightDp = IslandGeometry.PILL_HEIGHT_DP
+    @Volatile private var touchExact = false
     @Volatile private var touchWanted = true
+    // Pill gesture in flight (DOWN accepted, no UP/CANCEL
+    // yet). Touch-rect relayout defers while true so our
+    // own geometry flow cannot cancel the tap it serves.
+    @Volatile private var pillGestureActive = false
+    private var touchRectDeferred = false
+
+    internal fun notePillGestureStarted() {
+        pillGestureActive = true
+    }
+
+    internal fun notePillGestureEnded() {
+        pillGestureActive = false
+        if (touchRectDeferred) {
+            touchRectDeferred = false
+            applyTouchRect(force = false)
+        }
+    }
+    // Coalesced main-thread visibility post (audit item 3):
+    // updateVisibility is main-confined; off-main callers queue
+    // at most one pending run, which reads the latest state.
+    @Volatile private var visibilityPostPending = false
+    // Stale-sheet invariant grace tracking (poller, main only).
+    private var staleSheetType: CardType? = null
+    private var staleSheetSinceMs = 0L
+
+    // Text input (keyboard) ownership. replyCardId alone could
+    // not drive the flag flip deterministically: it travelled
+    // state -> recomposition -> snapshotFlow -> coalesced handler
+    // post, and the single delayed requestFocus raced it. This
+    // flag is flipped synchronously by setTextInputActive, and
+    // updateVisualWindow can never stomp it back to 270/280
+    // while a field owns the keyboard.
+    @Volatile var textInputActive = false
+        private set
+
+    /**
+     * Typing poke (v4.2.60): keyboard input never touches the
+     * overlay window, so the expanded watchdog could collapse
+     * a Countdown HUD mid-typing. Every keystroke resets it.
+     */
+    fun pokeExpandedWatchdog() {
+        lastExpandedInteractionMs =
+            android.os.SystemClock.elapsedRealtime()
+    }
+    @Volatile private var textInputReplyId: String? = null
+    @Volatile private var textInputOwnerKey: String? = null
+    // Holder-registered clean-dismiss (hide + clearFocus in
+    // Compose); external close/back routes through it so the
+    // field, not just the window flags, is torn down.
+    private var textInputDismissHandler: ((String) -> Unit)? = null
 
     // Coalesced window-update state (change-checked, one pending runnable).
     private var pendingVisualUpdate: Runnable? = null
@@ -231,23 +546,46 @@ object OverlayController {
         accessibilityBound = true
         accessibilityContext = context
         DiagLog.init(context)
+        Prefs.init(context)
+        if (safeModeOn()) {
+            // Record the bind (diagnostics stay honest) but
+            // never attach in safe mode; kill any window a
+            // pre-safe attach left behind.
+            DiagLog.log(DiagLog.A11Y,
+                "accessibility bound in safe mode; overlay stays detached")
+            detachInternal()
+            stopGatePolling()
+            return
+        }
         DiagLog.log(DiagLog.A11Y, "accessibility bound; force-recreating windows")
         // Force recreate on every bind transition (root cause 1): a
         // previous unbind may have left windows the system removed.
         attach(context, forceRecreate = true)
     }
 
-    fun onAccessibilityUnbound() {
-        DiagLog.log(DiagLog.A11Y, "accessibility unbound/destroyed")
+    fun onAccessibilityUnbound(suppressRestart: Boolean = false) {
+        DiagLog.log(DiagLog.A11Y,
+            "accessibility unbound/destroyed suppressRestart=$suppressRestart")
         val wasBound = accessibilityBound
         accessibilityBound = false
         accessibilityContext = null
+        if (safeModeOn()) {
+            // Safe mode: no fallback re-attach, no restart.
+            detachInternal()
+            stopGatePolling()
+            return
+        }
         if (!wasBound && visualView != null &&
             windowTypeUsed == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         ) return // duplicate unbind/destroy: already on fallback
         appContext?.let {
+            // Stay on 2038 overlay fallback either way; the
+            // circuit breaker only stops 400ms restart churn
+            // when the system keeps unbinding in <10s (v4.2.41).
             attach(it, forceRecreate = true)
-            if (Prefs.masterEnabled) IslandService.scheduleRestart(it, 400)
+            if (Prefs.masterEnabled && !safeModeOn() && !suppressRestart) {
+                IslandService.scheduleRestart(it, 400)
+            }
         }
     }
 
@@ -291,13 +629,37 @@ object OverlayController {
         )
     }
 
+    // v4.2.31 per-app rules: foreground app fed by a11y.
+    @Volatile private var foregroundPkg = ""
+    /** Cached foreground package (a11y scan, bg lane). Never
+     *  query rootInActiveWindow on main: self-deadlock ANR. */
+    fun foregroundPackage(): String? =
+        foregroundPkg.ifBlank { null }
+    @Volatile private var foregroundFullscreen = false
+    fun foregroundFullscreen(): Boolean = foregroundFullscreen
+    @Volatile private var foregroundGame = false
+    fun onForegroundApp(pkg: String, fullscreen: Boolean, game: Boolean) {
+        if (pkg == foregroundPkg && fullscreen == foregroundFullscreen &&
+            game == foregroundGame) return
+        foregroundPkg = pkg; foregroundFullscreen = fullscreen
+        foregroundGame = game
+        appContext?.let { updateGate(it) }
+    }
+
     fun refreshVisibility() {
+        if (safeModeOn()) {
+            if (visualView != null || touchView != null) {
+                detachInternal()
+            }
+            stopGatePolling()
+            return
+        }
         if (visualView == null) appContext?.let { attach(it) }
         // Profile toggle flips must hide/show immediately too.
         appContext?.let { updateGate(it) }
         val st = IslandState.state.value
-        if (!st.expanded && st.sheet == null) {
-            touchWanted = true
+        if (!st.expanded && st.sheet == null && !textInputActive) {
+            setTouchEnabled(true, reason = "refresh-collapsed")
             updateVisualWindow(expandedIn = false, progress = 0f, replying = false)
         }
         updateVisibility()
@@ -332,6 +694,18 @@ object OverlayController {
         val app = context.applicationContext
         appContext = app
         Prefs.init(app)
+        if (safeModeOn()) {
+            // Kill switch: detach whatever exists, stop the
+            // self-heal poller, add nothing. Every revival
+            // path (service, a11y, NLS, watchdog) funnels
+            // through here, so this one gate stops them all.
+            detachInternal()
+            stopGatePolling()
+            DiagLog.init(app)
+            DiagLog.log(DiagLog.WINDOW,
+                "attach refused: safe mode (overlay detached)")
+            return
+        }
         reconcileAccessibility()
         registerAccessibilityObserver(app)
         DiagLog.init(app)
@@ -366,6 +740,16 @@ object OverlayController {
             forceRecreate = forceRecreate
         )) {
             AttachLogic.Decision.REUSE -> {
+                // Recreation hygiene: a reused window must not
+                // inherit a dead touch rect from a prior morph.
+                val stReuse = IslandState.state.value
+                if (PillTapLogic.healTouchNeeded(
+                        stReuse.expanded, stReuse.sheet == null,
+                        stReuse.replyCardId == null,
+                        textInputActive, touchWanted)
+                ) {
+                    setTouchEnabled(true, reason = "attach-reuse-heal")
+                }
                 updateVisibility()
                 return
             }
@@ -419,22 +803,43 @@ object OverlayController {
         for ((windowContext, type) in candidates) {
             val wm = windowContext.getSystemService(WindowManager::class.java) ?: continue
             val own = OverlayOwners().apply { create() }
-            val visual = ComposeView(windowContext).apply {
+            val compose = ComposeView(windowContext).apply {
                 setViewTreeLifecycleOwner(own)
                 setViewTreeViewModelStoreOwner(own)
                 setViewTreeSavedStateRegistryOwner(own)
-                setContent { IslandRoot() }
+                setContent {
+                    SafeCompose("island-root") { IslandRoot() }
+                }
             }
+            // ComposeView is final; the wrapper sees back
+            // before Compose focus (clean text dismiss).
+            // Owners MUST also be on the wrapper root:
+            // Compose resolves the window recomposer from
+            // the root view, not the ComposeView child.
+            // Missing root owners = deterministic
+            // "ViewTreeLifecycleOwner not found" crash on
+            // attach (v4.2.44-47 crash-on-open root cause).
+            val visual = TextInputFrameLayout(windowContext)
+                .apply {
+                    setViewTreeLifecycleOwner(own)
+                    setViewTreeViewModelStoreOwner(own)
+                    setViewTreeSavedStateRegistryOwner(own)
+                    addView(
+                        compose,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT))
+                }
             val touch = PillTouchView(windowContext)
             try {
                 wm.addView(visual, visualParams(type))
                 try {
                     wm.addView(touch, touchParams(type))
-                } catch (e: Exception) {
-                    try { wm.removeView(visual) } catch (_: Exception) {}
+                } catch (e: Throwable) {
+                    try { wm.removeView(visual) } catch (_: Throwable) {}
                     throw e
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 lastAttachError = "addView type=$type: ${e.javaClass.simpleName}"
                 DiagLog.log(DiagLog.WINDOW, "attach FAILED type=$type ${e.javaClass.simpleName}")
                 own.destroy()
@@ -443,6 +848,9 @@ object OverlayController {
             windowManager = wm
             owners = own
             visualView = visual
+            composeView = compose
+            lastVisualVisible = null
+            lastTouchVisible = null
             touchView = touch
             windowTypeUsed = type
             if (type == WindowSpec.TYPE_ACCESSIBILITY_OVERLAY) {
@@ -457,6 +865,21 @@ object OverlayController {
             }
             lastVisualFlags = -1; lastVisualDim = -1f; lastVisualBlur = -1
             lastTouchRect = IntArray(4) { Int.MIN_VALUE }
+            // Recreation hygiene (audit item 3): touch intent is
+            // re-derived from state for the NEW windows, never
+            // inherited. The fresh composition's boolean touch
+            // flow re-asserts this on its first emission; until
+            // then a collapsed pill is touchable and an expanded
+            // one is not, matching the morph it is about to run.
+            val stAttach = IslandState.state.value
+            touchWanted = PillTapLogic.touchEnabled(
+                expandedTarget = stAttach.expanded &&
+                    (stAttach.cards.isNotEmpty() ||
+                        stAttach.sheet != null),
+                progress = 0f
+            )
+            staleSheetType = null
+            staleSheetSinceMs = 0L
             DiagLog.log(
                 DiagLog.WINDOW,
                 "attached type=$type bound=$accessibilityBound " +
@@ -497,24 +920,51 @@ object OverlayController {
 
     private fun touchParams(type: Int): WindowManager.LayoutParams {
         val density = (appContext?.resources?.displayMetrics?.density ?: 2f)
-        val margin = IslandGeometry.TOUCH_MARGIN_DP
+        // v4.2.56 story surface: touch rect matches the
+        // visible strip exactly (no drag margin, no offset).
+        val margin = if (touchExact) 0f
+        else IslandGeometry.TOUCH_MARGIN_DP
         val widthDp = pillWidthDp + margin * 2
-        val heightDp = pillHeightDp + 8f
+        val heightDp = if (touchExact) pillHeightDp
+        else pillHeightDp + 8f
         return baseParams(type, WindowSpec.TOUCH_FLAGS).apply {
             width = (widthDp * density).roundToInt()
             height = (heightDp * density).roundToInt()
             x = ((pillCentreXD - widthDp / 2f) * density).roundToInt()
-            y = ((pillTopDp - 4f) * density).roundToInt()
+            y = ((pillTopDp - if (touchExact) 0f else 4f) *
+                density).roundToInt()
         }
     }
 
     @Synchronized
     private fun detachInternal() {
+        pendingVisualUpdate?.let { handler.removeCallbacks(it) }
+        pendingVisualUpdate = null
+        textInputActive = false
+        textInputReplyId = null
+        textInputOwnerKey = null
+        textInputDismissHandler = null
         val wm = windowManager
-        touchView?.let { try { wm?.removeView(it) } catch (_: Exception) {} }
-        visualView?.let { try { wm?.removeView(it) } catch (_: Exception) {} }
+        try { composeView?.disposeComposition() } catch (_: Throwable) {}
+        composeView = null
+        touchView?.let { try { wm?.removeViewImmediate(it) } catch (_: Throwable) {
+            try { wm?.removeView(it) } catch (_: Throwable) {} } }
+        visualView?.let { try { wm?.removeViewImmediate(it) } catch (_: Throwable) {
+            try { wm?.removeView(it) } catch (_: Throwable) {} } }
         owners?.destroy()
+        windowManager = null
         visualView = null
+        lastVisualVisible = null
+        lastTouchVisible = null
+        // No windows: touch intent resets; attach re-derives it
+        // from state for the next window pair.
+        touchWanted = true
+        // A gesture on the dead window will never deliver
+        // UP/CANCEL; never leave rect deferral stuck on.
+        pillGestureActive = false
+        touchRectDeferred = false
+        staleSheetType = null
+        staleSheetSinceMs = 0L
         touchView = null
         owners = null
         windowTypeUsed = null
@@ -536,7 +986,7 @@ object OverlayController {
                     override fun onChange(selfChange: Boolean) {
                         handler.postDelayed({
                             reconcileAccessibility()
-                            if (Prefs.masterEnabled) {
+                            if (Prefs.masterEnabled && !safeModeOn()) {
                                 appContext?.let { attach(it) }
                             }
                         }, 600) // let the system finish binding first
@@ -579,12 +1029,10 @@ object OverlayController {
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(c: Context, intent: Intent) {
                     updateGate(context)
-                    // Wake: media poll backs off while gate-hidden,
-                    // so refresh it now instead of on its next tick.
                     if (intent.action == Intent.ACTION_SCREEN_ON ||
                         intent.action == Intent.ACTION_USER_PRESENT
                     ) {
-                        MediaSource.refreshNow()
+                        MediaSource.refreshNow(context)
                     }
                 }
             }
@@ -598,15 +1046,43 @@ object OverlayController {
         }
         val poller = object : Runnable {
             override fun run() {
+                if (safeModeOn()) {
+                    // Safe mode entered while running: detach
+                    // and stop polling for good (attach()
+                    // restarts the poller once safe clears).
+                    detachInternal()
+                    stopGatePolling()
+                    DiagLog.log(DiagLog.WINDOW,
+                        "gate poller stopped: safe mode")
+                    return
+                }
+                try {
+                    tick(context)
+                } catch (t: Throwable) {
+                    // One bad tick must never kill the
+                    // self-heal watchdog (audit P0-4).
+                    DiagLog.log(DiagLog.WINDOW,
+                        "gate poller tick failed " +
+                            t.javaClass.simpleName)
+                }
+                handler.postDelayed(this, 1000)
+            }
+
+            private fun tick(context: Context) {
                 pollerTicks++
-                var healthy = false
                 if (Prefs.masterEnabled) {
                     // Periodic recheck: if the accessibility service
                     // connects late (or ColorOS finally rebinds it),
                     // migrate off the fallback window automatically.
                     val wasBound = accessibilityBound
                     reconcileAccessibility()
-                    val canOverlay = Settings.canDrawOverlays(context)
+                    // Opt Fix 6: canDrawOverlays IPC only when a
+                    // branch can consume it (not attached on 2032
+                    // with bound accessibility).
+                    val canOverlay = if (
+                        accessibilityBound && visualView != null &&
+                        windowTypeUsed == 2032
+                    ) true else Settings.canDrawOverlays(context)
                     val preferred = WindowSpec.preferredType(
                         accessibilityBound && accessibilityContext != null,
                         canOverlay
@@ -645,63 +1121,236 @@ object OverlayController {
                     }
                     // Crash net: keep a restart alarm armed while healthy
                     // (refreshed here, so it only fires if we actually die).
-                    // Time-based (v4.2.26): tick interval now varies.
-                    if (now - lastCrashArmMs >= 20_000L) {
-                        lastCrashArmMs = now
+                    if (pollerTicks % 20 == 0) {
                         IslandService.armCrashNet(context)
                     }
                     // Visibility mismatch heal.
                     val stNow = IslandState.state.value
-                    val expectedVisible = stNow.masterEnabled && !stNow.gateHidden &&
-                        (stNow.hasActivity || Prefs.singleTapEnabled ||
-                            Prefs.longPressEnabled)
+                    val expectedVisible = WindowSpec.visualShouldShow(
+                        masterEnabled = stNow.masterEnabled,
+                        safeMode = safeModeOn(),
+                        gateHidden = stNow.gateHidden,
+                        hasActivity = stNow.hasActivity,
+                        shortcutsArmed = Prefs.singleTapEnabled ||
+                            Prefs.longPressEnabled,
+                        glowActive = false,
+                        idleArmed = Prefs.idlePillEnabled ||
+                            Prefs.pikuPetEnabled)
                     val actualVisible = visualView?.visibility == View.VISIBLE
                     if (visualView != null && expectedVisible != actualVisible) {
                         updateVisibility()
                     }
-                    // Healthy = attached on the preferred window
-                    // type with matching visibility: back off.
-                    // Anything else keeps the 1s heal loop.
-                    healthy = view != null && view.parent != null &&
-                        preferred != null &&
-                        windowTypeUsed == preferred &&
-                        expectedVisible == actualVisible
+                }
+                // Invariant repair + pill-touch heal (audit
+                // items 2+4): stale expanded/sheet state is
+                // repaired, then a collapsed pill whose touch
+                // rect is still wanted-off is re-enabled. This
+                // bounds any touch-dead state to one poller tick
+                // instead of "until the next state change".
+                repairStateInvariants()
+                val stHeal = IslandState.state.value
+                if (PillTapLogic.healTouchNeeded(
+                        stHeal.expanded, stHeal.sheet == null,
+                        stHeal.replyCardId == null,
+                        textInputActive, touchWanted)
+                ) {
+                    DiagLog.log(DiagLog.WINDOW,
+                        "pillTapDiag poller-heal touchWanted=false->true " +
+                            "expanded=${stHeal.expanded} " +
+                            "sheet=${stHeal.sheet} " +
+                            "cards=${stHeal.cards.size}")
+                    setTouchEnabled(true, reason = "poller-heal")
                 }
                 // Touch watchdog: collapsed/idle => visual window MUST be
                 // FLAG_NOT_TOUCHABLE; never block the user's phone.
                 val st = IslandState.state.value
                 if (!st.expanded && st.sheet == null && st.replyCardId == null &&
+                    !textInputActive &&
                     lastVisualFlags != -1 &&
                     lastVisualFlags and WindowSpec.FLAG_NOT_TOUCHABLE == 0
                 ) {
                     Log.w(TAG, "touch watchdog: forcing visual window not-touchable")
-                    healthy = false
                     updateVisualWindow(expandedIn = false, progress = 0f, replying = false)
                 }
-                updateGate(context)
-                // v4.2.26 backoff: screen-off/master-off 5s,
-                // healthy 3s, unhealthy 1s heal. Instant paths
-                // (config callback, screen receiver, state
-                // changes) are unaffected.
-                val screenOn = try {
-                    context.getSystemService(PowerManager::class.java)
-                        ?.isInteractive ?: true
-                } catch (e: Exception) { true }
-                handler.postDelayed(
-                    this,
-                    PollBackoffLogic.gateDelayMs(
-                        Prefs.masterEnabled, screenOn, healthy
-                    )
-                )
+                expandedWatchdogTick()
+                // Opt Fix 6: screen-off + already gate-hidden ->
+                // skip gate/visibility work until SCREEN_ON (the
+                // receiver forces updateGate). Tick cadence and
+                // heal branches above are untouched.
+                val pm = cachedPowerManager(context)
+                val screenOn = pm?.isInteractive ?: true
+                if (screenOn || !IslandState.state.value.gateHidden) {
+                    updateGate(context)
+                }
             }
         }
         gatePoller = poller
         handler.post(poller)
     }
 
+    @Volatile private var powerManager: PowerManager? = null
+    @Volatile private var keyguardManager: KeyguardManager? = null
+    private var lastCalibrationProfile: String? = null
+    private var lastCalibrationEnabled: Boolean = true
+    private var lastCalibrationTick: Int = -1
+
+    private fun cachedPowerManager(context: Context): PowerManager? {
+        if (powerManager == null) {
+            powerManager = context.getSystemService(
+                PowerManager::class.java
+            )
+        }
+        return powerManager
+    }
+
+    /**
+     * Invariant repair (audit item 4), poller-driven (main):
+     * expanded with no cards/sheet collapses; a sheet whose card
+     * has been absent past the grace window is cleared (stack
+     * stays expanded if other cards remain, else collapses).
+     * Structure-only diag: types/counts, never content.
+     */
+    private fun repairStateInvariants() {
+        val st = IslandState.state.value
+        val sheet = st.sheet
+        val sheetCardPresent = sheet != null &&
+            st.cards.any { it.type == sheet }
+        val now = android.os.SystemClock.elapsedRealtime()
+        val absentForMs = if (sheet != null && !sheetCardPresent) {
+            if (staleSheetType != sheet) {
+                staleSheetType = sheet
+                staleSheetSinceMs = now
+            }
+            now - staleSheetSinceMs
+        } else {
+            staleSheetType = null
+            staleSheetSinceMs = 0L
+            0L
+        }
+        when (PillTapLogic.invariantRepair(
+            expanded = st.expanded,
+            cardCount = st.cards.size,
+            sheetPresent = sheet != null,
+            sheetCardPresent = sheetCardPresent,
+            textInputActive = textInputActive,
+            sheetAbsentForMs = absentForMs
+        )) {
+            PillTapLogic.InvariantRepair.NONE -> Unit
+            PillTapLogic.InvariantRepair.COLLAPSE_EXPANDED -> {
+                DiagLog.log(DiagLog.WINDOW,
+                    "pillTapDiag invariant-repair collapse-expanded " +
+                        "cards=0 sheet=null reply=${st.replyCardId != null}")
+                IslandState.setExpanded(false)
+            }
+            PillTapLogic.InvariantRepair.CLEAR_STALE_SHEET -> {
+                DiagLog.log(DiagLog.WINDOW,
+                    "pillTapDiag invariant-repair clear-stale-sheet " +
+                        "sheet=$sheet cards=${st.cards.size} " +
+                        "absentMs=$absentForMs")
+                staleSheetType = null
+                staleSheetSinceMs = 0L
+                IslandState.clearStaleSheet()
+            }
+        }
+    }
+
+    /**
+     * Expanded/sheet rescue timeout (audit-v446 §3): the
+     * fullscreen touch-modal window previously had NO
+     * exit if composition froze while expanded. Any real
+     * touch/key on the visual or pill window, and any
+     * expanded/sheet/reply transition, resets the clock.
+     * Toolbox with unsaved work first gets its Save popup
+     * (ToolboxCloseGuard); if it is still open at the
+     * next deadline the collapse is forced — the phone
+     * must always come back.
+     */
+    private fun expandedWatchdogTick() {
+        val st = IslandState.state.value
+        val expandedOrSheet = st.expanded || st.sheet != null ||
+            st.replyCardId != null
+        if (!expandedOrSheet && !textInputActive) {
+            watchdogSignature = null
+            watchdogGuardFired = false
+            return
+        }
+        // v4.2.64: QR display is persistent until outside
+        // tap — scanning can take over 30s with no touch.
+        if (st.currentType == CardType.MYQR &&
+            st.sheet == null && !textInputActive
+        ) {
+            watchdogSignature = null
+            watchdogGuardFired = false
+            return
+        }
+        val sig = "${st.expanded}|${st.sheet}|${st.replyCardId}|" +
+            "$textInputActive"
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (sig != watchdogSignature) {
+            watchdogSignature = sig
+            lastExpandedInteractionMs = now
+            watchdogGuardFired = false
+            return
+        }
+        if (!WindowSpec.expandedWatchdogDue(
+                expandedOrSheet, textInputActive,
+                lastExpandedInteractionMs, now)
+        ) return
+        DiagLog.log(DiagLog.WINDOW,
+            "expanded watchdog: collapsing sheet=${st.sheet} " +
+                "textInput=$textInputActive " +
+                "guardFired=$watchdogGuardFired")
+        if (textInputActive || st.replyCardId != null) {
+            requestTextInputDismiss("expanded-watchdog")
+        }
+        when {
+            st.sheet == CardType.TOOLBOX && !watchdogGuardFired -> {
+                watchdogGuardFired = true
+                // Fresh deadline for the Save popup; a
+                // second expiry forces the close below.
+                lastExpandedInteractionMs = now
+                ToolboxCloseGuard.requestClose {
+                    ToolboxHub.close()
+                }
+            }
+            st.sheet == CardType.TOOLBOX -> {
+                watchdogGuardFired = false
+                if (ToolboxCloseGuard.pending.value != null) {
+                    ToolboxCloseGuard.discardOrYes()
+                } else {
+                    ToolboxHub.close()
+                }
+            }
+            st.sheet != null -> IslandState.collapseSheet()
+            else -> IslandState.setExpanded(false)
+        }
+        // Flags/dim back to collapsed now, not next morph —
+        // unless the Toolbox Save popup is pending in this
+        // window (audit item 5): forcing NOT_TOUCHABLE here
+        // made the popup itself dead for up to a full extra
+        // watchdog period. The popup's own close/discard path
+        // collapses the sheet, and the next expiry forces.
+        if (PillTapLogic.watchdogForceVisualAllowed(
+                ToolboxCloseGuard.pending.value != null)
+        ) {
+            updateVisualWindow(
+                expandedIn = false, progress = 0f, replying = false)
+        } else {
+            DiagLog.log(DiagLog.WINDOW,
+                "expanded watchdog: visual force skipped, " +
+                    "toolbox guard pending")
+        }
+        updateVisibility()
+    }
+
     private fun updateGate(context: Context) {
-        val pm = context.getSystemService(PowerManager::class.java)
-        val km = context.getSystemService(KeyguardManager::class.java)
+        val pm = cachedPowerManager(context)
+        if (keyguardManager == null) {
+            keyguardManager = context.getSystemService(
+                KeyguardManager::class.java
+            )
+        }
+        val km = keyguardManager
         val screenOn = pm?.isInteractive ?: true
         val locked = km?.isKeyguardLocked ?: false
         val config = context.resources.configuration
@@ -710,48 +1359,135 @@ object OverlayController {
                 Configuration.ORIENTATION_LANDSCAPE,
             smallestWidthDp = config.smallestScreenWidthDp
         )
+        // Calibration read cached per profile; calibrationTick
+        // (bumped on every settings change) invalidates.
+        val tick = IslandState.state.value.calibrationTick
+        if (profile != lastCalibrationProfile ||
+            tick != lastCalibrationTick
+        ) {
+            lastCalibrationProfile = profile
+            lastCalibrationTick = tick
+            lastCalibrationEnabled = Prefs.calibration(profile).enabled
+        }
         val orientationHidden = OrientationGate.hidden(
-            Prefs.calibration(profile).enabled
+            lastCalibrationEnabled
+        )
+        val dndOn = try {
+            val nm = context.getSystemService(
+                android.app.NotificationManager::class.java)
+            nm != null && nm.currentInterruptionFilter !=
+                android.app.NotificationManager.INTERRUPTION_FILTER_ALL &&
+                nm.currentInterruptionFilter !=
+                android.app.NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+        } catch (e: Exception) { false }
+        val perAppHidden = PerAppGateLogic.hidden(
+            foregroundPkg = foregroundPkg,
+            ownPkg = context.packageName,
+            hiddenApps = Prefs.hiddenApps,
+            hideFullscreen = Prefs.hideInFullscreen,
+            isFullscreen = foregroundFullscreen,
+            isGame = foregroundGame,
+            respectDnd = Prefs.respectDnd,
+            dndOn = dndOn,
+            hasCallCard = IslandState.state.value.cards.any {
+                it.extra["call"] == "true"
+            }
         )
         val hidden = !screenOn || (locked && !Prefs.showOnLockScreen) ||
-            panelGateActive() || orientationHidden
+            panelGateActive() || orientationHidden || perAppHidden
         IslandState.setGateHidden(hidden)
         updateVisibility()
     }
 
     private fun updateVisibility() {
+        // Main-confined (audit item 3): visibility bookkeeping
+        // (lastVisualVisible/exit hold) raced when state changes
+        // arrived off-main. Off-main callers queue one coalesced
+        // run that reads the latest state on the main thread.
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            if (!visibilityPostPending) {
+                visibilityPostPending = true
+                handler.post {
+                    visibilityPostPending = false
+                    updateVisibility()
+                }
+            }
+            return
+        }
+        visibilityPostPending = false
         val visual = visualView ?: return
+        val touch = touchView
         val s = IslandState.state.value
         val shortcutsArmed = Prefs.singleTapEnabled || Prefs.longPressEnabled
-        val desired = s.masterEnabled && !s.gateHidden &&
-            (s.hasActivity || shortcutsArmed)
+        val glowActive = s.glowSummonAtMs > 0L &&
+            android.os.SystemClock.elapsedRealtime() - s.glowSummonAtMs <
+                FourFingerLogic.GLOW_TOTAL_MS + 200
+        val safe = safeModeOn()
+        val desired = WindowSpec.visualShouldShow(
+            masterEnabled = s.masterEnabled,
+            safeMode = safe,
+            gateHidden = s.gateHidden,
+            hasActivity = s.hasActivity,
+            shortcutsArmed = shortcutsArmed,
+            glowActive = glowActive,
+            idleArmed = Prefs.idlePillEnabled || Prefs.pikuPetEnabled)
         val now = System.currentTimeMillis()
         if (desired && s.hasActivity) wasVisibleWithActivity = true
-        if (!desired && wasVisibleWithActivity && !s.gateHidden) {
+        if (!desired && wasVisibleWithActivity && !s.gateHidden &&
+            s.masterEnabled && !safe) {
             // Last pill leaving / master off: hold the window for
             // the shrink, then re-check. Touch dies immediately.
             wasVisibleWithActivity = false
             exitHoldUntilMs = now + 340L
             handler.postDelayed({ updateVisibility() }, 360L)
         }
-        if (s.gateHidden) {
+        if (s.gateHidden || safe || !s.masterEnabled) {
+            // Master off / safe / gate-hidden: GONE now,
+            // no exit-hold shrink keeping a fullscreen
+            // window alive (audit-v446).
             wasVisibleWithActivity = false
             exitHoldUntilMs = 0L
         }
-        val visible = desired || (!s.gateHidden && now < exitHoldUntilMs)
+        val visible = !captureHidden && !senseHidden &&
+            (desired || (!s.gateHidden && !safe &&
+                s.masterEnabled && now < exitHoldUntilMs))
+        val touchVisible = !captureHidden && !senseHidden &&
+            desired && touchWanted
+        // Opt Fix 6: post only on change (was 86,400 no-op
+        // posts/day). Exit-hold changes `visible`, so it posts.
+        if (visible == lastVisualVisible &&
+            touchVisible == lastTouchVisible
+        ) return
+        lastVisualVisible = visible
+        lastTouchVisible = touchVisible
         handler.post {
-            visual.visibility = if (visible) View.VISIBLE else View.GONE
-            touchView?.visibility =
-                if (desired && touchWanted) View.VISIBLE else View.GONE
+            // Identity-guarded (audit item 3): a visibility post
+            // queued for a previous window pair must never GONE
+            // the freshly recreated touch window.
+            if (visualView === visual) {
+                visual.visibility =
+                    if (visible) View.VISIBLE else View.GONE
+            }
+            if (touch != null && touchView === touch) {
+                touch.visibility =
+                    if (touchVisible) View.VISIBLE else View.GONE
+            }
         }
     }
 
+    private var lastVisualVisible: Boolean? = null
+    private var lastTouchVisible: Boolean? = null
+
     /** Composition reports pill geometry; touch window follows (change-checked). */
-    fun updateTouchGeometry(centreXD: Float, topDp: Float, widthDp: Float, heightDp: Float) {
+    fun updateTouchGeometry(
+        centreXD: Float, topDp: Float, widthDp: Float,
+        heightDp: Float, exact: Boolean = false
+    ) {
         pillCentreXD = centreXD
         pillTopDp = topDp
         pillWidthDp = widthDp
         pillHeightDp = heightDp
+        touchExact = exact
         applyTouchRect(force = false)
     }
 
@@ -762,20 +1498,244 @@ object OverlayController {
         val params = touchParams(type)
         val rect = intArrayOf(params.x, params.y, params.width, params.height)
         if (!force && rect.contentEquals(lastTouchRect)) return
+        // Mid-gesture relayout cancels the touch stream
+        // (2026-12-27 cancel diag). Defer: geometry fields
+        // already hold the latest values, and
+        // notePillGestureEnded re-derives the rect then.
+        // lastTouchRect is left stale on purpose so the
+        // flush is not change-checked away.
+        if (PillTapLogic.deferTouchRect(pillGestureActive, force)) {
+            touchRectDeferred = true
+            return
+        }
         lastTouchRect = rect
         handler.post {
+            // A DOWN may have landed between this post and
+            // its run; re-check before relayouting the
+            // window under the finger.
+            if (PillTapLogic.deferTouchRect(pillGestureActive, force)) {
+                touchRectDeferred = true
+                lastTouchRect = IntArray(4) { Int.MIN_VALUE }
+                return@post
+            }
             try {
-                if (touch.parent != null) wm.updateViewLayout(touch, params)
+                if (touchView === touch && touch.parent != null) {
+                    wm.updateViewLayout(touch, params)
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "touch updateViewLayout failed", e)
             }
         }
     }
 
-    fun setTouchEnabled(enabled: Boolean) {
+    /**
+     * Pill touch-rect intent. Main-confined (audit item 3);
+     * flips are diag-logged structure-only (audit item 6) so a
+     * dead pill can be traced to the exact flip that killed it.
+     * [progress] is the caller's raw morph progress, bucketed
+     * for the log; it never feeds the decision here.
+     */
+    fun setTouchEnabled(
+        enabled: Boolean,
+        reason: String = "",
+        progress: Float? = null
+    ) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { setTouchEnabled(enabled, reason, progress) }
+            return
+        }
         if (touchWanted == enabled) return
         touchWanted = enabled
+        val st = IslandState.state.value
+        DiagLog.log(DiagLog.WINDOW,
+            "pillTapDiag touchEnabled=$enabled reason=$reason " +
+                "expanded=${st.expanded} sheet=${st.sheet} " +
+                "cards=${st.cards.size} " +
+                "reply=${st.replyCardId != null} " +
+                "progressBucket=" +
+                (progress?.let { PillTapLogic.progressBucket(it) }
+                    ?.toString() ?: "na"))
         updateVisibility()
+    }
+
+    /**
+     * Deterministic text-input flag flip. Called synchronously
+     * from the field's tap / onFocusChanged (main thread), this
+     * applies 262 (focusable expanded) or restores 270/280 via
+     * updateViewLayout NOW — no recomposition, snapshotFlow or
+     * coalesced handler post in between for requestFocus/show()
+     * to race. Flag values are the unchanged spec set.
+     *
+     * [replyId] is the IslandState replyCardId ("toolbox" for
+     * HUD fields, the card id for inline reply); [ownerKey]
+     * distinguishes holder instances sharing one replyId, so a
+     * disposing HUD can never tear down its successor's keyboard.
+     * Returns the flags applied (or targeted, pre-attach).
+     */
+    fun setTextInputActive(
+        active: Boolean,
+        replyId: String? = null,
+        ownerKey: String? = replyId,
+        reason: String = ""
+    ): Int {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post {
+                setTextInputActive(active, replyId, ownerKey, reason)
+            }
+            return lastVisualFlags
+        }
+        val prevFlags = lastVisualFlags
+        if (active) {
+            noteExpandedInteraction()
+            textInputActive = true
+            textInputReplyId = replyId
+            textInputOwnerKey = ownerKey
+            if (replyId != null &&
+                IslandState.state.value.replyCardId != replyId
+            ) {
+                IslandState.setReplyCard(replyId)
+            }
+            val flags = applyVisualWindow(
+                expandedIn = true, progress = 1f,
+                replying = true, immediate = true)
+            DiagLog.log(
+                DiagLog.WINDOW,
+                "textInput active=true reason=$reason " +
+                    "reply=${DiagLog.idHash(replyId)} " +
+                    "flags=$prevFlags->$flags " +
+                    "imeBottom=${imeBottomPx()}")
+            return flags
+        }
+        // Stale holder (a successor field already owns the
+        // keyboard): its dispose/focus-loss must not restore
+        // flags or hide the successor's IME.
+        if (ownerKey != null && textInputActive &&
+            textInputOwnerKey != null &&
+            ownerKey != textInputOwnerKey
+        ) {
+            DiagLog.log(
+                DiagLog.WINDOW,
+                "textInput dismiss ignored stale owner " +
+                    "reason=$reason flags=$prevFlags")
+            return prevFlags
+        }
+        val wasActive = textInputActive
+        textInputActive = false
+        textInputReplyId = null
+        textInputOwnerKey = null
+        textInputDismissHandler = null
+        hideKeyboard()
+        visualView?.clearFocus()
+        val st = IslandState.state.value
+        if (st.replyCardId != null &&
+            (replyId == null || st.replyCardId == replyId)
+        ) {
+            IslandState.setReplyCard(null)
+        }
+        val now = IslandState.state.value
+        val expandedOrSheet = now.expanded || now.sheet != null
+        val flags = applyVisualWindow(
+            expandedIn = expandedOrSheet,
+            progress = if (expandedOrSheet) 1f else 0f,
+            replying = false, immediate = true)
+        if (wasActive || prevFlags != flags) {
+            DiagLog.log(
+                DiagLog.WINDOW,
+                "textInput active=false reason=$reason " +
+                    "reply=${DiagLog.idHash(replyId)} " +
+                    "flags=$prevFlags->$flags " +
+                    "imeBottom=${imeBottomPx()}")
+        }
+        return flags
+    }
+
+    /** Holder registers its Compose clean-dismiss while active. */
+    fun registerTextInputDismissHandler(
+        ownerKey: String, handler: (String) -> Unit
+    ) {
+        if (textInputOwnerKey == ownerKey) {
+            textInputDismissHandler = handler
+        }
+    }
+
+    fun unregisterTextInputDismissHandler(ownerKey: String) {
+        if (textInputOwnerKey == ownerKey) {
+            textInputDismissHandler = null
+        }
+    }
+
+    fun isTextInputOwner(ownerKey: String): Boolean =
+        textInputActive && textInputOwnerKey == ownerKey
+
+    /**
+     * External clean dismiss (toolbox close, back-to-grid, back
+     * key): route through the holder so it hides the keyboard
+     * and clears Compose focus, then restores flags/replyCard.
+     * With no holder composed, restore directly — never leave a
+     * focusable window or a stuck replyCard behind.
+     */
+    fun requestTextInputDismiss(reason: String) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            handler.post { requestTextInputDismiss(reason) }
+            return
+        }
+        val handler = textInputDismissHandler
+        if (handler != null && textInputActive) {
+            handler(reason)
+        } else if (textInputActive ||
+            IslandState.state.value.replyCardId != null
+        ) {
+            setTextInputActive(
+                false, IslandState.state.value.replyCardId,
+                textInputOwnerKey, reason)
+        }
+    }
+
+    /**
+     * Hardware/gesture back reaching the window (IME already
+     * down but field still focused). While the IME is up it
+     * consumes back itself; the holder sees the inset fall and
+     * dismisses from there. Both paths land in the same clean
+     * dismiss.
+     */
+    internal fun handleTextInputBackKey(event: KeyEvent): Boolean {
+        if (!textInputActive ||
+            event.keyCode != KeyEvent.KEYCODE_BACK
+        ) return false
+        if (event.action == KeyEvent.ACTION_UP) {
+            requestTextInputDismiss("back")
+        }
+        return true
+    }
+
+    /** Current IME inset bottom (px), 0 when keyboard is down. */
+    fun imeBottomPx(): Int {
+        if (Build.VERSION.SDK_INT < 30) return 0
+        val insets = try {
+            visualView?.rootWindowInsets
+        } catch (e: Exception) { null } ?: return 0
+        return try {
+            insets.getInsets(
+                android.view.WindowInsets.Type.ime()).bottom
+        } catch (e: Exception) { 0 }
+    }
+
+    private fun hideKeyboard() {
+        val view = visualView ?: return
+        val token = view.windowToken ?: return
+        try {
+            val imm = (appContext ?: view.context)
+                .getSystemService(InputMethodManager::class.java)
+            val hidden = imm?.hideSoftInputFromWindow(token, 0)
+            DiagLog.log(
+                DiagLog.WINDOW,
+                "textInput hideKeyboard result=$hidden")
+        } catch (e: Exception) {
+            DiagLog.log(
+                DiagLog.WINDOW,
+                "textInput hideKeyboard failed " +
+                    e.javaClass.simpleName)
+        }
     }
 
     /**
@@ -783,47 +1743,91 @@ object OverlayController {
      * pending runnable, quantised dim/blur, skipped when unchanged.
      */
     fun updateVisualWindow(expandedIn: Boolean, progress: Float, replying: Boolean) {
-        val visual = visualView ?: return
-        val wm = windowManager ?: return
-        val context = appContext ?: return
+        applyVisualWindow(expandedIn, progress, replying, immediate = false)
+    }
+
+    private fun applyVisualWindow(
+        expandedIn: Boolean,
+        progress: Float,
+        replying: Boolean,
+        immediate: Boolean
+    ): Int {
+        val st = IslandState.state.value
         // P0 failsafe (owner: whole-screen touch died after stopping a
         // screen recording): the MATCH_PARENT visual window may be
         // touchable ONLY while state is truly expanded/sheet/replying.
         // A stuck morph progress must never keep it touchable.
-        val st = IslandState.state.value
-        val expanded = expandedIn &&
-            (st.expanded || st.sheet != null || st.replyCardId != null)
+        // Active text input is itself proof of expansion intent,
+        // and morph frames must never flip it back to 270.
+        val expanded = (expandedIn || textInputActive) &&
+            (st.expanded || st.sheet != null ||
+                st.replyCardId != null ||
+                (textInputActive && expandedIn))
         val q = MorphMath.quantiseProgress(progress)
-        val flags = if (expanded) {
-            WindowSpec.visualExpandedFlags(q, Build.VERSION.SDK_INT, replying)
-        } else {
-            WindowSpec.VISUAL_COLLAPSED_FLAGS
-        }
-        val dim = if (expanded) 0.18f * q else 0f
-        val blur = if (expanded && Build.VERSION.SDK_INT >= 31) {
-            (context.resources.displayMetrics.density * 16 * q).toInt()
+        val flags = WindowSpec.textInputFlags(
+            active = (textInputActive || replying) && expanded,
+            expandedOrSheet = expanded,
+            progress = q,
+            sdk = Build.VERSION.SDK_INT)
+        // Dim/blur quantised to 0.1 steps: at most ~10
+        // updateViewLayout calls per morph instead of ~100
+        // (spec jank fix); the in-window scrim carries the
+        // smooth part, flags still flip on first progress.
+        val qWindow = (q * 10f).roundToInt() / 10f
+        val dim = WindowSpec.dimAmount(expanded, qWindow)
+        val blur = if (expanded &&
+            Build.VERSION.SDK_INT >= 31
+        ) {
+            val density = appContext?.resources
+                ?.displayMetrics?.density ?: 2f
+            (density * 16 * qWindow).toInt()
         } else 0
-        if (flags == lastVisualFlags && dim == lastVisualDim && blur == lastVisualBlur) return
-        lastVisualFlags = flags; lastVisualDim = dim; lastVisualBlur = blur
+        if (!immediate && flags == lastVisualFlags &&
+            dim == lastVisualDim && blur == lastVisualBlur
+        ) return flags
+        lastVisualFlags = flags
+        lastVisualDim = dim
+        lastVisualBlur = blur
         pendingVisualUpdate?.let { handler.removeCallbacks(it) }
+        pendingVisualUpdate = null
+        val visual = visualView ?: return flags
+        val wm = windowManager ?: return flags
         val update = Runnable {
-            val params = visual.layoutParams as? WindowManager.LayoutParams ?: return@Runnable
+            // Identity-guarded (audit item 3): a coalesced post
+            // for a previous visual window must not mutate or,
+            // on failure, detach/recreate its successor.
+            if (visualView !== visual) return@Runnable
+            val params = visual.layoutParams
+                as? WindowManager.LayoutParams ?: return@Runnable
             params.flags = flags
-            params.dimAmount = dim
-            if (Build.VERSION.SDK_INT >= 31) params.blurBehindRadius = blur
+            params.dimAmount = dim.coerceIn(
+                0f, WindowSpec.MAX_DIM_AMOUNT)
+            if (Build.VERSION.SDK_INT >= 31) {
+                params.blurBehindRadius = blur
+            }
             try {
-                if (visual.parent != null) wm.updateViewLayout(visual, params)
+                if (visual.parent != null) {
+                    wm.updateViewLayout(visual, params)
+                }
             } catch (e: Exception) {
                 DiagLog.log(
                     DiagLog.WINDOW,
-                    "visual updateViewLayout failed ${e.javaClass.simpleName}; re-attaching"
+                    "visual updateViewLayout failed " +
+                        "${e.javaClass.simpleName}; re-attaching"
                 )
                 detachInternal()
                 appContext?.let { attach(it, forceRecreate = true) }
             }
         }
-        pendingVisualUpdate = update
-        handler.post(update)
+        if (immediate) {
+            // Deterministic flip: layout params change before
+            // requestFocus/show() run, not a handler turn later.
+            update.run()
+        } else {
+            pendingVisualUpdate = update
+            handler.post(update)
+        }
+        return flags
     }
 
     internal fun pillWidthPx(): Float {
@@ -834,6 +1838,9 @@ object OverlayController {
     internal fun pillBoundsInTouchWindow(): FloatArray {
         // left, top, right, bottom (px) of the pill inside the touch window
         val density = appContext?.resources?.displayMetrics?.density ?: 2f
+        if (touchExact) return floatArrayOf(
+            0f, 0f, pillWidthDp * density, pillHeightDp * density
+        )
         val marginPx = IslandGeometry.TOUCH_MARGIN_DP * density
         return floatArrayOf(
             marginPx, 4f * density,
@@ -842,24 +1849,71 @@ object OverlayController {
     }
 }
 
+/**
+ * Visual window root that sees back before Compose focus
+ * does, so a focused field with the IME already down still
+ * dismisses cleanly instead of leaking the key underneath.
+ */
+private class TextInputFrameLayout(
+    context: Context
+) : FrameLayout(context) {
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        OverlayController.noteExpandedInteraction()
+        if (OverlayController.handleTextInputBackKey(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchTouchEvent(
+        event: MotionEvent
+    ): Boolean {
+        // Any touch on the expanded window is proof the
+        // user is interacting: reset the rescue watchdog.
+        OverlayController.noteExpandedInteraction()
+        return super.dispatchTouchEvent(event)
+    }
+}
+
 /** Plain-View pill touch rect feeding the unified gesture machine. */
 private class PillTouchView(context: Context) : View(context) {
     private val handler = Handler(Looper.getMainLooper())
     private var lastX = 0f
     private var lastY = 0f
+    private var lastMoveX = 0f
+    private var lastMoveTimeMs = 0L
+    private var velocityPxPerSec = 0f
     private var springAnimator: ValueAnimator? = null
+    // Press bookkeeping for ACTION_CANCEL salvage: the
+    // reducer's state is private and the cancel event's
+    // coords are unreliable, so track the press here.
+    private var gestureDown = false
+    private var downX = 0f
+    private var downY = 0f
+    private var downTimeMs = 0L
+    private var maxDistPx = 0f
+    private var longPressFired = false
+
+    // Audit item 9: 12dp rejected taps with ordinary
+    // vertical finger drift on the 41dp pill, silently.
+    // 18dp stays well inside the pill; horizontal swipe
+    // detection (slop + dominance) is unchanged.
+    private val tapMovePx = 18f * resources.displayMetrics.density
 
     private val reducer = PillGestureReducer(
         pillWidthPx = { OverlayController.pillWidthPx() },
         touchSlopPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat(),
-        tapMovePx = 12f * resources.displayMetrics.density
+        tapMovePx = tapMovePx
     )
 
     private val longPressRunnable = Runnable {
-        dispatch(reducer.onLongPressTimeout(lastX, lastY))
+        dispatch(reducer.onLongPressTimeout(lastX, lastY), "longpress")
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            OverlayController.noteExpandedInteraction()
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val b = OverlayController.pillBoundsInTouchWindow()
@@ -867,17 +1921,61 @@ private class PillTouchView(context: Context) : View(context) {
                 if (event.x < b[0] - pad || event.x > b[2] + pad ||
                     event.y < b[1] - pad || event.y > b[3] + pad
                 ) {
+                    // Structure-only diag (audit item 6): a tap
+                    // that lands in the touch window but outside
+                    // the pill rect was previously invisible.
+                    val stDown = IslandState.state.value
+                    DiagLog.log(DiagLog.WINDOW,
+                        "pillTapDiag down reject outside-pill " +
+                            "expanded=${stDown.expanded} " +
+                            "sheet=${stDown.sheet} " +
+                            "cards=${stDown.cards.size} " +
+                            "capsule=${stDown.capsule != null}")
                     return false // outside the pill: not our gesture
                 }
+                val stDown = IslandState.state.value
+                DiagLog.log(DiagLog.WINDOW,
+                    "pillTapDiag down accept " +
+                        "expanded=${stDown.expanded} " +
+                        "sheet=${stDown.sheet} " +
+                        "cards=${stDown.cards.size} " +
+                        "capsule=${stDown.capsule != null}")
                 springAnimator?.cancel()
+                velocityPxPerSec = 0f
+                lastMoveX = event.x
+                lastMoveTimeMs = event.eventTime
                 lastX = event.x; lastY = event.y
+                gestureDown = true
+                downX = event.x; downY = event.y
+                downTimeMs = event.eventTime
+                maxDistPx = 0f
+                longPressFired = false
+                OverlayController.notePillGestureStarted()
                 reducer.onDown(event.x, event.y, event.eventTime)
                 handler.removeCallbacks(longPressRunnable)
                 handler.postDelayed(longPressRunnable, 400)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                val dtMs = event.eventTime - lastMoveTimeMs
+                if (dtMs > 0L) {
+                    val instant = (event.x - lastMoveX) *
+                        1000f / dtMs
+                    // EMA so one jittery sample cannot fling
+                    // the pill; release velocity feeds the
+                    // spring-back below.
+                    velocityPxPerSec = velocityPxPerSec * 0.6f +
+                        instant * 0.4f
+                }
+                lastMoveX = event.x
+                lastMoveTimeMs = event.eventTime
                 lastX = event.x; lastY = event.y
+                if (gestureDown) {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                    if (dist > maxDistPx) maxDistPx = dist
+                }
                 dispatch(reducer.onMove(event.x, event.y))
                 return true
             }
@@ -889,57 +1987,146 @@ private class PillTouchView(context: Context) : View(context) {
                         event.x, event.y, event.eventTime,
                         cardCount = s.cards.size,
                         capsuleShowing = s.capsule != null
-                    )
+                    ),
+                    "up"
                 )
+                gestureDown = false
+                OverlayController.notePillGestureEnded()
                 return true
             }
-            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_OUTSIDE -> {
+            MotionEvent.ACTION_OUTSIDE -> {
+                // FLAG_WATCH_OUTSIDE_TOUCH + NOT_TOUCH_MODAL:
+                // every touch elsewhere on the phone lands
+                // here. It is NOT a cancellation — the old
+                // shared branch called reducer.onCancel(),
+                // killing any in-flight pill press (and
+                // flooding diag with effect=None
+                // source=cancel for ordinary outside taps,
+                // 2026-12-27). Ignore it entirely; only log
+                // the decision-worthy case, an outside touch
+                // during a pill press.
+                if (gestureDown) {
+                    val stOut = IslandState.state.value
+                    DiagLog.log(DiagLog.WINDOW,
+                        "pillTapDiag outside-during-press ignored " +
+                            "expanded=${stOut.expanded} " +
+                            "sheet=${stOut.sheet} " +
+                            "cards=${stOut.cards.size}")
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longPressRunnable)
-                dispatch(reducer.onCancel())
+                val heldMs = event.eventTime - downTimeMs
+                val dragging = reducer.isDragging
+                val salvage = PillTapLogic.cancelSalvagesTap(
+                    wasDown = gestureDown,
+                    dragging = dragging,
+                    longPressed = longPressFired,
+                    heldMs = heldMs,
+                    maxDistPx = maxDistPx,
+                    tapMovePx = tapMovePx
+                )
+                val density = resources.displayMetrics.density
+                dispatch(
+                    reducer.onCancel(), "cancel",
+                    extraDiag = "heldMs=$heldMs " +
+                        "maxDistDp=${(maxDistPx / density).toInt()} " +
+                        "dragging=$dragging salvage=$salvage"
+                )
+                gestureDown = false
+                OverlayController.notePillGestureEnded()
+                // Short stationary press cancelled by the
+                // system (relayout/hide/takeover) was a tap:
+                // expand exactly as UP would have. Dragging
+                // presses dispatched SpringBack above and
+                // never reach here as a tap.
+                if (salvage) onPillTap(context)
                 return true
             }
         }
         return super.onTouchEvent(event)
     }
 
-    private fun dispatch(effect: GestureEffect) {
+    private fun dispatch(
+        effect: GestureEffect,
+        source: String = "move",
+        extraDiag: String = ""
+    ) {
+        // Structure-only diag (audit item 6): every terminal
+        // reducer effect is logged; per-move drag offsets are
+        // not (flood). A rejected tap now leaves a None line
+        // instead of silence.
+        if (effect !is GestureEffect.DragOffset && source != "move") {
+            val stFx = IslandState.state.value
+            DiagLog.log(DiagLog.WINDOW,
+                "pillTapDiag effect=$effect source=$source " +
+                    "expanded=${stFx.expanded} sheet=${stFx.sheet} " +
+                    "cards=${stFx.cards.size} " +
+                    "capsule=${stFx.capsule != null}" +
+                    (if (extraDiag.isEmpty()) "" else " $extraDiag"))
+        }
         when (effect) {
             is GestureEffect.None -> {}
             is GestureEffect.DragOffset ->
                 OverlayController.dragOffsetPx.floatValue = effect.offsetPx
             is GestureEffect.Tap -> onPillTap(context)
-            is GestureEffect.LongPress -> onPillLongPress(context)
+            is GestureEffect.LongPress -> {
+                longPressFired = true
+                onPillLongPress(context)
+            }
             is GestureEffect.Swap -> {
                 // Shrink-into-cutout sequence (study §5) runs in
                 // composition off the identity change; direction
                 // feeds the 6dp centre shift. Drag offset returns
                 // under the shrinking shell.
-                OverlayController.pendingSwapDirection = effect.direction
-                IslandState.swapCurrent(effect.direction)
+                if (Prefs.carouselEnabled) {
+                    OverlayController.pendingSwapDirection =
+                        effect.direction
+                    IslandState.swapCurrent(effect.direction)
+                }
                 Actions.haptic(context)
-                springBack()
+                springBack(velocityPxPerSec)
             }
             is GestureEffect.SpringBack -> {
-                springBack()
+                springBack(velocityPxPerSec)
                 if (effect.tapAfter) onPillTap(context)
             }
         }
     }
 
-    private fun springBack() {
+    private fun springBack(velocityPxPerSec: Float = 0f) {
         val from = OverlayController.dragOffsetPx.floatValue
-        if (from == 0f) return
+        if (from == 0f && velocityPxPerSec == 0f) return
         springAnimator?.cancel()
-        // Critically-damped spring (damping 1.0, stiffness 400,
-        // study §1/§5): analytic position, never overshoots centre.
+        // Critically-damped, velocity-aware spring-back
+        // (IslandMotion): a flick toward centre lands sooner,
+        // a flick away first travels out, then settles with
+        // no oscillation past centre at rest.
+        val omega = IslandMotion.tokens(
+            AnimPresetLogic.fromName(Prefs.animationPreset),
+            reducedMotion = IslandMotion.isReducedMotion(
+                try {
+                    Settings.Global.getFloat(
+                        context.contentResolver,
+                        Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+                    )
+                } catch (e: Exception) { 1f }
+            )
+        ).dragOmega
         val startMs = android.os.SystemClock.uptimeMillis()
         springAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 420
+            // 1% envelope of the critical spring; the old
+            // fixed 420ms ran long past visible motion.
+            duration = (6600f / omega).toLong()
+                .coerceIn(180L, 450L)
             interpolator = android.view.animation.LinearInterpolator()
             addUpdateListener {
                 val elapsed = android.os.SystemClock.uptimeMillis() - startMs
                 OverlayController.dragOffsetPx.floatValue =
-                    PillTransitionLogic.springBackOffset(from, elapsed)
+                    IslandMotion.springBackOffset(
+                        from, velocityPxPerSec, elapsed, omega
+                    )
             }
             start()
         }
@@ -954,6 +2141,186 @@ private data class PillSnapshot(
     val capsule: CapsuleData?
 )
 
+/** Retained Piku story surface: outlives the state flag
+ *  by the shrink-to-pill (live) / exit (quick) animation,
+ *  never by a preempt (that snaps in the same pass). */
+private data class PikuStorySnapshot(
+    val hostId: String,
+    val isCapsule: Boolean,
+    val label: String,
+    val startedAtElapsedMs: Long,
+    /** Registry alert this story belongs to; the surface
+     *  renders that spec's source/geometry. */
+    val alertId: String = "charging",
+    /** Placement frozen at story start (selector changes
+     *  mid-story never jump the shell); notch recording
+     *  fallback already applied. */
+    val placement: PetPlacement = PetPlacement.STORY_A
+)
+
+/**
+ * Pure morph geometry (v4.2.43 smoothness): the exact formulas
+ * IslandRoot used to evaluate in Composition on every morph
+ * frame, extracted unchanged so layout/graphicsLayer/draw
+ * lambdas can evaluate them in their own phase. No value,
+ * threshold or easing changes; equivalence is unit-tested in
+ * MorphGeometryTest against the pre-refactor formulas.
+ */
+internal object MorphGeometry {
+    data class CapsuleSize(val widthDp: Float, val heightDp: Float)
+
+    data class Frame(
+        val t: Float,
+        val widthDp: Float,
+        val heightDp: Float,
+        val topDp: Float,
+        val radiusDp: Float,
+        val leftDp: Float,
+        val effectiveTopDp: Float,
+        val contentAlpha: Float,
+        val shellAlpha: Float,
+        val shellTintAlpha: Float,
+        val pillAlpha: Float,
+        val dragScale: Float,
+        val shadowElevationDp: Float
+    )
+
+    fun capsuleSize(
+        widthProgress: Float,
+        pillWidthDp: Float,
+        pillHeightDp: Float,
+        capsuleBounce: Boolean,
+        appUpdated: Boolean,
+        capsuleElapsedMs: Long
+    ): CapsuleSize {
+        // IslandMotion width: +/-3% overshoot band passes
+        // through so arrival/swap-grow settle liquid past the
+        // 136dp token instead of plateauing at the old 0..1
+        // clamp. Resting width is still exactly the token.
+        // Capsules keep the clamped width: their measured
+        // bounce clock already owns the overshoot, stacking
+        // both would double-bounce past the measured peak.
+        val grownPillWidthDp = if (capsuleBounce) {
+            PillTransitionLogic.pillWidthDp(
+                widthProgress, pillWidthDp
+            )
+        } else {
+            IslandMotion.pillWidthDp(widthProgress, pillWidthDp)
+        }
+        val widthDp = when {
+            !capsuleBounce -> grownPillWidthDp
+            appUpdated && capsuleElapsedMs <
+                CapsulePolishLogic.UPDATE_APPEAR_MS ->
+                CapsulePolishLogic.updateShellWidthDp(
+                    capsuleElapsedMs, pillWidthDp,
+                    AnimTokens.PILL_MIN_WIDTH_DP
+                ) * CapsulePolishLogic.widthScale(capsuleElapsedMs)
+            else -> grownPillWidthDp *
+                CapsulePolishLogic.widthScale(capsuleElapsedMs)
+        }
+        val heightDp = if (capsuleBounce) {
+            pillHeightDp *
+                CapsulePolishLogic.heightScale(capsuleElapsedMs)
+        } else pillHeightDp
+        return CapsuleSize(widthDp, heightDp)
+    }
+
+    fun frame(
+        s: Float,
+        expanding: Boolean,
+        capsuleWidthDp: Float,
+        capsuleHeightDp: Float,
+        expandedWidthDp: Float,
+        expandedHeightDp: Float,
+        pillTopDp: Float,
+        pillHeightDp: Float,
+        expandedTopDp: Float,
+        centreX: Float,
+        screenWidthDp: Float,
+        burnOffsetDp: Float,
+        centreShiftDp: Float,
+        replyActive: Boolean,
+        replyTopDp: Float,
+        pureBlack: Boolean,
+        pillContentFactor: Float,
+        capsuleExitAlpha: Float,
+        waistEnabled: Boolean = true,
+        capsuleTopDp: Float? = null,
+        capsuleRadiusDp: Float? = null
+    ): Frame {
+        val t = MorphMath.geometryT(s)
+        // Collapse waist-jelly (spec): width squeezes toward
+        // 0.72x token as the shell lands, height bumps, top
+        // lifts; bump is zero at s=0 and s>=0.18 so resting
+        // and expanded geometry stay exact. Expand has no
+        // waist (asymmetric, Droidtools/Apple).
+        val (waistFactor, heightBumpDp, topLiftDp) =
+            if (!expanding && waistEnabled) {
+                IslandMotion.waistJelly(s)
+            } else {
+                Triple(1f, 0f, 0f)
+            }
+        val widthDp = MorphMath.lerp(
+            capsuleWidthDp, expandedWidthDp, t
+        ) * waistFactor
+        val heightDp = MorphMath.lerp(
+            capsuleHeightDp, expandedHeightDp, t
+        ) + heightBumpDp
+        // Story capsule rests at expandedTop (below status/
+        // cutout), never centred on the notch pill: growing
+        // 41->68dp can no longer push the top off-screen.
+        val topDp = MorphMath.lerp(
+            capsuleTopDp
+                ?: (pillTopDp - (capsuleHeightDp - pillHeightDp) / 2f),
+            expandedTopDp, t
+        ) + topLiftDp
+        val radiusDp = MorphMath.lerp(
+            capsuleRadiusDp ?: (capsuleHeightDp / 2f),
+            IslandGeometry.CARD_RADIUS_DP, t
+        )
+        val effectiveTopDp = if (replyActive) replyTopDp else topDp
+        val leftDp = if (replyActive) {
+            (screenWidthDp - widthDp) / 2f
+        } else {
+            centreX - widthDp / 2f +
+                (burnOffsetDp + centreShiftDp) *
+                (1f - t.coerceIn(0f, 1f))
+        }
+        // Single alpha window both directions: reversing
+        // mid-morph cannot pop (old windows jumped
+        // 0.11<->0.57 at s=0.5).
+        val contentAlpha = IslandMotion.contentAlpha(s)
+        val shellAlpha = (1f - contentAlpha).coerceIn(0f, 1f)
+        val shellTintAlpha = PureBlackLogic.shellTintAlpha(
+            MorphMath.shellTintAlpha(s) * shellAlpha, pureBlack
+        )
+        val pillAlpha = MorphMath.pillAlpha(s) *
+            pillContentFactor * capsuleExitAlpha *
+            if (PillCutoutLogic.contentVisibleAtWidth(capsuleWidthDp)) {
+                1f
+            } else 0f
+        return Frame(
+            t = t,
+            widthDp = widthDp,
+            heightDp = heightDp,
+            topDp = topDp,
+            radiusDp = radiusDp,
+            leftDp = leftDp,
+            effectiveTopDp = effectiveTopDp,
+            contentAlpha = contentAlpha,
+            shellAlpha = shellAlpha,
+            shellTintAlpha = shellTintAlpha,
+            pillAlpha = pillAlpha,
+            dragScale = 1f - t.coerceIn(0f, 1f),
+            // No elevation shadow ever: Android spot
+            // shadow offsets down-left and tints with
+            // wallpaper/accent = red fringe peeking
+            // behind pill (owner screenshot 2026-12-26).
+            shadowElevationDp = 0f
+        )
+    }
+}
+
 @Composable
 private fun IslandRoot() {
     val state by IslandState.state.collectAsState()
@@ -962,34 +2329,91 @@ private fun IslandRoot() {
     val view = LocalView.current
 
     val expandedTarget = state.expanded && (state.cards.isNotEmpty() || state.sheet != null)
+    // Animation preset (v4.2.26): Smooth = v4.2.25 verbatim.
+    val animPreset = remember(state.animPresetTick) {
+        AnimPresetLogic.fromName(Prefs.animationPreset)
+    }
+    // Unified motion tokens (IslandMotion): preset + system
+    // reduced-motion (animator duration scale 0) transform
+    // the whole table; every animation below reads tokens.
+    val motion = remember(state.animPresetTick) {
+        IslandMotion.tokens(
+            animPreset,
+            reducedMotion = IslandMotion.isReducedMotion(
+                try {
+                    Settings.Global.getFloat(
+                        context.contentResolver,
+                        Settings.Global.ANIMATOR_DURATION_SCALE, 1f
+                    )
+                } catch (e: Exception) { 1f }
+            )
+        )
+    }
     val progress = remember { Animatable(0f) }
-    var expanding by remember { androidx.compose.runtime.mutableStateOf(false) }
-
-    LaunchedEffect(expandedTarget) {
-        expanding = expandedTarget
-        // Study §3: expand 300ms shell+content settle (shell full
-        // ~200ms), collapse 220ms visibly faster, FastOutSlowIn,
-        // zero overshoot.
-        if (expandedTarget) {
-            progress.animateTo(
-                1f,
-                spring(
-                    dampingRatio = 0.88f, stiffness = 300f,
-                    visibilityThreshold = 0.001f
-                )
-            )
-        } else if (progress.value > 0f) {
-            progress.animateTo(
-                0f,
-                spring(
-                    dampingRatio = 0.92f, stiffness = 420f,
-                    visibilityThreshold = 0.001f
-                )
-            )
+    // Holder form so derivedStateOf/lambdas below can read the
+    // current value without capturing a stale composition local.
+    val expandingState = remember { mutableStateOf(false) }
+    var expanding by expandingState
+    // v4.2.43 phase deferral: morph progress is NOT read in
+    // Composition any more. Geometry/alpha are evaluated inside
+    // Modifier.layout/offset/graphicsLayer/draw lambdas (layout
+    // and draw phases), and composition only observes these
+    // threshold booleans, which flip once per morph crossing
+    // instead of recomposing IslandRoot on every frame.
+    val morphPast90 by remember {
+        derivedStateOf { progress.value > 0.9f }
+    }
+    val morphPast99 by remember {
+        derivedStateOf { progress.value > 0.99f }
+    }
+    val morphAt99 by remember {
+        derivedStateOf { progress.value >= 0.99f }
+    }
+    val morphPastHalf by remember {
+        derivedStateOf { progress.value > 0.5f }
+    }
+    val morphNearZero by remember {
+        derivedStateOf { progress.value < 0.01f }
+    }
+    val pillLayerVisible by remember {
+        derivedStateOf { progress.value < 0.3f }
+    }
+    val contentVisible by remember {
+        derivedStateOf {
+            IslandMotion.contentAlpha(progress.value) > 0.01f
+        }
+    }
+    val shellVisible by remember {
+        derivedStateOf {
+            (1f - IslandMotion.contentAlpha(progress.value))
+                .coerceIn(0f, 1f) > 0.01f
+        }
+    }
+    val shellTintVisible by remember(state.pureBlackIsland) {
+        derivedStateOf {
+            val shellAlpha = (1f - IslandMotion.contentAlpha(
+                progress.value
+            )).coerceIn(0f, 1f)
+            PureBlackLogic.shellTintAlpha(
+                MorphMath.shellTintAlpha(progress.value) * shellAlpha,
+                state.pureBlackIsland
+            ) > 0.01f
         }
     }
 
-    val s = progress.value
+    LaunchedEffect(expandedTarget) {
+        expanding = expandedTarget
+        // Liquid expand (~305ms settle, ~1.5% overshoot inside
+        // the geometry clamp), collapse visibly faster with
+        // no bounce. Same Animatable both ways: reversing
+        // mid-morph retargets the spring keeping velocity.
+        if (expandedTarget) {
+            progress.animateTo(1f, motion.expand.spec())
+        } else if (progress.value > 0f) {
+            progress.animateTo(0f, motion.collapse.spec())
+        }
+    }
+
     val metrics = context.resources.displayMetrics
     val screenWidthDp = metrics.widthPixels / metrics.density
     val screenHeightDp = metrics.heightPixels / metrics.density
@@ -1038,11 +2462,13 @@ private fun IslandRoot() {
         calibWidth = effectiveCalib.width,
         screenWidthDp = screenWidthDp
     )
-    // Pill width glides on card/capsule change instead of jumping
-    val pillWidthDp by animateFloatAsState(
+    // Pill width glides on card/capsule change instead of jumping.
+    // Holder form (v4.2.43): read in layout/effect/pill-child
+    // phases only, never delegated-read in IslandRoot composition.
+    val pillWidthState = animateFloatAsState(
         targetValue = targetPillWidth,
         // No overshoot (damping 1.0): 0.86 spring was the jiggle.
-        animationSpec = spring(dampingRatio = 1.0f, stiffness = 380f, visibilityThreshold = 0.01f),
+        animationSpec = motion.pillWidth.spec(0.01f),
         label = "pillWidth"
     )
     val pillHeightDp = IslandGeometry.pillHeightDp(effectiveCalib.height)
@@ -1058,6 +2484,22 @@ private fun IslandRoot() {
             null, capsule
         )
         current != null -> PillSnapshot(current.id, current, null)
+        // v4.2.49 idle tier (lowest priority): time+battery
+        // (default ON) / pet. Any card/capsule preempts above.
+        state.masterEnabled && !state.gateHidden &&
+            (Prefs.idlePillEnabled ||
+                Prefs.pikuPetEnabled) ->
+            PillSnapshot(
+                "idle",
+                CardData(
+                    type = CardType.IDLE, id = "idle",
+                    percent = -1, isOngoing = true,
+                    extra = mapOf(
+                        "pet" to Prefs.pikuPetEnabled.toString()
+                    )
+                ),
+                null
+            )
         else -> null
     }
     var displayed by remember { mutableStateOf<PillSnapshot?>(null) }
@@ -1084,19 +2526,16 @@ private fun IslandRoot() {
                 if (progress.value > 0.02f) {
                     collapsedByMaster = true
                     expanding = false
-                    progress.animateTo(
-                        0f, tween(AnimTokens.T_COLLAPSE_MS, easing = FastOutSlowIn)
-                    )
+                    progress.animateTo(0f, motion.collapse.spec())
                 }
                 kotlinx.coroutines.coroutineScope {
                     launch {
                         pillContentFactor.animateTo(
-                            0f, tween(80, easing = FastOutSlowIn)
+                            0f, motion.contentOut.spec()
                         )
                     }
                     widthProgress.animateTo(
-                        0f,
-                        tween(AnimTokens.T_PILL_OUT_MS, easing = FastOutSlowIn)
+                        0f, motion.pillExit.spec()
                     )
                 }
                 displayed = null
@@ -1109,7 +2548,9 @@ private fun IslandRoot() {
         if (!expandedTarget && progress.value > 0.02f &&
             displayed != null && liveId != displayed?.id
         ) {
-            kotlinx.coroutines.delay(260)
+            kotlinx.coroutines.delay(
+                IslandMotion.settleMs(motion.collapse) + 40L
+            )
         }
         val swipeDir = OverlayController.pendingSwapDirection
         OverlayController.pendingSwapDirection = 0
@@ -1120,7 +2561,8 @@ private fun IslandRoot() {
             PillTransitionLogic.Plan(PillTransitionLogic.Kind.NONE)
         } else {
             PillTransitionLogic.plan(
-                displayed?.id, liveId, expandedTarget, swipeDir
+                displayed?.id, liveId, expandedTarget, swipeDir,
+                preset = animPreset
             )
         }
         when (plan.kind) {
@@ -1136,16 +2578,16 @@ private fun IslandRoot() {
                     kotlinx.coroutines.coroutineScope {
                         launch {
                             pillContentFactor.animateTo(
-                                1f, tween(120, easing = FastOutSlowIn)
+                                1f, motion.contentIn.spec()
                             )
                         }
                         launch {
                             centreShiftDp.animateTo(
-                                0f, tween(160, easing = FastOutSlowIn)
+                                0f, motion.centreShift.spec()
                             )
                         }
                         widthProgress.animateTo(
-                            1f, tween(160, easing = FastOutSlowIn)
+                            1f, motion.arrival.spec()
                         )
                     }
                 }
@@ -1158,11 +2600,11 @@ private fun IslandRoot() {
                 kotlinx.coroutines.coroutineScope {
                     launch {
                         pillContentFactor.animateTo(
-                            1f, tween(120, easing = FastOutSlowIn)
+                            1f, motion.contentIn.spec()
                         )
                     }
                     widthProgress.animateTo(
-                        1f, tween(160, easing = FastOutSlowIn)
+                        1f, motion.arrival.spec()
                     )
                 }
                 centreShiftDp.snapTo(0f)
@@ -1178,53 +2620,55 @@ private fun IslandRoot() {
                     // Sheet/notification opening straight to a card
                     // from idle: shell grows from cutout width (§11).
                     // Gate return while already expanded lands full.
-                    widthProgress.snapTo(s.coerceIn(0f, 1f))
+                    widthProgress.snapTo(progress.value.coerceIn(0f, 1f))
                     pillContentFactor.snapTo(1f)
                 }
                 if (collapsedByMaster) {
                     collapsedByMaster = false
                     expanding = true
-                    progress.animateTo(
-                        1f, tween(AnimTokens.T_EXPAND_MS, easing = FastOutSlowIn)
-                    )
+                    progress.animateTo(1f, motion.expand.spec())
                 }
             }
             PillTransitionLogic.Kind.GROW_IN -> {
                 displayed = liveSnapshot
-                widthProgress.snapTo(0f)
+                // No width snap: arriving during an exit shrink
+                // retargets the same spring from its current
+                // width/velocity instead of teleporting to the
+                // dot. Content factor snaps (new identity).
                 pillContentFactor.snapTo(0f)
-                centreShiftDp.snapTo(0f)
                 kotlinx.coroutines.coroutineScope {
                     launch {
                         kotlinx.coroutines.delay(
-                            plan.contentInDelayMs.toLong()
+                            motion.contentInDelayMs(
+                                motion.arrival
+                            ).toLong()
                         )
                         pillContentFactor.animateTo(
-                            1f, tween(plan.contentInMs, easing = FastOutSlowIn)
+                            1f, motion.contentIn.spec()
+                        )
+                    }
+                    launch {
+                        centreShiftDp.animateTo(
+                            0f, motion.centreShift.spec()
                         )
                     }
                     widthProgress.animateTo(
-                        1f, tween(plan.growMs, easing = LinearOutSlowIn)
+                        1f, motion.arrival.spec()
                     )
                 }
             }
             PillTransitionLogic.Kind.SHRINK_EXIT -> {
-                val exiting = displayed
-                // Download/upload complete: hold check + 100% pill
-                // 1200ms, then shrink away (§9).
-                if (exiting?.card?.type == CardType.PROGRESS &&
-                    ProgressAnimLogic.isComplete(exiting.card.percent)
-                ) {
-                    kotlinx.coroutines.delay(1200)
-                }
+                // Completed download already held for the user-set
+                // display time by the listener; no extra exit hold
+                // (it also delayed swipe/tap dismissal by 1.2s).
                 kotlinx.coroutines.coroutineScope {
                     launch {
                         pillContentFactor.animateTo(
-                            0f, tween(plan.contentOutMs, easing = FastOutSlowIn)
+                            0f, motion.contentOut.spec()
                         )
                     }
                     widthProgress.animateTo(
-                        0f, tween(plan.shrinkMs, easing = FastOutSlowIn)
+                        0f, motion.pillExit.spec()
                     )
                 }
                 displayed = null
@@ -1232,41 +2676,75 @@ private fun IslandRoot() {
             }
             PillTransitionLogic.Kind.SWAP,
             PillTransitionLogic.Kind.SUPERSEDE -> {
-                pillContentFactor.animateTo(
-                    0f, tween(plan.contentOutMs, easing = FastOutSlowIn)
+                // Hand-over through the waist (spec: pass
+                // ~108dp, never the cutout dot), phases
+                // overlapped ColorOS-style: shrink starts,
+                // identity crosses mid-flight, grow retargets
+                // the same Animatable keeping velocity (the
+                // inward motion decelerates into the jelly
+                // settle). No hold, no dead phase: ~350ms
+                // swap, supersede crosses sooner.
+                val isSwap =
+                    plan.kind == PillTransitionLogic.Kind.SWAP
+                val shrink = if (isSwap) {
+                    motion.swapShrink
+                } else {
+                    motion.supersedeShrink
+                }
+                val grow = if (isSwap) {
+                    motion.swapGrow
+                } else {
+                    motion.supersedeGrow
+                }
+                val waist = IslandMotion.waistProgress(
+                    pillWidthState.value
                 )
                 kotlinx.coroutines.coroutineScope {
                     launch {
+                        pillContentFactor.animateTo(
+                            0f, motion.contentOut.spec()
+                        )
+                    }
+                    launch {
                         centreShiftDp.animateTo(
                             plan.centreShiftDp,
-                            tween(plan.shrinkMs, easing = FastOutSlowIn)
+                            motion.centreShift.spec()
                         )
                     }
-                    widthProgress.animateTo(
-                        0f, tween(plan.shrinkMs, easing = FastOutSlowIn)
+                    val shrinkJob = launch {
+                        widthProgress.animateTo(
+                            waist, shrink.spec(0.01f)
+                        )
+                    }
+                    kotlinx.coroutines.delay(
+                        if (isSwap) {
+                            motion.swapCrossMs
+                        } else {
+                            motion.supersedeCrossMs
+                        }
                     )
-                }
-                if (plan.holdMs > 0) {
-                    kotlinx.coroutines.delay(plan.holdMs.toLong())
-                }
-                displayed = liveSnapshot
-                kotlinx.coroutines.coroutineScope {
+                    displayed = liveSnapshot
                     launch {
+                        // Shell is already at the waist, so
+                        // content delay is the spec floor.
                         kotlinx.coroutines.delay(
-                            plan.contentInDelayMs.toLong()
+                            minOf(
+                                motion.contentInDelayMs(grow), 70
+                            ).toLong()
                         )
                         pillContentFactor.animateTo(
-                            1f, tween(plan.contentInMs, easing = FastOutSlowIn)
+                            1f, motion.contentIn.spec()
                         )
                     }
                     launch {
                         centreShiftDp.animateTo(
-                            0f, tween(plan.growMs, easing = LinearOutSlowIn)
+                            0f, motion.centreShift.spec()
                         )
                     }
-                    widthProgress.animateTo(
-                        1f, tween(plan.growMs, easing = LinearOutSlowIn)
-                    )
+                    // Retarget mid-flight: Animatable carries
+                    // current width + velocity into the grow.
+                    widthProgress.animateTo(1f, grow.spec(0.01f))
+                    shrinkJob.cancel()
                 }
             }
         }
@@ -1280,9 +2758,10 @@ private fun IslandRoot() {
         ) {
             val leaving = displayed
             kotlinx.coroutines.delay(
-                CapsulePreemptLogic.disappearMs(
+                (CapsulePreemptLogic.disappearMs(
                     leaving?.capsule?.event?.name ?: ""
-                ) - AnimTokens.T_PILL_OUT_MS
+                ) - IslandMotion.settleMs(motion.pillExit))
+                    .coerceAtLeast(0L)
             )
             // Replaced during DISAPPEARING: never shrink the new
             // alert (FIX424-QUICK-ALERT §2.3).
@@ -1292,24 +2771,23 @@ private fun IslandRoot() {
             ) {
                 return@LaunchedEffect
             }
-            widthProgress.animateTo(
-                0f,
-                tween(AnimTokens.T_PILL_OUT_MS, easing = FastOutSlowIn)
-            )
+            widthProgress.animateTo(0f, motion.pillExit.spec())
             if (displayed?.id == leaving?.id) displayed = null
         }
     }
     // Sheet-from-idle morph landed: pill is full width from here.
-    LaunchedEffect(s > 0.99f) {
-        if (s > 0.99f && displayed != null) widthProgress.snapTo(1f)
+    // Threshold booleans (derivedStateOf) replace the per-frame
+    // progress read; the effect still fires exactly on crossing.
+    LaunchedEffect(morphPast99) {
+        if (morphPast99 && displayed != null) widthProgress.snapTo(1f)
     }
     // Collapse landed on the same pill: full width + content, no
     // leftover shrink state. Guarded by was-morphing so grow-in
-    // (s == 0 throughout) is never snapped.
+    // (progress == 0 throughout) is never snapped.
     var wasMorphing by remember { mutableStateOf(false) }
-    LaunchedEffect(s) {
-        if (s > 0.5f) wasMorphing = true
-        if (wasMorphing && s < 0.01f && !expandedTarget &&
+    LaunchedEffect(morphPastHalf, morphNearZero) {
+        if (morphPastHalf) wasMorphing = true
+        if (wasMorphing && morphNearZero && !expandedTarget &&
             displayed != null && displayed?.id == liveId &&
             state.masterEnabled
         ) {
@@ -1325,6 +2803,158 @@ private fun IslandRoot() {
     }
     val shownCard = shown?.card
     val shownCapsule = shown?.capsule
+    // Piku story phase (owner flow 2026-12-26): arrival
+    // story strip -> shrink to collapsed 136x41 pill ->
+    // tap expands the original card. Pet-off: host id is
+    // always null and every branch below is inert.
+    val pikuStoryHostId = state.pikuStoryCardId
+        ?: state.pikuStoryCapsuleId
+    val pikuStoryActive = Prefs.pikuPetEnabled &&
+        !expandedTarget && pikuStoryHostId != null &&
+        liveId == pikuStoryHostId &&
+        !(state.pikuStoryCapsuleId != null &&
+            state.capsulePhase == CapsulePhase.DISAPPEARING)
+    var retainedPikuStory by remember {
+        mutableStateOf<PikuStorySnapshot?>(null)
+    }
+    val pikuStoryGrow = remember { Animatable(0f) }
+    val pikuStorySurfaceVisible by remember {
+        derivedStateOf {
+            retainedPikuStory != null &&
+                pikuStoryGrow.value > 0.01f
+        }
+    }
+    LaunchedEffect(
+        pikuStoryHostId, expandedTarget, state.capsulePhase,
+        liveId
+    ) {
+        if (pikuStoryActive && pikuStoryHostId != null) {
+            // Safe label only: registry labelFor never
+            // surfaces a message/notification title/body.
+            val label = when {
+                state.pikuStoryCapsuleId != null ->
+                    liveSnapshot?.capsule?.text
+                        ?.takeIf { it.isNotBlank() }
+                        ?: liveSnapshot?.capsule?.event?.label
+                        ?: ""
+                liveSnapshot?.card != null -> {
+                    val spec = state.pikuStoryAlertId
+                        ?.let { PetStoryRegistry.spec(it) }
+                        ?: PetStoryRegistry.specForCardSurface(
+                            liveSnapshot.card)
+                    if (spec != null) PetStoryRegistry
+                        .labelFor(liveSnapshot.card, spec)
+                    else ""
+                }
+                else -> ""
+            }
+            // Variant frozen at story start in state;
+            // updates never swap the playing clip.
+            val storyAlertId = state.pikuStoryAlertId
+                ?: when {
+                    state.pikuStoryCapsuleId != null ->
+                        liveSnapshot?.capsule?.event?.let {
+                            PetStoryRegistry.alertId(it)
+                        } ?: "charging"
+                    else -> liveSnapshot?.card?.let {
+                        PetStoryRegistry.specForCardSurface(it)
+                            ?.alertId
+                    } ?: "charging"
+                }
+            retainedPikuStory = PikuStorySnapshot(
+                hostId = pikuStoryHostId,
+                isCapsule = state.pikuStoryCapsuleId != null,
+                label = label,
+                startedAtElapsedMs =
+                    state.pikuStoryStartedAtElapsedMs,
+                alertId = storyAlertId,
+                placement = PetPlacementGeometry.effective(
+                    Prefs.pikuPetPlacement, storyAlertId))
+            if (motion.reducedMotion) {
+                pikuStoryGrow.snapTo(1f)
+            } else {
+                pikuStoryGrow.animateTo(
+                    1f,
+                    spring(
+                        dampingRatio =
+                            PikuPetLogic.SPRING_DAMPING,
+                        stiffness =
+                            PikuPetLogic.SPRING_STIFFNESS))
+            }
+        } else if (retainedPikuStory != null) {
+            val retained = retainedPikuStory!!
+            val naturalLiveEnd = !retained.isCapsule &&
+                !expandedTarget &&
+                liveId == retained.hostId
+            val naturalQuickExit = retained.isCapsule &&
+                state.capsulePhase ==
+                    CapsulePhase.DISAPPEARING &&
+                liveId == retained.hostId
+            when {
+                // Story duration over: shrink strip ->
+                // collapsed pill, face revealed underneath.
+                naturalLiveEnd -> {
+                    if (motion.reducedMotion) {
+                        pikuStoryGrow.snapTo(0f)
+                    } else {
+                        pikuStoryGrow.animateTo(
+                            0f,
+                            spring(
+                                dampingRatio =
+                                    PikuPetLogic
+                                        .SPRING_DAMPING,
+                                stiffness =
+                                    PikuPetLogic
+                                        .SPRING_STIFFNESS))
+                    }
+                    if (retainedPikuStory == retained) {
+                        retainedPikuStory = null
+                    }
+                }
+                // Quick story over: shrink away with the
+                // capsule exit, nothing left behind.
+                naturalQuickExit -> {
+                    pikuStoryGrow.animateTo(
+                        0f,
+                        tween(
+                            CapsulePreemptLogic.disappearMs(
+                                shownCapsule?.event?.name
+                                    ?: "").toInt()))
+                    if (retainedPikuStory == retained) {
+                        retainedPikuStory = null
+                    }
+                }
+                // Tap-expand of the story host itself:
+                // keep the strip as the morph's start
+                // geometry so it grows straight into the
+                // original expanded card, no pop to pill.
+                expandedTarget && !retained.isCapsule &&
+                    liveId == retained.hostId -> {
+                    kotlinx.coroutines.delay(420L)
+                    pikuStoryGrow.snapTo(0f)
+                    if (retainedPikuStory == retained) {
+                        retainedPikuStory = null
+                    }
+                }
+                // Preempt (OTP/call/payment/capsule), swap,
+                // unplug, dismiss: instant, no shrink
+                // delaying the new surface.
+                else -> {
+                    pikuStoryGrow.snapTo(0f)
+                    retainedPikuStory = null
+                }
+            }
+        }
+    }
+    // Alert colours (v4.2.62) for the shown surface: shell
+    // base, arc and glow all read this one resolved value.
+    val shownGroup = when {
+        shownCapsule != null ->
+            AlertColours.groupForCapsule(shownCapsule.event)
+        shownCard != null -> AlertColours.groupForCard(shownCard)
+        else -> null
+    }
+    val resolvedShown = rememberAlertColours(shownGroup)
     // Incoming-call breathing: width +4dp sine 1600ms, ringing only
     // (§11 sole loop-on-pill exception; stops on answer/decline
     // because the answer action leaves the card).
@@ -1333,88 +2963,72 @@ private fun IslandRoot() {
             ActionMatch.classify(it.label, it.semanticAction) ==
                 ActionMatch.Kind.ANSWER
         } && !expandedTarget
-    // v4.2.26: infinite transition exists ONLY while ringing.
-    // Before, it ran forever and breathPhase was read in
-    // composition, recomposing IslandRoot every frame always.
-    val breathPhase = if (ringing) {
+    // Opt Fix 2: infinite transition composed only while ringing
+    // (it previously ran its frame clock for every activity,
+    // including screen-off).
+    val ringingAlpha = if (ringing && !motion.reducedMotion) {
         val breathTransition =
             androidx.compose.animation.core.rememberInfiniteTransition(
                 label = "callBreath"
             )
-        val phase by breathTransition.animateFloat(
+        val breathPhase by breathTransition.animateFloat(
             initialValue = 0f, targetValue = (2 * Math.PI).toFloat(),
-            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                animation = tween(
-                    1600,
-                    easing = androidx.compose.animation.core.LinearEasing
+            animationSpec = androidx.compose.animation.core
+                .infiniteRepeatable(
+                    animation = tween(
+                        1600,
+                        easing = androidx.compose.animation.core
+                            .LinearEasing
+                    ),
+                    repeatMode = androidx.compose.animation.core
+                        .RepeatMode.Restart
                 ),
-                repeatMode = androidx.compose.animation.core.RepeatMode.Restart
-            ),
             label = "breathPhase"
         )
-        phase
-    } else 0f
-    // Ringing emphasis is outline alpha only — pill width never
-    // breathes (FIX424-PILL-SIZE §5.1, uniform token).
-    val ringingAlpha = if (ringing) {
+        // Ringing emphasis is outline alpha only — pill width
+        // never breathes (FIX424-PILL-SIZE §5.1, uniform token).
         0.65f + 0.35f * (0.5f + 0.5f * kotlin.math.sin(breathPhase))
     } else 1f
-    val grownPillWidthDp = PillTransitionLogic.pillWidthDp(
-        widthProgress.value, pillWidthDp
-    )
     // Capsule measured motion: arrival bounce (width +9.5% peak
     // ~350ms, settle 550ms, height +3%), 700ms clockwise arc,
     // 530ms counter-clockwise undraw. Clocks key on the capsule
     // identity, so capsule->capsule restarts arc + bounce.
+    // Holder form (v4.2.43): elapsed clocks are read only in
+    // layout/draw lambdas and effects, so capsule bounce/arc
+    // frames no longer recompose IslandRoot.
     val capsuleIdentity = if (shownCapsule != null) shown?.id else null
-    var capsuleElapsedMs by remember { mutableLongStateOf(0L) }
+    val capsuleElapsedMsState = remember { mutableLongStateOf(0L) }
     LaunchedEffect(capsuleIdentity) {
-        capsuleElapsedMs = 0L
+        capsuleElapsedMsState.longValue = 0L
         if (capsuleIdentity != null) {
             // Arc (700ms) is the longest overlay-clock consumer;
             // stop ticking once it and the bounce have landed.
             val start = withFrameMillis { it }
-            while (capsuleElapsedMs < 800L) {
-                withFrameMillis { capsuleElapsedMs = it - start }
+            while (capsuleElapsedMsState.longValue < 800L) {
+                withFrameMillis {
+                    capsuleElapsedMsState.longValue = it - start
+                }
             }
         }
     }
-    var capsuleExitElapsedMs by remember { mutableLongStateOf(0L) }
+    val capsuleExitElapsedMsState = remember { mutableLongStateOf(0L) }
     LaunchedEffect(state.capsulePhase, capsuleIdentity) {
-        capsuleExitElapsedMs = 0L
+        capsuleExitElapsedMsState.longValue = 0L
         if (state.capsulePhase == CapsulePhase.DISAPPEARING &&
             capsuleIdentity != null
         ) {
             val start = withFrameMillis { it }
-            while (capsuleExitElapsedMs < 1_000L) {
-                withFrameMillis { capsuleExitElapsedMs = it - start }
+            while (capsuleExitElapsedMsState.longValue < 1_000L) {
+                withFrameMillis {
+                    capsuleExitElapsedMsState.longValue = it - start
+                }
             }
         }
     }
-    val capsuleBounce = shownCapsule != null && !expandedTarget
-    val capsuleWidthDp = when {
-        !capsuleBounce -> grownPillWidthDp
-        shownCapsule?.event == CapsuleEvent.APP_UPDATED &&
-            capsuleElapsedMs <
-            CapsulePolishLogic.UPDATE_APPEAR_MS ->
-            // Dot -> half shell -> bounce (celebration appear).
-            CapsulePolishLogic.updateShellWidthDp(
-                capsuleElapsedMs, pillWidthDp,
-                AnimTokens.PILL_MIN_WIDTH_DP
-            ) * CapsulePolishLogic.widthScale(capsuleElapsedMs)
-        else -> grownPillWidthDp *
-            CapsulePolishLogic.widthScale(capsuleElapsedMs)
-    }
-    val capsuleHeightDp = if (capsuleBounce) {
-        pillHeightDp *
-            CapsulePolishLogic.heightScale(capsuleElapsedMs)
-    } else pillHeightDp
+    val capsuleBounce = shownCapsule != null &&
+        !expandedTarget && retainedPikuStory == null
     val pillTopDp = IslandGeometry.pillTopDp(
         cutout.centreYD, pillHeightDp, effectiveCalib.vertical, statusBarDp
-    )
-    val baseCentreX = IslandGeometry.pillCentreXD(
-        effectiveCalib.alignment, screenWidthDp, pillWidthDp,
-        cutout.centreXD, 0f
     )
     val cutoutRects = when {
         cutout.rectsDp.isNotEmpty() -> cutout.rectsDp
@@ -1425,35 +3039,142 @@ private fun IslandRoot() {
             )
         )
     }
-    val pillLayout = PillCutoutLogic.layout(
-        pillWidthDp = pillWidthDp,
-        pillHeightDp = pillHeightDp,
-        pillLeftScreenDp = baseCentreX - pillWidthDp / 2f,
-        pillTopScreenDp = pillTopDp,
-        cutoutsScreenDp = cutoutRects,
-        requestedShiftDp = effectiveCalib.horizontal
-    )
-    LaunchedEffect(pillLayout.clamped, effectiveCalib.horizontal) {
-        if (pillLayout.clamped) {
-            DiagLog.log(
-                DiagLog.WINDOW,
-                "calibClamp req=${effectiveCalib.horizontal} " +
-                    "eff=${pillLayout.effectiveShiftDp}"
+    // Slow-input geometry helpers. Fast inputs (pill width,
+    // width progress, capsule clocks) are passed in by callers
+    // running in layout/draw/effect/pill-child phases.
+    fun pillLayoutFor(pillWidth: Float): PillCutoutLogic.Layout {
+        val baseCentreX = IslandGeometry.pillCentreXD(
+            effectiveCalib.alignment, screenWidthDp, pillWidth,
+            cutout.centreXD, 0f
+        )
+        return PillCutoutLogic.layout(
+            pillWidthDp = pillWidth,
+            pillHeightDp = pillHeightDp,
+            pillLeftScreenDp = baseCentreX - pillWidth / 2f,
+            pillTopScreenDp = pillTopDp,
+            cutoutsScreenDp = cutoutRects,
+            requestedShiftDp = effectiveCalib.horizontal
+        )
+    }
+    fun centreXFor(pillWidth: Float, capsuleWidth: Float): Float {
+        val baseCentreX = IslandGeometry.pillCentreXD(
+            effectiveCalib.alignment, screenWidthDp, pillWidth,
+            cutout.centreXD, 0f
+        )
+        val clampWidthDp = maxOf(pillWidth, capsuleWidth)
+        return (baseCentreX +
+            pillLayoutFor(pillWidth).effectiveShiftDp)
+            .coerceIn(
+                clampWidthDp / 2f + 4f,
+                screenWidthDp - clampWidthDp / 2f - 4f
+            )
+    }
+    // v4.2.57 story surface active (quick capsule or live
+    // preview strip, pet on): recording expanded geometry.
+    fun storyCapsuleActive(): Boolean =
+        Prefs.petEnabled && shownCapsule != null && !expandedTarget
+    fun storyStripActive(): Boolean =
+        Prefs.petEnabled && state.previewStripCardId != null
+    fun storyTopDp(): Float = StoryGeometry457.topDp(
+        statusBarDp, cutout.bottomDp)
+    // Runtime-inset cutout width for the notch strip
+    // clearance zones (0 = none confirmed).
+    val cutoutWidthDp = cutoutRects
+        .maxOfOrNull { it.right - it.left } ?: 0f
+    /** Arrival target for a placement at current
+     *  geometry inputs (read in layout/effect phases). */
+    fun pikuTarget(
+        placement: PetPlacement
+    ): PetPlacementGeometry.Target =
+        PetPlacementGeometry.target(
+            placement = placement,
+            screenWidthDp = screenWidthDp,
+            pillWidthDp = pillWidthState.value,
+            pillHeightDp = pillHeightDp,
+            pillTopDp = pillTopDp,
+            pillCentreXD = centreXFor(
+                pillWidthState.value, pillWidthState.value),
+            cutoutCentreXD = cutout.centreXD,
+            storyTopDp = storyTopDp(),
+            cutoutWidthDp = cutoutWidthDp)
+    fun currentCapsuleSize(): MorphGeometry.CapsuleSize {
+        // Piku story: lerp the live pill/capsule base
+        // (grow-in, takeover waist, capsule exit all keep
+        // working underneath) to the full story strip.
+        // Grow 0 = exact collapsed pill; grow 1 = strip.
+        if (retainedPikuStory != null) {
+            val grow = pikuStoryGrow.value.coerceIn(0f, 1f)
+            if (grow > 0.001f) {
+                val base = MorphGeometry.capsuleSize(
+                    widthProgress = widthProgress.value,
+                    pillWidthDp = pillWidthState.value,
+                    pillHeightDp = pillHeightDp,
+                    capsuleBounce = capsuleBounce,
+                    appUpdated = shownCapsule?.event ==
+                        CapsuleEvent.APP_UPDATED,
+                    capsuleElapsedMs =
+                        capsuleElapsedMsState.longValue
+                )
+                val target = pikuTarget(
+                    retainedPikuStory!!.placement)
+                val targetW = target.widthDp
+                val targetH = target.heightDp
+                return MorphGeometry.CapsuleSize(
+                    widthDp = base.widthDp +
+                        (targetW - base.widthDp) * grow,
+                    heightDp = base.heightDp +
+                        (targetH - base.heightDp) * grow
+                )
+            }
+        }
+        if (storyCapsuleActive()) {
+            val grow = widthProgress.value.coerceIn(0f, 1f)
+            val targetW = StoryGeometry457.widthDp(screenWidthDp)
+            return MorphGeometry.CapsuleSize(
+                widthDp = pillWidthState.value +
+                    (targetW - pillWidthState.value) * grow,
+                heightDp = pillHeightDp +
+                    (StoryGeometry457.HEIGHT_DP -
+                        pillHeightDp) * grow
             )
         }
-    }
-    val clampWidthDp = maxOf(pillWidthDp, capsuleWidthDp)
-    val centreX = (baseCentreX + pillLayout.effectiveShiftDp)
-        .coerceIn(
-            clampWidthDp / 2f + 4f,
-            screenWidthDp - clampWidthDp / 2f - 4f
+        return MorphGeometry.capsuleSize(
+            widthProgress = widthProgress.value,
+            pillWidthDp = pillWidthState.value,
+            pillHeightDp = pillHeightDp,
+            capsuleBounce = capsuleBounce,
+            appUpdated = shownCapsule?.event ==
+                CapsuleEvent.APP_UPDATED,
+            capsuleElapsedMs = capsuleElapsedMsState.longValue
         )
-
+    }
+    LaunchedEffect(
+        effectiveCalib.horizontal, effectiveCalib.alignment,
+        screenWidthDp, cutout, pillTopDp, pillHeightDp
+    ) {
+        // Same clamp log as before, driven by snapshotFlow over
+        // the pill-width glide instead of a composition read.
+        snapshotFlow { pillLayoutFor(pillWidthState.value).clamped }
+            .collect { clamped ->
+                if (clamped) {
+                    DiagLog.log(
+                        DiagLog.WINDOW,
+                        "calibClamp req=${effectiveCalib.horizontal} " +
+                            "eff=${pillLayoutFor(pillWidthState.value)
+                                .effectiveShiftDp}"
+                    )
+                }
+            }
+    }
     val expandedWidthDp = IslandGeometry.expandedWidthDp(screenWidthDp)
-    val expandedTopDp = IslandGeometry.expandedTopDp(
+    val baseExpandedTopDp = IslandGeometry.expandedTopDp(
         effectiveCalib.expandedBelowStatus, statusBarDp, cutout.bottomDp,
         effectiveCalib.vertical, pillTopDp
     )
+    // Live story strip sits at recording top exactly:
+    // max(status, cutout) + 8, whatever calibration says.
+    val expandedTopDp = if (storyStripActive()) storyTopDp()
+    else baseExpandedTopDp
     val ordered = state.orderedCards
     // Mid-stack add/remove (study §4): a card removed by the system
     // while expanded exits 200ms instead of popping; swipe-dismissed
@@ -1501,6 +3222,11 @@ private fun IslandRoot() {
                 System.currentTimeMillis() - IslandState.lastDismissedAtMs < 1500L
             val removed = prev.withIndex().filter { (_, card) ->
                 card.id !in nowIds &&
+                    // HUD swap (toolbox->scanner): no exiting
+                    // ghost — it flashed as a black shadow
+                    // strip below the scanner (v4.2.34).
+                    card.type != CardType.TOOLBOX &&
+                    card.type != CardType.SCANNER &&
                     !(dismissedRecent && card.id == IslandState.lastDismissedId) &&
                     exitingCards.none { it.first.id == card.id }
             }.map { (index, card) ->
@@ -1533,12 +3259,18 @@ private fun IslandRoot() {
     }
     // Content height includes exiting ghosts + bottom pad so the
     // last card can scroll fully into view (FIX424-STACK-SCROLL).
+    val soleStoryStrip = displayCards.size == 1 &&
+        storyStripActive() &&
+        displayCards[0].first.id == state.previewStripCardId
     val contentHeightDp = if (displayCards.isEmpty()) 155f else {
         displayCards.sumOf { (card, condensed, _) ->
             cardHeightDp(card, condensed)
         }.toFloat() +
             IslandGeometry.STACK_GAP_DP * (displayCards.size - 1) +
-            StackScrollLogic.CONTENT_BOTTOM_PAD_DP
+            // Sole story strip is exactly 88dp: no 14dp
+            // black tail under the recording-size surface.
+            if (soleStoryStrip) 0f
+            else StackScrollLogic.CONTENT_BOTTOM_PAD_DP
     }
     val targetExpandedHeight = StackScrollLogic.viewportDp(
         contentHeightDp, screenHeightDp, expandedTopDp
@@ -1554,19 +3286,67 @@ private fun IslandRoot() {
     LaunchedEffect(expandedTarget) {
         if (expandedTarget && !wasExpandedForScroll) {
             stackScrollState.scrollTo(0)
+            // Log after layout (audit item 7): maxValue is the
+            // Int.MAX_VALUE pre-layout sentinel at expand time.
+            val cardsAtExpand = ordered.size
+            val contentAtExpand = contentHeightDp.toInt()
+            val viewportAtExpand = targetExpandedHeight.toInt()
+            kotlinx.coroutines.delay(60L)
             DiagLog.log(
                 DiagLog.STATE,
-                "stackScroll expand cards=${ordered.size} " +
-                    "contentDp=${contentHeightDp.toInt()} " +
-                    "viewportDp=${targetExpandedHeight.toInt()} " +
-                    "maxScroll=${stackScrollState.maxValue}"
+                "stackScroll expand cards=$cardsAtExpand " +
+                    "contentDp=$contentAtExpand " +
+                    "viewportDp=$viewportAtExpand " +
+                    "maxScroll=" +
+                    PillTapLogic.stackMaxForDiag(
+                        stackScrollState.maxValue)
             )
         }
         wasExpandedForScroll = expandedTarget
     }
+    // Arriving pill while toolbox sheet open: glide stack to
+    // it (toolbox preserved above, scroll back returns).
+    // When it leaves, glide back to the toolbox.
+    var prevSheetCardIds by remember {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+    LaunchedEffect(ordered.map { it.id }, state.sheet) {
+        val ids = ordered.map { it.id }.toSet()
+        if (state.sheet != null && expandedTarget) {
+            val arrived = ordered.firstOrNull {
+                it.type != state.sheet &&
+                    it.id !in prevSheetCardIds &&
+                    prevSheetCardIds.isNotEmpty()
+            }
+            if (arrived != null) {
+                val idx = ordered.indexOf(arrived)
+                val offsetDp = ordered.take(idx).sumOf {
+                    cardHeightDp(it, condensed = false)
+                } + IslandGeometry.STACK_GAP_DP * idx
+                stackScope.launch {
+                    stackScrollState.animateScrollTo(
+                        with(density) { offsetDp.dp.roundToPx() },
+                        motion.scrollGlide.spec()
+                    )
+                }
+                DiagLog.log(
+                    DiagLog.STATE,
+                    "sheetStack arrive scrollTo idx=$idx")
+            } else if (ordered.none { it.type != state.sheet } &&
+                stackScrollState.value > 0
+            ) {
+                stackScope.launch {
+                    stackScrollState.animateScrollTo(
+                        0, motion.scrollGlide.spec())
+                }
+            }
+        }
+        prevSheetCardIds = ids
+    }
     LaunchedEffect(stackScrollState.isScrollInProgress) {
         if (!stackScrollState.isScrollInProgress &&
-            stackScrollState.maxValue > 0
+            PillTapLogic.stackScrollEndLoggable(
+                stackScrollState.maxValue)
         ) {
             DiagLog.log(
                 DiagLog.STATE,
@@ -1587,14 +3367,11 @@ private fun IslandRoot() {
         if (!expandedTarget) IslandState.setRevealed(null)
     }
     // Stack height animates when cards arrive/leave while expanded
-    val expandedHeightDp by animateFloatAsState(
+    val expandedHeightState = animateFloatAsState(
         targetValue = targetExpandedHeight,
         // Add rides 260ms; remove 240ms starting 40ms after the
         // exit begins (§4). Reorder glides on the same tween.
-        animationSpec = spring(
-            dampingRatio = 0.90f, stiffness = 340f,
-            visibilityThreshold = 0.5f
-        ),
+        animationSpec = motion.stackHeight.spec(0.5f),
         label = "stackHeight"
     )
 
@@ -1612,30 +3389,131 @@ private fun IslandRoot() {
         }
         (kotlin.math.sin(burnTick * 1.7f) * level).toFloat()
     } else 0f
-    val burnOffsetDp by animateFloatAsState(
+    val burnOffsetState = animateFloatAsState(
         targetValue = burnTarget,
-        animationSpec = tween(650, easing = LinearOutSlowIn),
+        animationSpec = tween(
+            if (motion.reducedMotion) 1 else 650,
+            easing = LinearOutSlowIn
+        ),
         label = "burnIn"
     )
 
-    val t = MorphMath.geometryT(s)
-    val widthDp = MorphMath.lerp(capsuleWidthDp, expandedWidthDp, t)
-    val heightDp = MorphMath.lerp(capsuleHeightDp, expandedHeightDp, t)
-    val topDp = MorphMath.lerp(
-        pillTopDp - (capsuleHeightDp - pillHeightDp) / 2f,
-        expandedTopDp, t
-    )
-    val radiusDp = MorphMath.lerp(capsuleHeightDp / 2f, IslandGeometry.CARD_RADIUS_DP, t)
     val replying = state.replyCardId != null
-    // Inline-reply glide (§11): card glides 300ms to above the
-    // keyboard instead of teleporting via imePadding; IME height
-    // changes re-target the same tween. Dismiss reverses via the
-    // morph back to the pill position.
-    val imeBottomDp = with(density) {
-        WindowInsets.ime.getBottom(density).toDp().value
+    // Inline-reply glide (§11): card glides to above the
+    // keyboard instead of teleporting via imePadding.
+    // v4.2.32 pin-typing freeze: reading the raw IME inset
+    // here recomposed this whole root on every keyboard
+    // animation frame, and each frame restarted a 300ms
+    // tween, so the glide (and typing) stuttered for
+    // seconds. Quantise the inset via derivedStateOf (root
+    // recomposes only per 16dp step) and retarget a spring,
+    // which keeps velocity instead of restarting.
+    val imeInsets = WindowInsets.ime
+    val imeBottomDp by remember(density, imeInsets) {
+        derivedStateOf {
+            val raw = with(density) {
+                imeInsets.getBottom(density).toDp().value
+            }
+            (raw / 16f).toInt() * 16f
+        }
     }
     val replyTopDp = remember { Animatable(0f) }
-    var replyGlideActive by remember { mutableStateOf(false) }
+    val replyGlideActiveState = remember { mutableStateOf(false) }
+    var replyGlideActive by replyGlideActiveState
+    // Frame evaluator for layout/draw lambdas: reads every fast
+    // holder at call time, so the calling phase (layout, layer
+    // or draw) is invalidated per frame, never Composition.
+    // Slow inputs are captured from this composition; when one
+    // changes IslandRoot recomposes and new lambdas replace old.
+    fun currentFrame(): MorphGeometry.Frame {
+        val capsule = currentCapsuleSize()
+        val pillWidth = pillWidthState.value
+        val capsuleExitAlpha = if (
+            shownCapsule != null &&
+            state.capsulePhase == CapsulePhase.DISAPPEARING &&
+            (shownCapsule.event != CapsuleEvent.APP_UPDATED ||
+                Prefs.petEnabled)
+        ) {
+            CapsulePolishLogic.exitContentAlphaAt(
+                capsuleExitElapsedMsState.longValue
+            )
+        } else 1f
+        val story = storyCapsuleActive() ||
+            storyStripActive() || pikuStorySurfaceVisible
+        val grow = if (retainedPikuStory != null) {
+            pikuStoryGrow.value.coerceIn(0f, 1f)
+        } else widthProgress.value.coerceIn(0f, 1f)
+        val pikuPlacement = retainedPikuStory?.placement
+        val pikuTgt = pikuPlacement?.let { pikuTarget(it) }
+        // Collapsed shell never moves: burn/shift stay.
+        val driftFactor = if (pikuPlacement ==
+            PetPlacement.COLLAPSED) 1f else 1f - grow
+        return MorphGeometry.frame(
+            s = progress.value,
+            expanding = expandingState.value,
+            capsuleWidthDp = capsule.widthDp,
+            capsuleHeightDp = capsule.heightDp,
+            expandedWidthDp = expandedWidthDp,
+            expandedHeightDp = expandedHeightState.value,
+            pillTopDp = pillTopDp,
+            pillHeightDp = pillHeightDp,
+            expandedTopDp = expandedTopDp,
+            // Story surface centred: equal side margins,
+            // burn-in drift never pushes an edge off-screen.
+            // Piku story centre lerps pill-centre -> screen
+            // centre with the grow (no jump at either end);
+            // old story surfaces keep their exact centre.
+            centreX = when {
+                retainedPikuStory != null -> {
+                    val pillCentre =
+                        centreXFor(pillWidth, capsule.widthDp)
+                    pillCentre +
+                        ((pikuTgt?.centreXD
+                            ?: screenWidthDp / 2f) -
+                            pillCentre) * grow
+                }
+                story -> screenWidthDp / 2f
+                else -> centreXFor(pillWidth, capsule.widthDp)
+            },
+            screenWidthDp = screenWidthDp,
+            burnOffsetDp = if (retainedPikuStory != null) {
+                burnOffsetState.value * driftFactor
+            } else if (story) 0f
+            else burnOffsetState.value,
+            centreShiftDp = if (retainedPikuStory != null) {
+                centreShiftDp.value * driftFactor
+            } else if (story) 0f
+            else centreShiftDp.value,
+            replyActive = replying || replyGlideActiveState.value,
+            replyTopDp = replyTopDp.value,
+            pureBlack = resolvedShown.pureBlack,
+            pillContentFactor = pillContentFactor.value,
+            capsuleExitAlpha = capsuleExitAlpha,
+            waistEnabled = !motion.reducedMotion,
+            capsuleTopDp = when {
+                retainedPikuStory != null ->
+                    pillTopDp +
+                        ((pikuTgt?.topDp ?: storyTopDp()) -
+                            pillTopDp) * grow
+                storyCapsuleActive() ->
+                    pillTopDp + (storyTopDp() - pillTopDp) * grow
+                else -> null
+            },
+            capsuleRadiusDp = when {
+                retainedPikuStory != null -> {
+                    val targetRadius = pikuTgt?.radiusDp
+                        ?: PikuPetLogic.STORY_RADIUS_DP
+                    pillHeightDp / 2f +
+                        (targetRadius - pillHeightDp / 2f) * grow
+                }
+                storyCapsuleActive() ->
+                    pillHeightDp / 2f +
+                        (StoryGeometry457.RADIUS_DP -
+                            pillHeightDp / 2f) * grow
+                else -> null
+            }
+        )
+    }
     LaunchedEffect(replying) {
         if (replying) {
             // Fresh entry starts at resting top; re-entry mid
@@ -1649,40 +3527,169 @@ private fun IslandRoot() {
             // morph owns the motion — hand straight back to it.
             if (expandedTarget) {
                 replyTopDp.animateTo(
-                    expandedTopDp, tween(260, easing = FastOutSlowIn)
+                    expandedTopDp, motion.replyGlide.spec(0.5f)
                 )
             }
             replyGlideActive = false
         }
     }
-    LaunchedEffect(replying, imeBottomDp, heightDp) {
+    // Frame height deliberately not a key: it changes every
+    // morph frame and restarted the glide each time. The
+    // spring target refreshes on inset steps / reply toggle,
+    // reading the current frame height inside the effect.
+    LaunchedEffect(replying, imeBottomDp) {
         if (replying) {
-            val target = (screenHeightDp - imeBottomDp - heightDp - 12f)
+            // Settled target height, not the mid-animation
+            // frame height (v4.2.76 half-cut HUD bug).
+            val target = (screenHeightDp - imeBottomDp -
+                targetExpandedHeight - 12f)
                 .coerceAtLeast(expandedTopDp)
-            replyTopDp.animateTo(target, tween(300, easing = FastOutSlowIn))
+            replyTopDp.animateTo(
+                target, motion.replyGlide.spec(0.5f)
+            )
         }
     }
-    val effectiveTopDp = if (replying || replyGlideActive) {
-        replyTopDp.value
-    } else topDp
-    val effectiveLeftDp = if (replying || replyGlideActive) {
-        (screenWidthDp - widthDp) / 2f
-    } else {
-        centreX - widthDp / 2f +
-            (burnOffsetDp + centreShiftDp.value) *
-            (1f - t.coerceIn(0f, 1f))
+    // Touch geometry follows pill centre/width via snapshotFlow
+    // (effect phase), including capsule bounce/grow centre
+    // shifts, instead of recomposing on every geometry frame.
+    LaunchedEffect(
+        pillTopDp, pillHeightDp, effectiveCalib.alignment,
+        effectiveCalib.horizontal, screenWidthDp, cutout,
+        capsuleBounce, shownCapsule?.event, expandedTarget,
+        state.previewStripCardId, statusBarDp,
+        state.pikuStoryCardId, state.pikuStoryCapsuleId
+    ) {
+        // Quantised to 2dp buckets: touch-window relayout
+        // follows the pill in steps, not per animation frame
+        // (spec jank fix); final bucket lands on the token.
+        // Story surface: touch rect = visible strip exactly.
+        snapshotFlow {
+            val capsule = currentCapsuleSize()
+            val centre = centreXFor(
+                pillWidthState.value, capsule.widthDp
+            )
+            fun q(v: Float) = (v * 2f).roundToInt() / 2f
+            when {
+                // Piku arrival: touch rect = placement
+                // target exactly (collapsed = pill rect
+                // with normal drag margin), so tap/swipe
+                // work on the visible shell.
+                pikuStoryActive -> {
+                    val placement =
+                        retainedPikuStory?.placement
+                            ?: PetPlacementGeometry.effective(
+                                Prefs.pikuPetPlacement,
+                                state.pikuStoryAlertId)
+                    if (placement ==
+                        PetPlacement.COLLAPSED) {
+                        listOf(
+                            q(centre), q(pillTopDp),
+                            q(pillWidthState.value),
+                            q(pillHeightDp), 0f)
+                    } else {
+                        val t = pikuTarget(placement)
+                        listOf(
+                            q(t.centreXD), q(t.topDp),
+                            q(t.widthDp), q(t.heightDp), 1f)
+                    }
+                }
+                storyCapsuleActive() -> listOf(
+                    q(screenWidthDp / 2f), q(storyTopDp()),
+                    q(StoryGeometry457.widthDp(screenWidthDp)),
+                    StoryGeometry457.HEIGHT_DP.toFloat(), 1f)
+                storyStripActive() -> listOf(
+                    q(screenWidthDp / 2f), q(storyTopDp()),
+                    q(StoryGeometry457.widthDp(screenWidthDp)),
+                    StoryGeometry457.HEIGHT_DP.toFloat(), 1f)
+                else -> listOf(
+                    q(centre), q(pillTopDp),
+                    q(pillWidthState.value), q(pillHeightDp), 0f)
+            }
+        }.distinctUntilChanged().collect { g ->
+            OverlayController.updateTouchGeometry(
+                g[0], g[1], g[2], g[3], exact = g[4] > 0f
+            )
+        }
     }
-    val leftDp = effectiveLeftDp
-    LaunchedEffect(centreX, pillTopDp, pillWidthDp, pillHeightDp) {
-        OverlayController.updateTouchGeometry(centreX, pillTopDp, pillWidthDp, pillHeightDp)
+    // Visual-window dim/blur follow quantised progress via
+    // snapshotFlow: same quantisation and values as the old
+    // LaunchedEffect(expandedTarget, quantiseProgress(s), replying),
+    // without recomposing IslandRoot per quantised step.
+    // Dim/blur ONLY (audit item 1): touch must never ride this
+    // 5%-bucket flow — its 0 bucket spans raw progress up to
+    // 0.025, past the 0.02 touch threshold, and
+    // distinctUntilChanged then suppresses the re-enable.
+    LaunchedEffect(expandedTarget, replying) {
+        snapshotFlow {
+            (progress.value.coerceIn(0f, 1f) * 20f)
+                .roundToInt() / 20f
+        }.distinctUntilChanged().collect { quantised ->
+            OverlayController.updateVisualWindow(
+                expandedIn = expandedTarget,
+                progress = quantised,
+                replying = replying
+            )
+        }
     }
-    LaunchedEffect(expandedTarget, MorphMath.quantiseProgress(s), replying) {
-        OverlayController.updateVisualWindow(
-            expandedIn = expandedTarget,
-            progress = s,
-            replying = replying
-        )
-        OverlayController.setTouchEnabled(!(expandedTarget || s > 0.02f))
+    // Pill touch follows its own BOOLEAN flow (audit item 1):
+    // the boolean flips exactly at the raw-progress threshold
+    // crossing, so a collapse through 0.03 -> 0.024 -> 0.01 -> 0
+    // always ends with touch enabled, whatever frame timing
+    // the quantised dim flow happened to collect on.
+    LaunchedEffect(expandedTarget) {
+        snapshotFlow {
+            PillTapLogic.touchEnabled(expandedTarget, progress.value)
+        }.distinctUntilChanged().collect { enabled ->
+            OverlayController.setTouchEnabled(
+                enabled,
+                reason = "morph-boolean",
+                progress = progress.value
+            )
+        }
+    }
+    // Morph re-drive (audit item 4): if the expand animateTo
+    // was cancelled without a target change, expandedTarget
+    // stays true with progress ~0 — rendering collapsed, visual
+    // window touchable, taps eaten by the outside-tap layer.
+    // The keyed morph effect cannot restart (target unchanged),
+    // so watch the stuck boolean and re-drive once it has
+    // clearly outlived a normal expand (~305ms settle).
+    LaunchedEffect(expandedTarget, state.masterEnabled, state.gateHidden) {
+        if (!expandedTarget || !state.masterEnabled ||
+            state.gateHidden
+        ) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            progress.value <= PillTapLogic.PROGRESS_TOUCH_THRESHOLD
+        }.distinctUntilChanged().collect { stuckLow ->
+            if (!stuckLow) return@collect
+            kotlinx.coroutines.delay(650L)
+            val stNow = IslandState.state.value
+            val stillTarget = stNow.expanded &&
+                (stNow.cards.isNotEmpty() || stNow.sheet != null) &&
+                stNow.masterEnabled && !stNow.gateHidden
+            if (stillTarget &&
+                progress.value <= PillTapLogic.PROGRESS_TOUCH_THRESHOLD
+            ) {
+                DiagLog.log(DiagLog.WINDOW,
+                    "pillTapDiag morph-redrive expanded=true " +
+                        "sheet=${stNow.sheet} " +
+                        "cards=${stNow.cards.size} " +
+                        "progressBucket=" +
+                        PillTapLogic.progressBucket(progress.value))
+                try {
+                    progress.animateTo(1f, motion.expand.spec())
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    // Interrupted by a retarget (collapse): the
+                    // collector lives on; a real effect
+                    // cancellation still propagates.
+                    if (!kotlinx.coroutines.currentCoroutineContext()
+                            .isActive
+                    ) throw e
+                }
+            }
+        }
     }
 
     val shortcutsArmed = Prefs.singleTapEnabled || Prefs.longPressEnabled
@@ -1690,7 +3697,7 @@ private fun IslandRoot() {
         Box(Modifier.size(1.dp))
         return
     }
-    if (shown == null &&
+    if (shown == null && state.glowSummonAtMs == 0L &&
         (!state.masterEnabled || idle ||
             (!state.hasActivity && !shortcutsArmed))
     ) {
@@ -1701,10 +3708,9 @@ private fun IslandRoot() {
         return
     }
 
-    val contentAlpha = MorphMath.contentAlpha(s, expanding)
     // Drag affordance: content dips to 0.55 at swap threshold (§5).
-    val dragThresholdDp = maxOf(pillWidthDp * 0.22f, 14f)
-    // Drag dip computed in layer phase (see pill graphicsLayer).
+    // Drag dip + threshold computed in layer phase (see pill
+    // graphicsLayer); pill width is read there, not in composition.
     val dragDip: () -> Float = {
         if (expandedTarget) 1f else {
             PillTransitionLogic.dragContentAlpha(
@@ -1712,23 +3718,10 @@ private fun IslandRoot() {
                     OverlayController.dragOffsetPx.floatValue
                         .toDp().value
                 },
-                dragThresholdDp
+                maxOf(pillWidthState.value * 0.22f, 14f)
             )
         }
     }
-    val capsuleExitAlpha = if (
-        shownCapsule != null &&
-        state.capsulePhase == CapsulePhase.DISAPPEARING &&
-        shownCapsule.event != CapsuleEvent.APP_UPDATED
-    ) {
-        CapsulePolishLogic.exitContentAlphaAt(capsuleExitElapsedMs)
-    } else 1f
-    val pillAlpha = MorphMath.pillAlpha(s) *
-        pillContentFactor.value * capsuleExitAlpha *
-        if (PillCutoutLogic.contentVisibleAtWidth(capsuleWidthDp)) {
-            1f
-        } else 0f
-    val shellAlpha = (1f - contentAlpha).coerceIn(0f, 1f)
     // Shell surface = top card's colour (§3): media artwork mid-tone,
     // charging liquid deep band, sports navy, voice brown, else card
     // bg. Collapsed pill stays pure black; tint rides shellTintAlpha.
@@ -1745,10 +3738,18 @@ private fun IslandRoot() {
                     .createScaledBitmap(art, 12, 12, true)
                 val pixels = IntArray(12 * 12)
                 small.getPixels(pixels, 0, 12, 0, 0, 12, 12)
-                Color(
-                    MediaArtLogic.bandColours(
-                        pixels, playing = topCard.isPlaying
-                    )[1]
+                // Neutralised: raw art mid-tone bled a
+                // red shadow/glow around the pill
+                // (YouTube art). Darken toward black so
+                // the shell reads as clean neutral.
+                androidx.compose.ui.graphics.lerp(
+                    Color(
+                        MediaArtLogic.bandColours(
+                            pixels,
+                            playing = topCard.isPlaying
+                        )[1]
+                    ),
+                    Color.Black, 0.68f
                 )
             } catch (e: Exception) {
                 Tokens.MediaLayer2
@@ -1764,8 +3765,6 @@ private fun IslandRoot() {
         CardType.VOICE -> Color(0xFF19110B)
         else -> Tokens.CardBg
     }
-    val shellTintAlpha = MorphMath.shellTintAlpha(s) * shellAlpha
-
     Box(Modifier.fillMaxSize()) {
         // Outside-tap collapse layer (only reachable while expanded:
         // collapsed visual window is NOT_TOUCHABLE)
@@ -1782,9 +3781,28 @@ private fun IslandRoot() {
                                 DiagLog.STATE,
                                 "liveReveal close reason=tapElsewhere"
                             )
-                        } else if (state.sheet != null) {
-                            IslandState.collapseSheet()
+                        } else if (state.sheet != null ||
+                            state.currentType == CardType.TOOLBOX ||
+                            state.currentType == CardType.SCANNER
+                        ) {
+                            // Toolbox/HUD outside tap: confirm
+                            // popup, never direct close. Popup
+                            // outside tap = No/stay (guard).
+                            ToolboxCloseGuard.requestClose {
+                                if (state.currentType ==
+                                    CardType.SCANNER) {
+                                    ScannerHub.close()
+                                } else {
+                                    OverlayController
+                                        .requestTextInputDismiss(
+                                            "outside-tap-close")
+                                    IslandState.collapseSheet()
+                                }
+                            }
                         } else {
+                            OverlayController
+                                .requestTextInputDismiss(
+                                    "outside-tap-collapse")
                             IslandState.setExpanded(false)
                         }
                     }
@@ -1792,26 +3810,60 @@ private fun IslandRoot() {
             )
         }
 
-        val dragScale = 1f - t.coerceIn(0f, 1f)
+        // Shell geometry in layout/layer phases only (v4.2.43):
+        // offset + size are Modifier.layout/offset lambdas, and
+        // shadow/clip are graphicsLayer lambdas mirroring exactly
+        // what Modifier.shadow + Modifier.clip did with the same
+        // elevation/shape/colours. Morph frames relayout/redraw
+        // the shell without recomposing IslandRoot or the stack.
         val stackModifier = Modifier.offset {
-            // Drag read in layout phase only: no recomposition
-            // per pointer move (v4.2.22 shake fix).
+            // Drag + frame read in layout phase only: no
+            // recomposition per pointer move or morph frame
+            // (v4.2.22 shake fix, extended to the morph).
+            val frame = currentFrame()
             IntOffset(
-                with(density) { leftDp.dp.roundToPx() } +
+                with(density) { frame.leftDp.dp.roundToPx() } +
                     (OverlayController.dragOffsetPx.floatValue *
-                        dragScale).toInt(),
-                with(density) { effectiveTopDp.dp.roundToPx() }
+                        frame.dragScale).toInt(),
+                with(density) { frame.effectiveTopDp.dp.roundToPx() }
             )
         }
         Box(
             stackModifier
-                .size(widthDp.dp, heightDp.dp)
-                .shadow(
-                    if (Prefs.pureBlackIsland) 0.dp else
-                        MorphMath.lerp(6f, 12f, t.coerceIn(0f, 1f)).dp,
-                    RoundedCornerShape(radiusDp.dp)
-                )
-                .clip(RoundedCornerShape(radiusDp.dp))
+                .layout { measurable, constraints ->
+                    val frame = currentFrame()
+                    val wPx = frame.widthDp.dp.roundToPx().coerceIn(
+                        constraints.minWidth, constraints.maxWidth
+                    )
+                    val hPx = frame.heightDp.dp.roundToPx().coerceIn(
+                        constraints.minHeight, constraints.maxHeight
+                    )
+                    val placeable = measurable.measure(
+                        constraints.copy(
+                            minWidth = wPx, maxWidth = wPx,
+                            minHeight = hPx, maxHeight = hPx
+                        )
+                    )
+                    layout(wPx, hPx) { placeable.placeRelative(0, 0) }
+                }
+                .graphicsLayer {
+                    val frame = currentFrame()
+                    shadowElevation =
+                        frame.shadowElevationDp.dp.toPx()
+                    shape = RoundedCornerShape(frame.radiusDp.dp)
+                    // Clean neutral shadow, never tinted
+                    // by media art / accent.
+                    ambientShadowColor = Color.Black
+                        .copy(alpha = 0.55f)
+                    spotShadowColor = Color.Black
+                        .copy(alpha = 0.55f)
+                }
+                .graphicsLayer {
+                    clip = true
+                    shape = RoundedCornerShape(
+                        currentFrame().radiusDp.dp
+                    )
+                }
             // No shell tap-consume (v4.2.2 P0 gesture stack): it sat
             // between the window and every card button. Outside-tap
             // collapse is the sibling layer; shell gaps are card
@@ -1820,7 +3872,7 @@ private fun IslandRoot() {
             // Morph shell: centred on the pill throughout, coloured like
             // the top card (Expressive collapse is a dark-green shrink),
             // fades out as card content fades in. No offset shell.
-            if (shellAlpha > 0.01f) {
+            if (shellVisible) {
                 // Opaque black base (collapsed pill pure black,
                 // charging polish untouched), then the top card's
                 // surface tint inside the growing shell before any
@@ -1828,37 +3880,100 @@ private fun IslandRoot() {
                 // whole; content crossfades over it.
                 Box(
                     Modifier.fillMaxSize()
-                        .background(Color.Black.copy(alpha = shellAlpha))
+                        .graphicsLayer {
+                            alpha = currentFrame().shellAlpha
+                        }
+                        // Resolved alert bg (pure black /
+                        // accent / Material You); Default
+                        // keeps the black pill exactly.
+                        .background(resolvedShown.bg ?: Color.Black)
                 )
-                if (shellTintAlpha > 0.01f) {
+                if (shellTintVisible && resolvedShown.isDefault) {
                     Box(
-                        Modifier.fillMaxSize().background(
-                            shellSurface.copy(alpha = shellTintAlpha)
-                        )
+                        Modifier.fillMaxSize()
+                            .graphicsLayer {
+                                alpha = currentFrame().shellTintAlpha
+                            }
+                            .background(shellSurface)
                     )
                 }
             }
             // Expanded stack content (final size, clipped by morphing shell)
-            if (contentAlpha > 0.01f && displayCards.isNotEmpty()) {
+            if (contentVisible && displayCards.isNotEmpty()) {
                 Column(
-                    Modifier.size(expandedWidthDp.dp, expandedHeightDp.dp)
-                        .alpha(contentAlpha)
+                    Modifier
+                        .layout { measurable, constraints ->
+                            // Stack height glide read in layout
+                            // phase: card add/remove height
+                            // animation no longer recomposes root.
+                            val wPx = expandedWidthDp.dp.roundToPx()
+                                .coerceIn(
+                                    constraints.minWidth,
+                                    constraints.maxWidth
+                                )
+                            val hPx = expandedHeightState.value.dp
+                                .roundToPx().coerceIn(
+                                    constraints.minHeight,
+                                    constraints.maxHeight
+                                )
+                            val placeable = measurable.measure(
+                                constraints.copy(
+                                    minWidth = wPx, maxWidth = wPx,
+                                    minHeight = hPx, maxHeight = hPx
+                                )
+                            )
+                            layout(wPx, hPx) {
+                                placeable.placeRelative(0, 0)
+                            }
+                        }
+                        .graphicsLayer {
+                            alpha = currentFrame().contentAlpha
+                            // Content blur matched to the
+                            // alpha window (spec: incoming
+                            // blur 8->0 as it lands; none
+                            // under reduced motion). Layer
+                            // phase only, transient morph.
+                            val blurDp = if (
+                                motion.reducedMotion ||
+                                Build.VERSION.SDK_INT < 31
+                            ) {
+                                0f
+                            } else {
+                                IslandMotion.contentBlurDp(
+                                    progress.value
+                                )
+                            }
+                            renderEffect = if (blurDp > 0.5f) {
+                                val r = blurDp.dp.toPx()
+                                androidx.compose.ui.graphics
+                                    .BlurEffect(
+                                        r, r,
+                                        androidx.compose.ui.graphics
+                                            .TileMode.Decal
+                                    )
+                            } else {
+                                null
+                            }
+                        }
                         .verticalScroll(
                             stackScrollState,
-                            enabled = expandedTarget && s >= 0.99f &&
-                                state.sheet == null &&
-                                state.replyCardId == null &&
-                                !CardDragState.dragging
+                            // Sheet open must not freeze stack:
+                            // arriving pill stays reachable.
+                            enabled = SheetStackLogic
+                                .stackScrollEnabled(
+                                    expandedTarget, morphAt99,
+                                    state.replyCardId != null,
+                                    CardDragState.dragging)
                         )
                 ) {
                     displayCards.forEachIndexed { index, (card, condensed, isExiting) ->
                         key(card.id) {
                             val isNewCard = card.id !in knownIds &&
-                                expandedTarget && s > 0.9f && !isExiting
+                                expandedTarget && morphPast90 && !isExiting
                             val prevIndex = prevIndexMap[card.id]
                             val indexChanged = prevIndex != null &&
                                 prevIndex != index && expandedTarget &&
-                                s > 0.9f && !isNewCard && !isExiting
+                                morphPast90 && !isNewCard && !isExiting
                             val enter = remember(card.id) { Animatable(0f) }
                             LaunchedEffect(expandedTarget, card.id) {
                                 when {
@@ -1866,22 +3981,22 @@ private fun IslandRoot() {
                                     expandedTarget && index == 0 &&
                                         !isNewCard -> enter.snapTo(1f)
                                     expandedTarget -> {
-                                        enter.snapTo(0f)
+                                        // Snap only on expand
+                                        // stagger (shell morph
+                                        // covers it); a card
+                                        // arriving mid-stack
+                                        // keeps its velocity.
+                                        if (!isNewCard) {
+                                            enter.snapTo(0f)
+                                        }
                                         kotlinx.coroutines.delay(
-                                            if (isNewCard) {
-                                                StackAnimLogic.addDelayMs(index)
-                                            } else {
-                                                StackAnimLogic.enterDelayMs(index)
-                                            }
+                                            motion.enterDelayMs(
+                                                index, isNewCard
+                                            )
                                         )
                                         enter.animateTo(
                                             1f,
-                                            spring(
-                                                dampingRatio = 0.86f,
-                                                stiffness = 320f,
-                                                visibilityThreshold =
-                                                    0.001f
-                                            )
+                                            motion.cardEnter.spec()
                                         )
                                     }
                                     else -> enter.snapTo(1f)
@@ -1906,7 +4021,7 @@ private fun IslandRoot() {
                                     )
                                     reorderOffsetPx.animateTo(
                                         0f,
-                                        tween(260, easing = FastOutSlowIn)
+                                        motion.reorder.spec(0.5f)
                                     )
                                 }
                                 prevIndexMap[card.id] = index
@@ -1926,7 +4041,7 @@ private fun IslandRoot() {
                                     condensedAlpha.snapTo(0.35f)
                                     condensedAlpha.animateTo(
                                         1f,
-                                        tween(180, easing = FastOutSlowIn)
+                                        motion.condensedFade.spec()
                                     )
                                 }
                             }
@@ -1936,42 +4051,61 @@ private fun IslandRoot() {
                             LaunchedEffect(isExiting, card.id) {
                                 if (isExiting) {
                                     exitFraction.animateTo(
-                                        0f,
-                                        spring(
-                                            dampingRatio = 0.92f,
-                                            stiffness = 460f,
-                                            visibilityThreshold = 0.001f
-                                        )
+                                        0f, motion.cardExit.spec()
                                     )
                                     exitingCards = exitingCards.filterNot {
                                         it.first.id == card.id
                                     }
                                 }
                             }
-                            val collapseA = StackAnimLogic.collapseAlpha(
-                                s, index, displayCards.size
-                            )
-                            val cardAlpha = when {
-                                isExiting -> exitFraction.value
-                                expanding -> enter.value
-                                index == 0 -> 1f
-                                else -> collapseA
-                            } * condensedAlpha.value
-                            val riseDp = when {
-                                isExiting -> StackAnimLogic
-                                    .collapseRiseDp(exitFraction.value)
-                                expanding -> (1f - enter.value) * 18f
-                                index == 0 -> 0f
-                                else -> StackAnimLogic
-                                    .collapseRiseDp(collapseA)
+                            // Per-card morph/enter/exit values as
+                            // lambdas (v4.2.43): SwipeDismissCard
+                            // evaluates them in its graphicsLayer/
+                            // layout phase, so card enter, exit,
+                            // reorder, condensed crossfade and
+                            // collapse alpha frames never recompose
+                            // the stack. Formulas unchanged.
+                            fun collapseA(): Float =
+                                StackAnimLogic.collapseAlpha(
+                                    progress.value, index,
+                                    displayCards.size
+                                )
+                            val cardAlpha: () -> Float = {
+                                when {
+                                    isExiting -> exitFraction.value
+                                    expandingState.value ->
+                                        enter.value.coerceAtMost(1f)
+                                    index == 0 -> 1f
+                                    else -> collapseA()
+                                } * condensedAlpha.value
                             }
-                            val scaleY = when {
-                                isExiting -> StackAnimLogic
-                                    .collapseScaleY(exitFraction.value)
-                                expanding -> 0.97f + 0.03f * enter.value
-                                index == 0 -> 1f
-                                else -> StackAnimLogic
-                                    .collapseScaleY(collapseA)
+                            val risePx: () -> Float = {
+                                val riseDp = when {
+                                    isExiting -> StackAnimLogic
+                                        .collapseRiseDp(
+                                            exitFraction.value
+                                        )
+                                    expandingState.value ->
+                                        (1f - enter.value) * 18f
+                                    index == 0 -> 0f
+                                    else -> StackAnimLogic
+                                        .collapseRiseDp(collapseA())
+                                }
+                                with(density) { riseDp.dp.toPx() } +
+                                    reorderOffsetPx.value
+                            }
+                            val scaleY: () -> Float = {
+                                when {
+                                    isExiting -> StackAnimLogic
+                                        .collapseScaleY(
+                                            exitFraction.value
+                                        )
+                                    expandingState.value ->
+                                        0.97f + 0.03f * enter.value
+                                    index == 0 -> 1f
+                                    else -> StackAnimLogic
+                                        .collapseScaleY(collapseA())
+                                }
                             }
                             val dismissMode = SwipeDismissLogic.dismissMode(
                                 hasSbnKey = card.extra["sbnKey"] != null,
@@ -1988,17 +4122,26 @@ private fun IslandRoot() {
                                 index = index,
                                 condensed = condensed,
                                 cardAlpha = cardAlpha,
-                                risePx = with(density) {
-                                    riseDp.dp.toPx()
-                                } + reorderOffsetPx.value,
+                                risePx = risePx,
                                 scaleY = scaleY,
-                                heightFraction = if (isExiting) {
-                                    exitFraction.value
-                                } else 1f,
+                                heightFraction = {
+                                    if (isExiting) {
+                                        exitFraction.value
+                                    } else 1f
+                                },
                                 cardWidthDp = expandedWidthDp,
-                                dragEnabled = expandedTarget && s >= 0.99f &&
-                                    state.sheet == null && !isExiting &&
-                                    state.replyCardId != card.id,
+                                // v4.2.64: QR card gets NO drag
+                                // modifier at all — the NONE
+                                // branch still rubber-banded it,
+                                // which was the shake.
+                                dragEnabled = card.type !=
+                                    CardType.MYQR &&
+                                    SheetStackLogic.cardDragEnabled(
+                                        expandedTarget, morphAt99,
+                                        state.sheet != null,
+                                        card.type == state.sheet,
+                                        isExiting,
+                                        state.replyCardId == card.id),
                                 mode = dismissMode,
                                 gesture = CardGestureLogic.gestureFor(
                                     typeKey = card.type.key,
@@ -2021,23 +4164,20 @@ private fun IslandRoot() {
                                             card.extra["status"] ?: ""
                                         )
                                 ),
+                                motion = motion,
                                 isLastCard = ordered.size == 1,
                                 onBringToTop = {
                                     IslandState.bringToTopId(card.id)
                                     stackScope.launch {
                                         stackScrollState.animateScrollTo(
-                                            0,
-                                            tween(
-                                                260,
-                                                easing = FastOutSlowIn
-                                            )
+                                            0, motion.scrollGlide.spec()
                                         )
                                     }
                                 }
                             )
                         }
                     }
-                    Spacer(
+                    if (!soleStoryStrip) Spacer(
                         Modifier.height(
                             StackScrollLogic.CONTENT_BOTTOM_PAD_DP.dp
                         )
@@ -2045,38 +4185,86 @@ private fun IslandRoot() {
                 }
             }
             // Scroll indicator + bottom fade (never touchable).
-            if (contentAlpha > 0.01f && stackScrollable &&
+            // Thumb geometry/alpha read scroll state in layout/
+            // layer phases (v4.2.43): scrolling no longer
+            // recomposes IslandRoot per scroll frame. Only the
+            // at-bottom boolean (derivedStateOf) and the
+            // scroll-in-progress boolean flip composition.
+            if (contentVisible && stackScrollable &&
                 expandedTarget
             ) {
-                val indicator = StackScrollLogic.indicator(
-                    contentHeightDp, targetExpandedHeight,
-                    stackScrollState.value, stackScrollState.maxValue
-                )
-                val indicatorAlpha by animateFloatAsState(
+                val indicatorAlphaState = animateFloatAsState(
                     targetValue = if (
                         stackScrollState.isScrollInProgress
                     ) 1f else 0.55f,
-                    animationSpec = tween(300, easing = FastOutSlowIn),
+                    animationSpec = motion.indicatorFade.spec(),
                     label = "scrollIndicator"
                 )
-                if (indicator != null) {
-                    Box(
-                        Modifier.align(Alignment.TopEnd)
-                            .padding(end = 5.dp)
-                            .offset(y = indicator.thumbTopDp.dp)
-                            .size(3.dp, indicator.thumbHeightDp.dp)
-                            .clip(RoundedCornerShape(1.5.dp))
-                            .background(
-                                Color.White.copy(
-                                    alpha = 0.35f * indicatorAlpha
-                                )
+                Box(
+                    Modifier.align(Alignment.TopEnd)
+                        .padding(end = 5.dp)
+                        .layout { measurable, constraints ->
+                            val indicator = StackScrollLogic.indicator(
+                                contentHeightDp, targetExpandedHeight,
+                                stackScrollState.value,
+                                stackScrollState.maxValue
                             )
-                            .clearAndSetSemantics {}
-                    )
+                            if (indicator == null) {
+                                layout(0, 0) {}
+                            } else {
+                                val wPx = 3.dp.roundToPx().coerceIn(
+                                    constraints.minWidth,
+                                    constraints.maxWidth
+                                )
+                                val hPx = indicator.thumbHeightDp.dp
+                                    .roundToPx().coerceIn(
+                                        constraints.minHeight,
+                                        constraints.maxHeight
+                                    )
+                                val placeable = measurable.measure(
+                                    constraints.copy(
+                                        minWidth = wPx, maxWidth = wPx,
+                                        minHeight = hPx, maxHeight = hPx
+                                    )
+                                )
+                                layout(wPx, hPx) {
+                                    placeable.placeRelative(
+                                        0,
+                                        indicator.thumbTopDp.dp
+                                            .roundToPx()
+                                    )
+                                }
+                            }
+                        }
+                        .clip(RoundedCornerShape(1.5.dp))
+                        .graphicsLayer {
+                            alpha = indicatorAlphaState.value
+                        }
+                        .background(
+                            when {
+                                resolvedShown.pureBlack ->
+                                    Color.White.copy(alpha = 0.18f)
+                                resolvedShown.accent != null ->
+                                    resolvedShown.accent!!
+                                        .copy(alpha = 0.55f)
+                                else ->
+                                    Color.White.copy(alpha = 0.35f)
+                            }
+                        )
+                        .clearAndSetSemantics {}
+                )
+                val atBottom by remember(stackScrollState) {
+                    derivedStateOf {
+                        // Sentinel-safe (audit item 7): the
+                        // pre-layout Int.MAX_VALUE max previously
+                        // read as "not at bottom" and showed a
+                        // spurious bottom fade.
+                        PillTapLogic.stackAtBottom(
+                            stackScrollState.value,
+                            stackScrollState.maxValue
+                        )
+                    }
                 }
-                val atBottom = stackScrollState.maxValue > 0 &&
-                    stackScrollState.value >=
-                    stackScrollState.maxValue - 2
                 if (!atBottom) {
                     Box(
                         Modifier.align(Alignment.BottomCenter)
@@ -2086,7 +4274,7 @@ private fun IslandRoot() {
                                     .verticalGradient(
                                         listOf(
                                             Color.Transparent,
-                                            Tokens.CardBg.copy(alpha = 0.55f)
+                                            (resolvedShown.bg ?: if (resolvedShown.pureBlack) Color.Black else Tokens.CardBg).copy(alpha = 0.55f)
                                         )
                                     )
                             )
@@ -2096,51 +4284,168 @@ private fun IslandRoot() {
             }
             // Pill content layer, centred at pill size inside the
             // shell; shown snapshot lags state during sequences.
-            if (shown != null && s < 0.3f) {
+            if (shown != null && pillLayerVisible) {
                 // Capsule content composes from arrival (alpha
                 // gates visibility) so its celebration/rotation
                 // clock aligns with the shell arc + bounce.
-                if (pillAlpha > 0.01f || shownCapsule != null) {
+                // Visibility is a derived boolean: composition
+                // flips once at the alpha threshold, while the
+                // alpha value itself rides the graphicsLayer.
+                val pillContentVisible by remember(
+                    shownCapsule, state.capsulePhase, expandedTarget
+                ) {
+                    derivedStateOf {
+                        shownCapsule != null ||
+                            currentFrame().pillAlpha > 0.01f
+                    }
+                }
+                if (pillContentVisible) {
                     Box(
                         Modifier.align(Alignment.TopCenter)
-                            .requiredSize(
-                                capsuleWidthDp.dp, capsuleHeightDp.dp
-                            )
-                            .graphicsLayer {
-                                alpha = pillAlpha * dragDip()
-                            }
-                    ) {
-                        when {
-                            shownCapsule != null -> AnimatedContent(
-                                targetState = shownCapsule,
-                                transitionSpec = {
-                                    fadeIn(
-                                        tween(160, easing = FastOutSlowIn)
-                                    ) togetherWith fadeOut(
-                                        tween(160, easing = FastOutSlowIn)
-                                    )
-                                },
-                                // Identity key: capsule->capsule
-                                // (even same event) restarts
-                                // content, arc and bounce.
-                                contentKey = {
-                                    it.event.name + ":" +
-                                        it.postedAtElapsed
-                                },
-                                label = "capsuleCrossfade"
-                            ) { capsule ->
-                                // Content crossfades while the
-                                // shell bounces / arc redraws.
-                                Box(Modifier.fillMaxSize()) {
-                                    CapsuleContent(
-                                        capsule,
-                                        growProgress = widthProgress.value,
-                                        layout = pillLayout
-                                    )
+                            .layout { measurable, _ ->
+                                // requiredSize semantics: exact
+                                // capsule size, read in layout
+                                // phase from the frame holders.
+                                val capsule = currentCapsuleSize()
+                                val wPx = capsule.widthDp.dp
+                                    .roundToPx()
+                                val hPx = capsule.heightDp.dp
+                                    .roundToPx()
+                                val placeable = measurable.measure(
+                                    androidx.compose.ui.unit.Constraints
+                                        .fixed(wPx, hPx)
+                                )
+                                layout(wPx, hPx) {
+                                    placeable.placeRelative(0, 0)
                                 }
                             }
-                            shownCard != null -> PillContent(shownCard, pillLayout)
-                            else -> Box(Modifier.fillMaxSize())
+                            .graphicsLayer {
+                                alpha = currentFrame().pillAlpha *
+                                    dragDip()
+                            }
+                    ) {
+                        PillContentLayer(
+                            shownCard = shownCard,
+                            shownCapsule = shownCapsule,
+                            pillWidthState = pillWidthState,
+                            widthProgress = widthProgress,
+                            pillHeightDp = pillHeightDp,
+                            pillTopDp = pillTopDp,
+                            screenWidthDp = screenWidthDp,
+                            alignment = effectiveCalib.alignment,
+                            cutoutCentreXD = cutout.centreXD,
+                            cutoutRects = cutoutRects,
+                            horizontalShiftDp =
+                                effectiveCalib.horizontal,
+                            motion = motion
+                        )
+                        // Piku story surface at final strip
+                        // geometry, clip-revealed by the
+                        // morphing shell; alpha rides the
+                        // grow so shrink crossfades into
+                        // the collapsed pill face beneath.
+                        retainedPikuStory?.let { story ->
+                            val storySpec = PetStoryRegistry
+                                .spec(story.alertId)
+                                ?.takeIf { it.isReady }
+                            val storyLabel =
+                                if (!story.isCapsule &&
+                                    shownCard?.id ==
+                                        story.hostId &&
+                                    storySpec != null
+                                ) PetStoryRegistry.labelFor(
+                                    shownCard, storySpec)
+                                else story.label
+                            // Download crate follows the
+                            // real percent while strip is up.
+                            val scrubFraction =
+                                if (storySpec?.alertId ==
+                                    "progress_indication" &&
+                                    shownCard?.id ==
+                                    story.hostId)
+                                    shownCard.percent
+                                        .coerceIn(0, 99) / 100f
+                                else null
+                            Box(
+                                Modifier.fillMaxSize()
+                                    .layout { measurable, c ->
+                                        val t = pikuTarget(
+                                            story.placement)
+                                        val wPx = t.widthDp
+                                            .dp.roundToPx()
+                                        val hPx = t.heightDp
+                                            .dp.roundToPx()
+                                        val placeable =
+                                            measurable.measure(
+                                                androidx.compose
+                                                    .ui.unit
+                                                    .Constraints
+                                                    .fixed(wPx, hPx))
+                                        layout(
+                                            c.maxWidth,
+                                            c.maxHeight) {
+                                            placeable
+                                                .placeRelative(
+                                                    (c.maxWidth -
+                                                        wPx) / 2,
+                                                    (c.maxHeight -
+                                                        hPx) / 2)
+                                        }
+                                    }
+                                    .graphicsLayer {
+                                        alpha =
+                                            pikuStoryGrow.value
+                                                .coerceIn(0f, 1f) *
+                                                if (shown?.id ==
+                                                    story.hostId
+                                                ) 1f else 0f
+                                    }
+                            ) {
+                                key(
+                                    story.hostId,
+                                    story.startedAtElapsedMs
+                                ) {
+                                    PikuStorySurface(
+                                        storyLabel,
+                                        Modifier.fillMaxSize(),
+                                        spec = storySpec
+                                            ?: PetStoryRegistry
+                                                .spec("charging")!!,
+                                        scrubFraction =
+                                            scrubFraction,
+                                        placement =
+                                            story.placement,
+                                        albumBitmap =
+                                            shownCard?.artBitmap
+                                                ?: shownCard
+                                                    ?.iconBitmap,
+                                        cutoutWidthDp =
+                                            cutoutWidthDp,
+                                        cutoutDeadLeftRelDp =
+                                            run {
+                                                val tgt = pikuTarget(
+                                                    story.placement)
+                                                val rect =
+                                                    cutoutRects
+                                                        .minByOrNull {
+                                                            kotlin.math.abs(
+                                                                (it.left +
+                                                                    it.right) /
+                                                                    2f -
+                                                                    (cutout.centreXD
+                                                                        ?: 0f))
+                                                        }
+                                                rect?.let {
+                                                    it.left -
+                                                        PetPlacementGeometry
+                                                            .NOTCH_CLEARANCE_DP -
+                                                        (tgt.centreXD -
+                                                            tgt.widthDp /
+                                                                2f)
+                                                }
+                                            })
+                                }
+                            }
                         }
                     }
                 }
@@ -2169,6 +4474,10 @@ private fun IslandRoot() {
                     // One outline envelope (FIX424-PILL-SIZE §5.2):
                     // every pill full perimeter, charging percent.
                     val arcFraction = when {
+                        // Story strip: clean recording surface,
+                        // no perimeter arc around 384x68.
+                        retainedPikuStory != null -> 0f
+                        shownCapsule != null && Prefs.petEnabled -> 0f
                         shownCapsule != null ->
                             PillOutlineLogic.forCapsule(
                                 shownCapsule.event.name
@@ -2186,7 +4495,11 @@ private fun IslandRoot() {
                     var sweepFrom by remember { androidx.compose.runtime.mutableStateOf<Color?>(null) }
                     val sweep = remember { Animatable(1f) }
                     LaunchedEffect(bandTint) {
-                        if (bandTint != null && shownTint != null && bandTint != shownTint) {
+                        if (motion.reducedMotion) {
+                            shownTint = bandTint
+                            sweepFrom = null
+                            sweep.snapTo(1f)
+                        } else if (bandTint != null && shownTint != null && bandTint != shownTint) {
                             sweepFrom = shownTint
                             sweep.snapTo(0f)
                             sweep.animateTo(
@@ -2199,43 +4512,71 @@ private fun IslandRoot() {
                             shownTint = bandTint
                         }
                     }
+                    // Alert colours: pure black suppresses
+                    // outline/glow except semantic arcs
+                    // (charging band, call, recording, OTP /
+                    // payment status, low-battery red);
+                    // accent/Material You recolours the arc.
                     val arcColor = when {
                         shownCapsule != null -> {
                             val ev = shownCapsule.event
-                            if (CapsuleVisualLogic.isOff(ev.name)) {
-                                Color(
-                                    CapsulePolishLogic
-                                        .OFF_OUTLINE_ARGB
-                                )
-                            } else ev.color
+                            when {
+                                CapsuleVisualLogic
+                                    .isLowBattery(ev.name) -> ev.color
+                                resolvedShown.pureBlack ->
+                                    Color.Transparent
+                                resolvedShown.accent != null ->
+                                    resolvedShown.accent!!
+                                CapsuleVisualLogic.isOff(ev.name) ->
+                                    Color(
+                                        CapsulePolishLogic
+                                            .OFF_OUTLINE_ARGB
+                                    )
+                                else -> ev.color
+                            }
                         }
                         isChargingPill -> bandTint!!
                         isCallPill ->
                             Color(0xFF34C759).copy(alpha = ringingAlpha)
-                        shownCard?.type == CardType.GRAVL -> shownCard.accent
-                        shownCard?.type == CardType.PROGRESS ->
-                            Tokens.ProgressCyan
                         shownCard?.type == CardType.SCREEN_RECORDING ->
                             Tokens.RecordingRed
                         shownCard?.type == CardType.VOICE ->
                             Color(0xFFFD3D55)
+                        shownCard?.type == CardType.OTP ->
+                            Color(0xFFFFB040)
+                        shownCard?.type == CardType.PAYMENT ->
+                            Color(0xFF30D158)
+                        resolvedShown.pureBlack ->
+                            Color.Transparent
+                        resolvedShown.accent != null ->
+                            resolvedShown.accent!!
+                        shownCard?.type == CardType.GRAVL -> shownCard.accent
+                        shownCard?.type == CardType.PROGRESS ->
+                            Tokens.ProgressCyan
                         shownCard?.type == CardType.NAVIGATION ->
                             Color(0xFF3B82F6)
                         shownCard?.type == CardType.CLOCK &&
                             shownCard.extra["kind"] == "timer" ->
                             Color(0xFF64B5F6)
+                        shownCard?.type == CardType.LIVE_UPDATE ->
+                            shownCard.accent
                         shownCard != null ->
-                            Color.White.copy(alpha = 0.25f)
+                            Color(PureBlackLogic.neutralOutlineArgb(
+                                resolvedShown.pureBlack))
                         else -> Color.Transparent
                     }
-                    val tweenedArcColor by animateColorAsState(
+                    val tweenedArcColorState = animateColorAsState(
                         targetValue = arcColor,
-                        animationSpec = tween(240, easing = FastOutSlowIn),
+                        animationSpec = motion.arcColourFade.specColor(),
                         label = "outlineColour"
                     )
-                    val animatedArcColor = if (shownCapsule != null) {
-                        arcColor
-                    } else tweenedArcColor
+                    // Colour tween read in draw phase only.
+                    val arcColorNow: () -> Color =
+                        if (shownCapsule != null) {
+                            { arcColor }
+                        } else {
+                            { tweenedArcColorState.value }
+                        }
                     // Capsule arc is clock-driven (measured
                     // keyframes; capsule->capsule restarts it).
                     // Charging arc snaps on appear, tweens 850ms
@@ -2251,6 +4592,12 @@ private fun IslandRoot() {
                     }
                     LaunchedEffect(shown?.id, arcFraction, isChargingPill) {
                         val identity = shown?.id
+                        if (motion.reducedMotion) {
+                            arcAnim.snapTo(arcFraction)
+                            arcIdentity = identity
+                            arcPrevFraction = arcFraction
+                            return@LaunchedEffect
+                        }
                         when {
                             shownCapsule != null -> {
                                 // Clock-driven below; keep the
@@ -2305,78 +4652,154 @@ private fun IslandRoot() {
                         arcIdentity = identity
                         arcPrevFraction = arcFraction
                     }
-                    val animatedArc = if (shownCapsule != null) {
-                        if (state.capsulePhase ==
-                            CapsulePhase.DISAPPEARING
-                        ) {
-                            CapsulePolishLogic.exitArcFractionAt(
-                                capsuleExitElapsedMs
-                            )
+                    // Arc fraction evaluated in draw phase:
+                    // capsule clocks / arc tween frames redraw
+                    // the outline without recomposing the root.
+                    val arcFractionNow: () -> Float =
+                        if (shownCapsule != null) {
+                            {
+                                if (state.capsulePhase ==
+                                    CapsulePhase.DISAPPEARING
+                                ) {
+                                    CapsulePolishLogic
+                                        .exitArcFractionAt(
+                                            capsuleExitElapsedMsState
+                                                .longValue
+                                        )
+                                } else {
+                                    CapsulePolishLogic.arcFractionAt(
+                                        capsuleElapsedMsState.longValue
+                                    )
+                                }
+                            }
                         } else {
-                            CapsulePolishLogic.arcFractionAt(
-                                capsuleElapsedMs
-                            )
+                            { arcAnim.value }
                         }
-                    } else arcAnim.value
-                    // Energy-flow phase: 3.2s Linear loop, charging
-                    // only (v4.2.26: was an always-running infinite
-                    // transition for every pill type).
-                    val flowPhase = if (isChargingPill) {
-                        val flowTransition = androidx.compose.animation.core
-                            .rememberInfiniteTransition(label = "energyFlow")
-                        val phase by flowTransition.animateFloat(
+                    // Energy-flow phase: 3.2s Linear loop, composed
+                    // only while the charging pill is visible
+                    // (opt Fix 2); phase seeded from the clock so
+                    // expand/collapse never jumps the comet.
+                    // Pill layer gate already implies progress
+                    // < 0.3 here, so the charging check alone
+                    // preserves when this clock is composed.
+                    // Phase is read in draw phase only.
+                    val flowPhaseNow: () -> Float =
+                        if (isChargingPill &&
+                            !motion.reducedMotion) {
+                        val flowTransition = androidx.compose
+                            .animation.core.rememberInfiniteTransition(
+                                label = "energyFlow"
+                            )
+                        val phaseState = flowTransition.animateFloat(
                             initialValue = 0f, targetValue = 1f,
-                            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                                animation = tween(
-                                    3200,
-                                    easing = androidx.compose.animation.core.LinearEasing
+                            animationSpec = androidx.compose.animation
+                                .core.infiniteRepeatable(
+                                    animation = tween(
+                                        3200,
+                                        easing = androidx.compose
+                                            .animation.core.LinearEasing
+                                    ),
+                                    repeatMode = androidx.compose
+                                        .animation.core.RepeatMode.Restart
                                 ),
-                                repeatMode = androidx.compose.animation.core.RepeatMode.Restart
-                            ),
                             label = "flowPhase"
                         )
-                        phase
-                    } else 0f
-                    // v4.2.26: stadium paths/measures cached per
-                    // size+inset; segment paths reuse one scratch.
-                    val outlineCache = remember { StadiumOutlineCache() }
+                        ({ phaseState.value })
+                    } else {
+                        ({
+                            (android.os.SystemClock.uptimeMillis() %
+                                3200L) / 3200f
+                        })
+                    }
+                    // Opt Fix 7: outline Canvas leaves composition
+                    // once expanded (alpha was 0 there); arc state
+                    // above stays composed for seamless collapse.
+                    // Opt Fix 1: stadium path + measure cached per
+                    // (size, stroke); one scratch segment path
+                    // reused. Pixel-identical geometry.
+                    val outlineCache = remember {
+                        mutableMapOf<String, Pair<Path, PathMeasure>>()
+                    }
+                    val scratchSeg = remember { Path() }
                     if (arcFraction > 0f) {
                         Canvas(
                             Modifier.align(Alignment.TopCenter)
-                                .requiredSize(
-                                    capsuleWidthDp.dp,
-                                    capsuleHeightDp.dp
-                                )
+                                .layout { measurable, _ ->
+                                    val capsule = currentCapsuleSize()
+                                    val wPx = capsule.widthDp.dp
+                                        .roundToPx()
+                                    val hPx = capsule.heightDp.dp
+                                        .roundToPx()
+                                    val placeable = measurable.measure(
+                                        androidx.compose.ui.unit
+                                            .Constraints.fixed(wPx, hPx)
+                                    )
+                                    layout(wPx, hPx) {
+                                        placeable.placeRelative(0, 0)
+                                    }
+                                }
                                 .graphicsLayer {
-                                    alpha = MorphMath.pillAlpha(s) *
-                                        dragDip()
+                                    alpha = MorphMath.pillAlpha(
+                                        progress.value
+                                    ) * dragDip()
                                 }
                         ) {
+                            val animatedArc = arcFractionNow()
+                            val animatedArcColor = arcColorNow()
+                            val flowPhase = flowPhaseNow()
                             val inset = PillOutlineLogic.INSET_DP.dp.toPx()
-                            val measure = outlineCache.measure(size, inset)
+                            fun cachedMeasure(
+                                insetPx: Float
+                            ): PathMeasure {
+                                val key = "${size.width.toInt()}x" +
+                                    "${size.height.toInt()}:" +
+                                    insetPx.toInt()
+                                outlineCache[key]?.let {
+                                    return it.second
+                                }
+                                if (outlineCache.size > 24) {
+                                    outlineCache.clear()
+                                }
+                                val path = stadiumPerimeterPath(
+                                    size, insetPx
+                                )
+                                val m = PathMeasure()
+                                m.setPath(path, false)
+                                outlineCache[key] = path to m
+                                return m
+                            }
+                            val measure = cachedMeasure(inset)
                             val length = measure.length
                             val filled = length * animatedArc.coerceIn(0f, 1f)
-                            // Scratch path reused: drawPath consumes
-                            // it synchronously before the next call.
-                            fun segment(from: Float, to: Float): Path =
-                                outlineCache.segment(
-                                    measure, from, to
+                            fun segment(from: Float, to: Float): Path {
+                                scratchSeg.rewind()
+                                if (to > from) measure.getSegment(
+                                    from.coerceAtLeast(0f),
+                                    to.coerceAtMost(length),
+                                    scratchSeg, true
                                 )
+                                return scratchSeg
+                            }
                             // Envelope layers: inset per stroke so
                             // every outer extent is 2dp from edge.
                             fun layerSegment(
                                 strokeDp: Float, fromFrac: Float,
                                 toFrac: Float
                             ): Path {
-                                val m = outlineCache.measure(
-                                    size,
+                                val m = cachedMeasure(
                                     PillOutlineLogic
-                                        .insetForStroke(strokeDp).dp.toPx()
+                                        .insetForStroke(strokeDp)
+                                        .dp.toPx()
                                 )
-                                return outlineCache.segment(
-                                    m, m.length * fromFrac,
-                                    m.length * toFrac
+                                scratchSeg.rewind()
+                                val from = m.length * fromFrac
+                                val to = m.length * toFrac
+                                if (to > from) m.getSegment(
+                                    from.coerceAtLeast(0f),
+                                    to.coerceAtMost(m.length),
+                                    scratchSeg, true
                                 )
+                                return scratchSeg
                             }
                             val arcFrac = animatedArc.coerceIn(0f, 1f)
                             if (isChargingPill) {
@@ -2427,9 +4850,7 @@ private fun IslandRoot() {
                                     )
                                     val head = -comet + flowPhase * (filled + comet)
                                     val passes = COMET_PASSES
-                                    // 14 segments: envelope is smooth,
-                                    // 32 was pure allocation/draw cost.
-                                    val segments = 14
+                                    val segments = 32
                                     for (i in 0 until segments) {
                                         val f0 = i.toFloat() / segments
                                         val f1 = (i + 1).toFloat() / segments
@@ -2525,51 +4946,212 @@ private fun IslandRoot() {
                 }
             }
         }
+        // Four-finger summon glow: full-screen edge aurora
+        // above everything, never touchable (visual window
+        // flags govern touch; this layer has no pointer input).
+        // v4.2.49 Moment celebrations via MomentHub hook.
+        val moment by MomentHub.current.collectAsState()
+        LaunchedEffect(Unit) {
+            MyQrBoost.boost.collect { on ->
+                OverlayController.applyMyQrBoost(on)
+            }
+        }
+        moment?.let { m ->
+            MomentCelebrationOverlay(
+                m, onDismiss = { MomentHub.dismiss() })
+        }
+        if (state.glowSummonAtMs > 0L) {
+            GlowSummon(state.glowSummonAtMs)
+        }
     }
 }
-
-
-
-/** Comet glow passes: strokeDp, alphaScale, whiteLerp. */
-private val COMET_PASSES = listOf(
-    Triple(8f, 0.14f, 0.84f),
-    Triple(5.2f, 0.30f, 0.93f),
-    Triple(3.2f, 0.62f, 0.97f),
-    Triple(0.8f, 1.0f, 0.99f)
-)
 
 /**
- * v4.2.26 outline cache: stadium Path + PathMeasure per
- * (size, inset), one reusable scratch segment path. Before, the
- * charging comet allocated ~128 Path/PathMeasure per frame.
- * Bounded: morph frames churn sizes, so the map clears past 32.
+ * Pill content subtree (v4.2.43): the only place pill width /
+ * width-progress are composition-read, because PillContent and
+ * CapsuleContent take plain Float/layout values. Grow-in and
+ * calibration-glide frames therefore recompose only this small
+ * subtree, never IslandRoot or the expanded stack. Values and
+ * crossfade identity are unchanged from the inline version.
  */
-private class StadiumOutlineCache {
-    private val measures =
-        HashMap<Triple<Float, Float, Float>, PathMeasure>()
-    private val scratch = Path()
-
-    fun measure(size: Size, inset: Float): PathMeasure {
-        val key = Triple(size.width, size.height, inset)
-        measures[key]?.let { return it }
-        if (measures.size >= 32) measures.clear()
-        val m = PathMeasure()
-        m.setPath(stadiumPerimeterPath(size, inset), false)
-        measures[key] = m
-        return m
-    }
-
-    fun segment(m: PathMeasure, from: Float, to: Float): Path {
-        scratch.reset()
-        if (to > from) {
-            m.getSegment(
-                from.coerceAtLeast(0f),
-                to.coerceAtMost(m.length), scratch, true
-            )
+@Composable
+private fun PillContentLayer(
+    shownCard: CardData?,
+    shownCapsule: CapsuleData?,
+    pillWidthState: State<Float>,
+    widthProgress: Animatable<Float, *>,
+    pillHeightDp: Float,
+    pillTopDp: Float,
+    screenWidthDp: Float,
+    alignment: String,
+    cutoutCentreXD: Float?,
+    cutoutRects: List<PillCutoutLogic.RectDp>,
+    horizontalShiftDp: Float,
+    motion: IslandMotion.Tokens
+) {
+    val pillWidth = pillWidthState.value
+    val baseCentreX = IslandGeometry.pillCentreXD(
+        alignment, screenWidthDp, pillWidth, cutoutCentreXD, 0f
+    )
+    val pillLayout = PillCutoutLogic.layout(
+        pillWidthDp = pillWidth,
+        pillHeightDp = pillHeightDp,
+        pillLeftScreenDp = baseCentreX - pillWidth / 2f,
+        pillTopScreenDp = pillTopDp,
+        cutoutsScreenDp = cutoutRects,
+        requestedShiftDp = horizontalShiftDp
+    )
+    when {
+        shownCapsule != null -> AnimatedContent(
+            targetState = shownCapsule,
+            transitionSpec = {
+                fadeIn(motion.crossfade.spec()) togetherWith
+                    fadeOut(motion.crossfade.spec())
+            },
+            // Identity key: capsule->capsule (even same event)
+            // restarts content, arc and bounce.
+            contentKey = {
+                it.event.name + ":" + it.postedAtElapsed
+            },
+            label = "capsuleCrossfade"
+        ) { capsule ->
+            // Content crossfades while the shell bounces /
+            // arc redraws.
+            Box(Modifier.fillMaxSize()) {
+                CapsuleContent(
+                    capsule,
+                    growProgress = widthProgress.value,
+                    layout = pillLayout,
+                    finalWidthDp = StoryGeometry457
+                        .widthDp(screenWidthDp)
+                )
+            }
         }
-        return scratch
+        shownCard != null -> {
+            // Screen Sense dim: fullscreen/game/sensitive.
+            val sense by ScreenSenseHub.applied.collectAsState()
+            val dimmed = Prefs.screenSenseEnabled && Prefs.senseDim &&
+                sense.effects.dim &&
+                !IslandState.state.value.expanded
+            Box(
+                Modifier.fillMaxSize().then(
+                    if (dimmed) Modifier.graphicsLayer(alpha = 0.55f)
+                    else Modifier
+                )
+            ) {
+                PillContent(shownCard, pillLayout)
+            }
+        }
+        else -> Box(Modifier.fillMaxSize())
     }
 }
+
+/** Breeno/Gemini-style edge glow: pink -> orange -> violet
+ *  aurora hugging the screen edges, blooming in then
+ *  dissolving as the Toolbox springs open. Draw-phase only:
+ *  frame clock in a snapshot read inside Canvas. */
+@Composable
+private fun GlowSummon(startAtMs: Long) {
+    var elapsedMs by remember(startAtMs) {
+        mutableLongStateOf(0L)
+    }
+    LaunchedEffect(startAtMs) {
+        val start = withFrameMillis { it }
+        while (elapsedMs < FourFingerLogic.GLOW_TOTAL_MS) {
+            withFrameMillis { elapsedMs = it - start }
+        }
+    }
+    Canvas(Modifier.fillMaxSize()) {
+        val alpha = FourFingerLogic.glowAlpha(elapsedMs)
+        if (alpha <= 0.01f) return@Canvas
+        val w = size.width; val h = size.height
+        val depth = (90f + 70f * alpha).dp.toPx()
+        val pink = Color(0xFFFF4D8D)
+        val orange = Color(0xFFFF8A3D)
+        val violet = Color(0xFF8B5CF6)
+        fun edge(
+            brush: androidx.compose.ui.graphics.Brush,
+            topLeft: Offset,
+            rectSize: androidx.compose.ui.geometry.Size
+        ) = drawRect(brush, topLeft, rectSize)
+        // Left: violet -> pink, fading inward.
+        edge(
+            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                listOf(
+                    violet.copy(alpha = 0.55f * alpha),
+                    pink.copy(alpha = 0.35f * alpha),
+                    Color.Transparent
+                ), startX = 0f, endX = depth
+            ), Offset.Zero,
+            androidx.compose.ui.geometry.Size(depth, h)
+        )
+        // Right: orange -> pink.
+        edge(
+            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                listOf(
+                    Color.Transparent,
+                    pink.copy(alpha = 0.35f * alpha),
+                    orange.copy(alpha = 0.55f * alpha)
+                ), startX = w - depth, endX = w
+            ), Offset(w - depth, 0f),
+            androidx.compose.ui.geometry.Size(depth, h)
+        )
+        // Top: pink crown.
+        edge(
+            androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(
+                    pink.copy(alpha = 0.50f * alpha),
+                    Color.Transparent
+                ), startY = 0f, endY = depth
+            ), Offset.Zero,
+            androidx.compose.ui.geometry.Size(w, depth)
+        )
+        // Bottom: orange floor.
+        edge(
+            androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(
+                    Color.Transparent,
+                    orange.copy(alpha = 0.50f * alpha)
+                ), startY = h - depth, endY = h
+            ), Offset(0f, h - depth),
+            androidx.compose.ui.geometry.Size(w, depth)
+        )
+        // Bright rim line, the Breeno signature.
+        val rim = 3.dp.toPx()
+        val rimBrush =
+            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                listOf(
+                    violet.copy(alpha = alpha),
+                    pink.copy(alpha = alpha),
+                    orange.copy(alpha = alpha)
+                )
+            )
+        drawRect(rimBrush, Offset.Zero,
+            androidx.compose.ui.geometry.Size(w, rim))
+        drawRect(rimBrush, Offset(0f, h - rim),
+            androidx.compose.ui.geometry.Size(w, rim))
+        drawRect(
+            androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(
+                    pink.copy(alpha = alpha),
+                    violet.copy(alpha = alpha)
+                )
+            ), Offset.Zero,
+            androidx.compose.ui.geometry.Size(rim, h)
+        )
+        drawRect(
+            androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(
+                    pink.copy(alpha = alpha),
+                    orange.copy(alpha = alpha)
+                )
+            ), Offset(w - rim, 0f),
+            androidx.compose.ui.geometry.Size(rim, h)
+        )
+    }
+}
+
+
 
 /**
  * Drag-glow state for one expanded card. [centre]/[alpha] are
@@ -2630,22 +5212,13 @@ private class DragGlowState {
  *  expensive card subtree when nothing about it changed. */
 @androidx.compose.runtime.Stable
 private class CardHolder(val card: CardData) {
+    // Full-card equality (v4.2.26 opt Fix 18): the old subset
+    // equals + precedence bug could skip a genuinely changed card
+    // once dedupe made updatedAt stable. Bitmap/PendingIntent
+    // identity semantics are the desired ones here.
     override fun equals(other: Any?): Boolean =
-        other is CardHolder && other.card.id == card.id &&
-            other.card.updatedAt == card.updatedAt &&
-            other.card === card || (other is CardHolder &&
-            other.card.id == card.id &&
-            other.card.updatedAt == card.updatedAt &&
-            other.card.title == card.title &&
-            other.card.subtitle == card.subtitle &&
-            other.card.percent == card.percent &&
-            other.card.isPlaying == card.isPlaying &&
-            other.card.isOn == card.isOn &&
-            other.card.progress == card.progress &&
-            other.card.artBitmap === card.artBitmap &&
-            other.card.iconBitmap === card.iconBitmap)
-    override fun hashCode(): Int =
-        31 * card.id.hashCode() + card.updatedAt.hashCode()
+        other is CardHolder && other.card == card
+    override fun hashCode(): Int = card.hashCode()
 }
 
 @Composable
@@ -2679,11 +5252,14 @@ private fun SwipeDismissCard(
     card: CardData,
     index: Int,
     condensed: Boolean,
-    cardAlpha: Float,
-    risePx: Float,
-    scaleY: Float = 1f,
-    heightFraction: Float = 1f,
+    // Lambda form (v4.2.43): evaluated in graphicsLayer/layout
+    // phase below, never composition-read by the caller stack.
+    cardAlpha: () -> Float,
+    risePx: () -> Float,
+    scaleY: () -> Float = { 1f },
+    heightFraction: () -> Float = { 1f },
     cardWidthDp: Float,
+    motion: IslandMotion.Tokens,
     dragEnabled: Boolean,
     mode: SwipeDismissLogic.DismissMode,
     gesture: CardGestureLogic.Gesture,
@@ -2715,6 +5291,12 @@ private fun SwipeDismissCard(
     val wrapperPos = remember(card.id) {
         object { var value: Offset = Offset.Zero }
     }
+    // One Animatable owns every offset animation (settle,
+    // reveal, dismiss): retargeting it mid-flight carries
+    // velocity instead of the old fresh-Animatable-per-call
+    // pattern, which restarted from zero and could leave two
+    // animators writing offsetPx against each other.
+    val offsetAnim = remember(card.id) { Animatable(0f) }
     val exitAlpha = remember(card.id) { Animatable(1f) }
     val trayFade = remember(card.id) { Animatable(1f) }
     val direct = gesture == CardGestureLogic.Gesture.DIRECT_DISMISS
@@ -2762,6 +5344,7 @@ private fun SwipeDismissCard(
                         when {
                             change.pressed &&
                                 !change.previousPressed -> {
+                                IslandState.notePreviewTouch()
                                 glow.press(change.id, change.position)
                                 if (glow.pointerId == change.id) {
                                     glowActive = true
@@ -2783,10 +5366,15 @@ private fun SwipeDismissCard(
             }
         }
     } else Modifier
+    val glowResolved = rememberAlertColours(
+        AlertColours.groupForCard(card)
+    )
     val glowDraw = Modifier.drawWithContent {
         drawContent()
-        // No glow redraw while swipe-dragging: smoothness first.
-        val fade = if (CardDragState.dragging) 0f else glow.alpha
+        // No glow redraw while swipe-dragging: smoothness
+        // first. Pure black suppresses the glow entirely.
+        val fade = if (CardDragState.dragging ||
+            glowResolved.pureBlack) 0f else glow.alpha
         if (fade > 0.001f) {
             val radiusPx = DragGlowLogic.RADIUS_DP.dp.toPx()
             val clipRadiusPx =
@@ -2800,7 +5388,8 @@ private fun SwipeDismissCard(
                     )
                 )
             }
-            val base = Color(DragGlowLogic.COLOR_ARGB)
+            val base = glowResolved.accent
+                ?: Color(DragGlowLogic.COLOR_ARGB)
             clipPath(clip) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -2818,15 +5407,31 @@ private fun SwipeDismissCard(
         }
     }
 
+    suspend fun animateOffsetTo(
+        targetPx: Float,
+        token: IslandMotion.Spring,
+        initialVelocityPx: Float = 0f
+    ) {
+        // Seed only when idle (drag wrote offsetPx directly);
+        // mid-flight retargets keep the Animatable velocity
+        // unless the gesture supplies a fresher one.
+        if (!offsetAnim.isRunning) offsetAnim.snapTo(offsetPx)
+        offsetAnim.animateTo(
+            targetPx, token.spec(0.5f),
+            initialVelocity = if (initialVelocityPx != 0f) {
+                initialVelocityPx
+            } else {
+                offsetAnim.velocity
+            }
+        ) { offsetPx = value }
+    }
+
     // Reveal closed elsewhere (timeout/tap/scroll/collapse): settle.
     LaunchedEffect(revealOpen) {
         if (!revealOpen && live && phase == SwipePhase.IDLE &&
             offsetPx > 1f
         ) {
-            val anim = Animatable(offsetPx)
-            anim.animateTo(
-                0f, spring(dampingRatio = 0.92f, stiffness = 520f)
-            ) { offsetPx = value }
+            animateOffsetTo(0f, motion.reveal)
         }
     }
     LaunchedEffect(revealOpen, card.extra["sbnKey"], card.extra["liveSession"]) {
@@ -2834,11 +5439,7 @@ private fun SwipeDismissCard(
             if (kotlin.math.abs(offsetPx - revealOffsetPx) > 1f &&
                 phase == SwipePhase.IDLE
             ) {
-                val anim = Animatable(offsetPx)
-                anim.animateTo(
-                    revealOffsetPx,
-                    spring(dampingRatio = 0.92f, stiffness = 520f)
-                ) { offsetPx = value }
+                animateOffsetTo(revealOffsetPx, motion.reveal)
             }
         }
     }
@@ -2847,8 +5448,14 @@ private fun SwipeDismissCard(
         if (notificationCommitted) return
         notificationCommitted = true
         if (live) {
-            // ✕ commit: persist session-hide first, never cancel.
-            LiveHide.commit(card)
+            if (card.type == CardType.COUNTDOWN) {
+                // Countdown dismiss hides pill only; list kept,
+                // persisted, reactivate from toolbox (v4.2.41).
+                CountdownSource.onDismissed(context)
+            } else {
+                // ✕ commit: persist session-hide, never cancel.
+                LiveHide.commit(card)
+            }
         } else {
             val result = GravlNotificationListenerService
                 .dismissNotification(
@@ -2883,25 +5490,12 @@ private fun SwipeDismissCard(
         }
     }
 
-    suspend fun animateOffsetTo(
-        targetPx: Float, durationMs: Int, initialVelocityPx: Float = 0f
-    ) {
-        val anim = Animatable(offsetPx)
-        anim.animateTo(
-            targetPx,
-            if (durationMs <= 0) {
-                spring(dampingRatio = 0.92f, stiffness = 520f)
-            } else {
-                tween(durationMs, easing = FastOutSlowIn)
-            },
-            initialVelocity = initialVelocityPx
-        ) { offsetPx = value }
-    }
-
     fun springBack(velocityPx: Float = 0f) {
         CardDragState.dragging = false
         phase = SwipePhase.IDLE
-        scope.launch { animateOffsetTo(0f, 0, velocityPx) }
+        scope.launch {
+            animateOffsetTo(0f, motion.swipeSettle, velocityPx)
+        }
     }
 
     fun settleReveal(open: Boolean, velocityPx: Float = 0f) {
@@ -2925,13 +5519,23 @@ private fun SwipeDismissCard(
         }
         scope.launch {
             animateOffsetTo(
-                if (open) revealOffsetPx else 0f, 0, velocityPx
+                if (open) revealOffsetPx else 0f,
+                motion.reveal, velocityPx
             )
         }
     }
 
-    fun startDismiss(directionSign: Float, viaFling: Boolean) {
+    fun startDismiss(
+        directionSign: Float, viaFling: Boolean,
+        velocityPx: Float = 0f
+    ) {
         if (phase == SwipePhase.EXITING || phase == SwipePhase.COLLAPSING) return
+        // Swipe-dismissing the card that owns the keyboard:
+        // clean dismiss now, not at dispose after the exit.
+        if (IslandState.state.value.replyCardId == card.id) {
+            OverlayController
+                .requestTextInputDismiss("swipe-dismiss")
+        }
         CardDragState.dragging = false
         phase = SwipePhase.EXITING
         dismissDirection = if (directionSign < 0) "left" else "right"
@@ -2946,9 +5550,7 @@ private fun SwipeDismissCard(
         scope.launch {
             if (live) {
                 // Tray fades in place, then card exits right.
-                trayFade.animateTo(
-                    0f, tween(120, easing = FastOutSlowIn)
-                )
+                trayFade.animateTo(0f, motion.trayFade.spec())
             }
             val exitPx = with(density) {
                 directionSign * (cardWidthDp + 24f).dp.toPx()
@@ -2960,23 +5562,35 @@ private fun SwipeDismissCard(
                     )
                 } else 1f
             )
-            val exitJob = async { animateOffsetTo(exitPx, 200) }
+            // Dismiss exit is a spring carrying the fling
+            // velocity: a hard flick leaves fast, a slow
+            // threshold release glides out, neither restarts
+            // from zero like the old 200ms tween.
+            val exitJob = async {
+                animateOffsetTo(
+                    exitPx, motion.swipeDismiss, velocityPx
+                )
+            }
             launch {
                 exitAlpha.animateTo(
-                    0.25f, tween(200, easing = FastOutSlowIn)
+                    0.25f, motion.dismissFade.spec()
                 )
             }
             if (isLastCard) {
                 exitJob.await()
                 IslandState.setExpanded(false)
-                kotlinx.coroutines.delay(230)
+                kotlinx.coroutines.delay(
+                    motion.dismissSettleDelayMs
+                )
                 commitDismiss()
                 return@launch
             }
-            kotlinx.coroutines.delay(170)
+            kotlinx.coroutines.delay(motion.dismissCollapseDelayMs)
             phase = SwipePhase.COLLAPSING
             val anim = Animatable(1f)
-            anim.animateTo(0f, tween(210, easing = FastOutSlowIn)) {
+            anim.animateTo(
+                0f, motion.collapseHeightFade.spec()
+            ) {
                 collapseFraction = value
             }
             exitJob.await()
@@ -2991,6 +5605,7 @@ private fun SwipeDismissCard(
             awaitPointerEventScope {
                 while (true) {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    IslandState.notePreviewTouch()
                     val downPos = down.position
                     val sliderRect = SliderBoundsRegistry.rect(card.id)
                     val padPx = 12.dp.toPx()
@@ -3077,10 +5692,16 @@ private fun SwipeDismissCard(
                                         when (decision) {
                                             SwipeDismissLogic.Release
                                                 .DISMISS_LEFT ->
-                                                startDismiss(-1f, fling)
+                                                startDismiss(
+                                                    -1f, fling,
+                                                    velocityPx
+                                                )
                                             SwipeDismissLogic.Release
                                                 .DISMISS_RIGHT ->
-                                                startDismiss(1f, fling)
+                                                startDismiss(
+                                                    1f, fling,
+                                                    velocityPx
+                                                )
                                             SwipeDismissLogic.Release
                                                 .SPRING_BACK ->
                                                 springBack(velocityPx)
@@ -3100,6 +5721,13 @@ private fun SwipeDismissCard(
                                 )) {
                                     GestureArbiter.Lock.HORIZONTAL -> {
                                         locked = true
+                                        // Grabbing a settling
+                                        // card takes the offset
+                                        // over; the spring must
+                                        // not fight the finger.
+                                        scope.launch {
+                                            offsetAnim.stop()
+                                        }
                                         phase = SwipePhase.DRAGGING
                                         CardDragState.dragging = true
                                         DiagLog.log(
@@ -3250,7 +5878,7 @@ private fun SwipeDismissCard(
                 // collapseFraction read in layout phase only:
                 // no recomposition per collapse frame.
                 val hPx = (fullHeightDp * collapseFraction *
-                    heightFraction).dp.roundToPx()
+                    heightFraction()).dp.roundToPx()
                 val placeable = measurable.measure(
                     constraints.copy(
                         minHeight = hPx, maxHeight = hPx
@@ -3262,12 +5890,17 @@ private fun SwipeDismissCard(
             }
             .clipToBounds()
             .onGloballyPositioned {
-                wrapperPos.value = it.positionInWindow()
+                // Plain holder (not snapshot state) read only by
+                // the slider-zone pointer check; guard the write
+                // so unchanged layout passes do no work. Audit
+                // note: this was already recomposition-free.
+                val pos = it.positionInWindow()
+                if (wrapperPos.value != pos) wrapperPos.value = pos
             }
             .graphicsLayer {
-                alpha = cardAlpha
-                translationY = risePx
-                this.scaleY = scaleY
+                alpha = cardAlpha()
+                translationY = risePx()
+                this.scaleY = scaleY()
             }
             .then(tapElsewhereModifier)
     ) {
@@ -3472,14 +6105,15 @@ private fun cutoutInfo(view: View, context: Context): CutoutInfo {
         )
     val cutout = insets.displayCutout
     val safeTop = (cutout?.safeInsetTop ?: 0) / density
-    val rects = cutout?.boundingRects
-        ?.filter { !it.isEmpty }
-        ?.map {
-            PillCutoutLogic.RectDp(
-                it.left / density, it.top / density,
-                it.right / density, it.bottom / density
-            )
-        } ?: emptyList()
+    val rects = PillCutoutLogic.topEdgeRects(
+        cutout?.boundingRects
+            ?.filter { !it.isEmpty }
+            ?.map {
+                PillCutoutLogic.RectDp(
+                    it.left / density, it.top / density,
+                    it.right / density, it.bottom / density
+                )
+            } ?: emptyList())
     if (rects.isEmpty()) {
         return CutoutInfo(
             null, null, 0f, safeTop,
@@ -3512,88 +6146,179 @@ private fun statusBarHeightDp(context: Context): Float {
     } else 36f
 }
 
-/** OTP copy (v4.2.26): clipboard only, code never logged. */
-private fun copyOtpIfPresent(context: Context): Boolean {
-    val state = IslandState.state.value
-    if (state.capsule != null || !Prefs.otpCopyEnabled) return false
-    val code = state.currentCard?.extra?.get("otpCode") ?: return false
-    return try {
-        val cm = context.getSystemService(
-            android.content.ClipboardManager::class.java
-        ) ?: return false
-        cm.setPrimaryClip(
-            android.content.ClipData.newPlainText("code", code)
-        )
-        Actions.haptic(context)
-        // Android 13+ shows its own clipboard confirmation.
-        if (Build.VERSION.SDK_INT < 33) {
-            android.widget.Toast.makeText(
-                context, "Copied", android.widget.Toast.LENGTH_SHORT
-            ).show()
-        }
-        DiagLog.log(DiagLog.NOTIF, "otpPill copied len=${code.length}")
-        true
-    } catch (e: Exception) {
-        DiagLog.log(
-            DiagLog.NOTIF,
-            "otpPill copy FAILED ${e.javaClass.simpleName}"
-        )
-        false
-    }
+/** Structure-only pill-tap branch diag (audit item 6):
+ *  branch name, card type, counts — never content or package. */
+private fun pillTapBranchDiag(branch: String, state: IslandUiState) {
+    DiagLog.log(DiagLog.WINDOW,
+        "pillTapDiag onPillTap branch=$branch " +
+            "expanded=${state.expanded} sheet=${state.sheet} " +
+            "cards=${state.cards.size} " +
+            "currentType=${state.currentType} " +
+            "capsule=${state.capsule != null}")
 }
 
 private fun onPillTap(context: Context) {
-    // OTP pill: tap copies instead of expanding.
-    if (copyOtpIfPresent(context)) return
+    // A tap acknowledges a completion chime: cut it now
+    // (no-op when nothing is playing).
+    CompletionSounds.stop()
     val state = IslandState.state.value
     if (state.capsule != null) {
         // Capsule showing: shortcut only, sheet actions suppressed (spec)
         if (Prefs.singleTapEnabled) {
             val action = Prefs.singleTapAction
             val sheetActions = setOf(
+                "toolbox",
                 "volume_card", "brightness_card", "cycle_volume_modes", "toggle_flashlight"
             )
             if (action !in sheetActions) {
+                pillTapBranchDiag("capsule-shortcut", state)
                 Handler(Looper.getMainLooper()).postDelayed(
                     { Actions.run(context, action) }, 90
                 )
             } else {
+                pillTapBranchDiag("capsule-sheet-action-ignored", state)
                 Actions.haptic(context)
             }
         } else {
+            pillTapBranchDiag("capsule-disabled", state)
             Actions.haptic(context) // feedback: ignored by design, not dead
         }
         return
     }
     if (state.cards.isEmpty()) {
+        // v4.2.49 idle pill tap: pet expands its card,
+        // otherwise Toolbox (owner spec).
+        if (Prefs.petEnabled) {
+            pillTapBranchDiag("idle-pet-expand", state)
+            val snap = BatterySnapshot.read(context)
+            val cal = java.util.Calendar.getInstance()
+            IslandState.upsertCard(
+                V449Cards.idleCard(
+                    timeText = IdleLogic.formatTime(
+                        cal.get(java.util.Calendar.HOUR_OF_DAY),
+                        cal.get(java.util.Calendar.MINUTE),
+                        android.text.format.DateFormat
+                            .is24HourFormat(context)),
+                    batteryPct = snap?.first ?: -1,
+                    charging = snap?.second ?: false
+                ),
+                stealIfNew = true
+            )
+            IslandState.setExpanded(true)
+            return
+        }
+        if (Prefs.idlePillEnabled) {
+            pillTapBranchDiag("idle-toolbox", state)
+            Actions.run(context, "toolbox")
+            return
+        }
+        pillTapBranchDiag(
+            if (Prefs.singleTapEnabled) "empty-shortcut" else "empty-noop",
+            state)
         if (Prefs.singleTapEnabled) Actions.run(context, Prefs.singleTapAction)
         return
     }
+    // OTP Deleted · Undo pill: tap restores, never expands.
+    val current = state.currentCard
+    if (current?.type == CardType.OTP &&
+        current.extra["undo"] == "true"
+    ) {
+        pillTapBranchDiag("otp-undo", state)
+        GlimpseHub.undoOtpDismiss(context, current)
+        return
+    }
+    // Completed download: tap opens the file (the completion
+    // notification's contentIntent), like tapping its shade
+    // entry. Island card goes; shade entry is only ever removed
+    // by the app's own auto-cancel flag, never by us. An explicit
+    // per-app "none" tap setting still wins.
+    if (current?.type == CardType.PROGRESS &&
+        current.percent >= 100 &&
+        current.extra["failed"] != "true" &&
+        !current.isPreview &&
+        Prefs.appTapAction(current.packageName) != "none"
+    ) {
+        if (fireContentIntent(context, current, "progress_open_file")) {
+            pillTapBranchDiag("progress-open-file", state)
+            Actions.haptic(context)
+            IslandState.removeCard(current.id)
+            return
+        }
+        // No intent and app won't launch: fall through to expand.
+    }
+    // v4.2.31 per-app tap behaviour.
+    when (Prefs.appTapAction(current?.packageName ?: "")) {
+        "none" -> {
+            pillTapBranchDiag("per-app-none", state)
+            Actions.haptic(context); return
+        }
+        "open" -> {
+            val pkg = current?.packageName ?: ""
+            val intent = if (pkg.isNotBlank()) {
+                context.packageManager.getLaunchIntentForPackage(pkg)
+            } else null
+            var opened = false
+            if (intent != null) {
+                opened = BalLaunch.startActivity(context, intent)
+            }
+            if (!opened && current?.contentIntent != null) {
+                opened = BalLaunch.send(context, current.contentIntent)
+            }
+            if (opened) {
+                pillTapBranchDiag("per-app-open", state)
+                Actions.haptic(context); return
+            }
+        }
+    }
+    pillTapBranchDiag("expand", state)
     IslandState.setExpanded(true)
 }
 
 private fun onPillLongPress(context: Context) {
-    // OTP pill: long-press copies instead of opening the app.
-    if (copyOtpIfPresent(context)) return
     val state = IslandState.state.value
     val current = state.currentCard
     var opened = false
     if (current != null && state.capsule == null) {
         when (current.type) {
-            CardType.MEDIA -> { MediaSource.openApp(context); opened = true }
+            // OTP pill long-press = copy immediately (power path).
+            CardType.OTP -> {
+                if (GlimpseHub.copyOtp(context, current.id)) {
+                    Actions.haptic(context)
+                    return
+                }
+            }
+            CardType.MEDIA -> {
+                // openApp is Unit + seek/debounce-suppressing:
+                // never claim opened=true here. Haptic + return
+                // (no Toolbox over a media open attempt); honest
+                // opened result needs openApp to return Boolean
+                // (media-open workstream).
+                MediaSource.openApp(context)
+                Actions.haptic(context)
+                return
+            }
             else -> {
+                // Completed download: open the file itself, not
+                // just the app (contentIntent first).
+                if (current.type == CardType.PROGRESS &&
+                    current.percent >= 100 &&
+                    current.extra["failed"] != "true" &&
+                    !current.isPreview
+                ) {
+                    opened = fireContentIntent(
+                        context, current, "progress_open_file_lp"
+                    )
+                    if (opened) IslandState.removeCard(current.id)
+                }
                 val pkg = current.packageName
-                if (pkg.isNotBlank()) {
+                if (!opened && pkg.isNotBlank()) {
                     val intent = context.packageManager.getLaunchIntentForPackage(pkg)
                     if (intent != null) {
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        try { context.startActivity(intent); opened = true }
-                        catch (e: Exception) { /* ignore */ }
+                        opened = BalLaunch.startActivity(context, intent)
                     }
                 }
                 if (!opened && current.contentIntent != null) {
-                    try { current.contentIntent.send(); opened = true }
-                    catch (e: Exception) { /* ignore */ }
+                    opened = BalLaunch.send(context, current.contentIntent)
                 }
             }
         }
@@ -3602,9 +6327,20 @@ private fun onPillLongPress(context: Context) {
         Actions.haptic(context)
         return
     }
-    if (Prefs.longPressEnabled) {
-        Actions.run(context, Prefs.longPressAction)
-    } else if (state.cards.isNotEmpty() && state.capsule == null) {
-        IslandState.setExpanded(true)
+    // v4.2.32: Toolbox opens only when it is the selected
+    // long-press action (idle notch/pill); a previously
+    // chosen action runs instead and never opens Toolbox;
+    // long-press disabled opens nothing.
+    when (LongPressLogic.decide(
+        enabled = Prefs.longPressEnabled,
+        action = Prefs.longPressAction,
+        idle = state.cards.isEmpty(),
+        capsule = state.capsule != null
+    )) {
+        LongPressLogic.Outcome.TOOLBOX ->
+            ToolboxHub.open(context)
+        LongPressLogic.Outcome.ACTION ->
+            Actions.run(context, Prefs.longPressAction)
+        LongPressLogic.Outcome.NONE -> Actions.haptic(context)
     }
 }

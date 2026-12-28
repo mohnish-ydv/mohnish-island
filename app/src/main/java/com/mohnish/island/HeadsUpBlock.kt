@@ -27,6 +27,17 @@ import android.widget.Toast
  * correction: simpler reapply wins; per-app Banner-off guidance in
  * Help/Notifications is the fallback). Status names the mechanism
  * and "Blocked" requires readback 0 — never claimed unverified.
+ *
+ * INVARIANT (audited): this is heads-up ONLY. The single system
+ * write in the whole banner path is this one Global key; nothing
+ * here (or elsewhere for banner blocking) cancels notifications,
+ * snoozes them, downgrades channel importance, touches DND/zen
+ * or ringer mode — shade entry and sound stay exactly as the
+ * posting app/system set them. The only cancelNotification call
+ * sites in the app are user-initiated: swipe-dismiss of a
+ * clearable card and OTP delete-after-undo. Keep it that way:
+ * never "fix" a stubborn banner by cancelling or silencing the
+ * notification.
  */
 object HeadsUpBlock {
     const val KEY = "heads_up_notifications_enabled"
@@ -228,26 +239,28 @@ object HeadsUpBlock {
             lastResult = result
             Handler(Looper.getMainLooper()).post {
                 when {
-                    toastOnApply && result == "applied" -> Toast.makeText(
-                        app,
-                        "Android banner blocked — notifications in island only. " +
-                            "Undo in Notifications.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    toastOnApply && result == "applied" ->
+                        ImportantPopupHub.show(
+                            app, "banners_blocked",
+                            "Phone banners blocked",
+                            "Notifications show in the island only. " +
+                                "Undo in Mohnish Island → Notifications.")
                     userInitiated && result == "applied" -> Toast.makeText(
                         app, "Phone banners hidden", Toast.LENGTH_SHORT
                     ).show()
                     userInitiated && result == "restored" -> Toast.makeText(
                         app, "Phone banners back on", Toast.LENGTH_SHORT
                     ).show()
-                    userInitiated && result == "no_mechanism" -> Toast.makeText(
-                        app,
-                        "Needs Shizuku running or the one-time grant below",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    userInitiated && result == "failed" -> Toast.makeText(
-                        app, "Could not change phone banners", Toast.LENGTH_LONG
-                    ).show()
+                    userInitiated && result == "no_mechanism" ->
+                        ImportantPopupHub.show(
+                            app, "banners_no_mechanism",
+                            "One more step needed",
+                            "Start Shizuku, or do the one-time grant below.")
+                    userInitiated && result == "failed" ->
+                        ImportantPopupHub.show(
+                            app, "banners_failed",
+                            "Could not change phone banners",
+                            "Try again.")
                 }
                 onDone?.invoke(status(app))
             }

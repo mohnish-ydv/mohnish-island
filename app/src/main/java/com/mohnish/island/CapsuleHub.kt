@@ -37,6 +37,13 @@ object CapsuleHub {
     private var lastAdaptive = false
     private var lastRotate = false
     private var lastVolumeLogMs = 0L
+    // Volume/ringer/settings observer coalescing: bursts
+    // (our own writes, hardware-key repeats, OEM storms)
+    // collapse to one trailing apply, off-main reads only.
+    private var volumeCoalesce: Runnable? = null
+    private var lastVolumeApplyMs = 0L
+    private var ringerCoalesce: Runnable? = null
+    private var settingsCoalesce: Runnable? = null
     private val handler = Handler(Looper.getMainLooper())
     private var lastWifi: Boolean? = null
     private var lastVpn: Boolean? = null
@@ -63,7 +70,10 @@ object CapsuleHub {
         ) return
         val app = context.applicationContext
         if (!receiverRegistered) {
-        lastRinger = VolumeSource.ringerMode(app)
+        lastRinger = VolumeSource.cachedRinger()
+        VolumeSource.readRingerOffMain(app) { mode, _ ->
+            lastRinger = mode
+        }
         lastNight = isNight(app)
 
         val receiver = capsuleReceiver ?: object : BroadcastReceiver() {
@@ -71,8 +81,16 @@ object CapsuleHub {
                 safeCallback("capsuleReceiver") { onReceiveInner(c, intent) }
             private fun onReceiveInner(c: Context, intent: Intent) {
                 when (intent.action) {
-                    Intent.ACTION_USER_PRESENT ->
+                    Intent.ACTION_USER_PRESENT -> {
+                        PetEventHub.post(
+                            if (PetEventLogic.dayEvent(
+                                    java.util.Calendar.getInstance()
+                                        .get(java.util.Calendar.HOUR_OF_DAY)
+                                ) == PetEvent.MORNING
+                            ) PetEvent.MORNING else PetEvent.UNLOCK
+                        )
                         fire(CapsuleEvent.DEVICE_UNLOCKED, "Unlocked")
+                    }
                     Intent.ACTION_AIRPLANE_MODE_CHANGED -> {
                         val on = intent.getBooleanExtra("state", false)
                         fire(
@@ -81,26 +99,82 @@ object CapsuleHub {
                         )
                     }
                     AudioManager.RINGER_MODE_CHANGED_ACTION -> {
-                        val mode = VolumeSource.ringerMode(app)
-                        if (mode != lastRinger && lastRinger != -1) {
-                            DiagLog.log(
-                                DiagLog.SOURCE,
-                                "ringer $lastRinger->$mode -> capsule"
-                            )
-                            val (event, label) = when (mode) {
-                                AudioManager.RINGER_MODE_SILENT ->
-                                    CapsuleEvent.SOUND_PROFILE_SILENT to "Silent"
-                                AudioManager.RINGER_MODE_VIBRATE ->
-                                    CapsuleEvent.SOUND_PROFILE_VIBRATE to "Vibrate"
-                                else -> CapsuleEvent.SOUND_PROFILE_SOUND to "Sound"
-                            }
-                            fire(event, label)
-                            // Keep volume card in sync if open
-                            if (IslandState.state.value.sheet == CardType.VOLUME) {
-                                IslandState.upsertCard(VolumeSource.card(app))
+                        // Coalesce bursts; read the real mode
+                        // off-main (no AudioManager IPC in the
+                        // receiver), suppress our own sheet
+                        // writes from capsule feedback.
+                        ringerCoalesce?.let {
+                            handler.removeCallbacks(it)
+                        }
+                        val runnable = Runnable {
+                            ringerCoalesce = null
+                            VolumeSource.readRingerOffMain(app) {
+                                    mode, selfFromSheet ->
+                                if (mode != lastRinger &&
+                                    lastRinger != -1
+                                ) {
+                                    val sheetOpen =
+                                        IslandState.state.value.sheet ==
+                                            CardType.VOLUME
+                                    when {
+                                        sheetOpen -> {
+                                            DiagLog.log(
+                                                DiagLog.SOURCE,
+                                                "ringer $lastRinger->$mode" +
+                                                    " sheet open -> sync," +
+                                                    " no capsule"
+                                            )
+                                            IslandState.upsertCard(
+                                                VolumeSource.card(app)
+                                            )
+                                            VolumeSource.pokeAutoHide()
+                                        }
+                                        selfFromSheet -> {
+                                            // Our own Mute/Ring tap
+                                            // after the sheet
+                                            // closed: no capsule
+                                            // echo.
+                                            DiagLog.log(
+                                                DiagLog.SOURCE,
+                                                "ringer $lastRinger->$mode" +
+                                                    " self -> suppress"
+                                            )
+                                        }
+                                        else -> {
+                                            DiagLog.log(
+                                                DiagLog.SOURCE,
+                                                "ringer $lastRinger->$mode" +
+                                                    " -> capsule"
+                                            )
+                                            val (event, label) =
+                                                when (mode) {
+                                                    AudioManager
+                                                        .RINGER_MODE_SILENT ->
+                                                        CapsuleEvent
+                                                            .SOUND_PROFILE_SILENT to
+                                                            "Silent"
+                                                    AudioManager
+                                                        .RINGER_MODE_VIBRATE ->
+                                                        CapsuleEvent
+                                                            .SOUND_PROFILE_VIBRATE to
+                                                            "Vibrate"
+                                                    else ->
+                                                        CapsuleEvent
+                                                            .SOUND_PROFILE_SOUND to
+                                                            "Sound"
+                                                }
+                                            fire(event, label)
+                                        }
+                                    }
+                                }
+                                lastRinger = mode
                             }
                         }
-                        lastRinger = mode
+                        ringerCoalesce = runnable
+                        handler.postDelayed(
+                            runnable,
+                            VolumeLogic.OBSERVER_COALESCE_MS
+                        )
                     }
                     UsbManager.ACTION_USB_DEVICE_ATTACHED ->
                         fire(CapsuleEvent.USB_MOUNTED, "USB Connected")
@@ -233,21 +307,78 @@ object CapsuleHub {
                         }
                     }
                     "android.media.VOLUME_CHANGED_ACTION" -> {
-                        val sheetOpen =
-                            IslandState.state.value.sheet == CardType.VOLUME
-                        val now = System.currentTimeMillis()
-                        if (now - lastVolumeLogMs > 2000) {
-                            lastVolumeLogMs = now
-                            DiagLog.log(
-                                DiagLog.SOURCE,
-                                "volume changed pct=${VolumeSource.percent(app)} " +
-                                    "sheetOpen=$sheetOpen" +
-                                    if (sheetOpen) " -> refresh card"
-                                    else " -> no pill (by design)"
-                            )
-                        }
-                        if (sheetOpen) {
-                            IslandState.upsertCard(VolumeSource.card(app))
+                        // Only the music stream drives the
+                        // sheet; ring/alarm broadcasts are
+                        // pure churn here.
+                        val streamType = intent.getIntExtra(
+                            "android.media.EXTRA_VOLUME_STREAM_TYPE",
+                            AudioManager.STREAM_MUSIC
+                        )
+                        if (streamType == AudioManager.STREAM_MUSIC) {
+                            val step = intent.getIntExtra(
+                                "android.media.EXTRA_VOLUME_STREAM_VALUE",
+                                Int.MIN_VALUE
+                            ).takeIf { it != Int.MIN_VALUE }
+                            val now = System.currentTimeMillis()
+                            val decision = VolumeLogic
+                                .observerDecision(
+                                    isSelf = VolumeSource
+                                        .isSelfVolumeBroadcast(step),
+                                    nowMs = now,
+                                    lastApplyMs = lastVolumeApplyMs
+                                )
+                            if (decision != VolumeLogic
+                                    .ObserverDecision.SUPPRESS_SELF
+                            ) {
+                                // External change: one trailing
+                                // coalesced apply per burst,
+                                // read off-main, never per
+                                // broadcast on this thread.
+                                volumeCoalesce?.let {
+                                    handler.removeCallbacks(it)
+                                }
+                                val runnable = Runnable {
+                                    volumeCoalesce = null
+                                    lastVolumeApplyMs =
+                                        System.currentTimeMillis()
+                                    val sheetOpen =
+                                        IslandState.state.value
+                                            .sheet == CardType.VOLUME
+                                    if (now - lastVolumeLogMs > 2000) {
+                                        lastVolumeLogMs = now
+                                        DiagLog.log(
+                                            DiagLog.SOURCE,
+                                            "volume changed external" +
+                                                " sheetOpen=$sheetOpen"
+                                        )
+                                    }
+                                    if (sheetOpen) {
+                                        VolumeSource.pokeAutoHide()
+                                        if (!VolumeSource
+                                                .isInteracting()
+                                        ) {
+                                            VolumeSource.refreshAsync(
+                                                app,
+                                                reconcileSheet = true,
+                                                force = true
+                                            )
+                                        }
+                                    } else {
+                                        // Keep the open-cache
+                                        // fresh; no pill by design.
+                                        VolumeSource.refreshAsync(app)
+                                    }
+                                }
+                                volumeCoalesce = runnable
+                                handler.postDelayed(
+                                    runnable,
+                                    if (decision == VolumeLogic
+                                            .ObserverDecision.APPLY
+                                    ) 0L
+                                    else VolumeLogic
+                                        .OBSERVER_COALESCE_MS
+                                )
+                            }
                         }
                     }
                 }
@@ -384,37 +515,75 @@ object CapsuleHub {
         // Settings observers: adaptive brightness + auto-rotate
         if (!adaptiveObserverRegistered || !rotateObserverRegistered) {
         if (!adaptiveObserverRegistered && !rotateObserverRegistered) {
-            lastAdaptive = BrightnessSource.adaptive(app)
+            lastAdaptive = BrightnessSource.cachedAdaptive()
+            BrightnessSource.refreshAdaptiveOffMain(app) { ad, _ ->
+                lastAdaptive = ad
+            }
             lastRotate = autoRotate(app)
         }
         val observer = settingsObserver ?: object : ContentObserver(handler) {
             override fun onChange(selfChange: Boolean) =
                 safeCallback("settingsObserver") { onChangeInner(selfChange) }
             private fun onChangeInner(selfChange: Boolean) {
-                val ad = BrightnessSource.adaptive(app)
-                if (ad != lastAdaptive) {
-                    lastAdaptive = ad
-                    DiagLog.log(
-                        DiagLog.SOURCE,
-                        "adaptive brightness ${if (ad) "on" else "off"} -> capsule"
-                    )
-                    fire(
-                        if (ad) CapsuleEvent.ADAPTIVE_BRIGHTNESS_ENABLED
-                        else CapsuleEvent.ADAPTIVE_BRIGHTNESS_DISABLED,
-                        if (ad) "Adaptive Brightness On" else "Adaptive Brightness Off"
-                    )
-                    if (IslandState.state.value.sheet == CardType.BRIGHTNESS) {
-                        IslandState.upsertCard(BrightnessSource.card(app))
+                // Coalesce observer bursts (our own writes
+                // included); adaptive truth read off-main.
+                settingsCoalesce?.let {
+                    handler.removeCallbacks(it)
+                }
+                val runnable = Runnable {
+                    settingsCoalesce = null
+                    BrightnessSource.refreshAdaptiveOffMain(app) {
+                            ad, isSelf ->
+                        if (ad != lastAdaptive) {
+                            lastAdaptive = ad
+                            if (isSelf) {
+                                // Our own Auto toggle echoing:
+                                // sync the sheet, no capsule.
+                                DiagLog.log(
+                                    DiagLog.SOURCE,
+                                    "adaptive brightness self ->" +
+                                        " suppress capsule"
+                                )
+                            } else {
+                                DiagLog.log(
+                                    DiagLog.SOURCE,
+                                    "adaptive brightness " +
+                                        (if (ad) "on" else "off") +
+                                        " -> capsule"
+                                )
+                                fire(
+                                    if (ad) CapsuleEvent
+                                        .ADAPTIVE_BRIGHTNESS_ENABLED
+                                    else CapsuleEvent
+                                        .ADAPTIVE_BRIGHTNESS_DISABLED,
+                                    if (ad) "Adaptive Brightness On"
+                                    else "Adaptive Brightness Off"
+                                )
+                            }
+                            if (IslandState.state.value.sheet ==
+                                CardType.BRIGHTNESS
+                            ) {
+                                IslandState.upsertCard(
+                                    BrightnessSource.card(app)
+                                )
+                            }
+                        }
+                    }
+                    val rot = autoRotate(app)
+                    if (rot != lastRotate) {
+                        lastRotate = rot
+                        fire(
+                            if (rot) CapsuleEvent.AUTO_ROTATE_ENABLED
+                            else CapsuleEvent.AUTO_ROTATE_DISABLED,
+                            if (rot) "Auto-rotate On"
+                            else "Auto-rotate Off"
+                        )
                     }
                 }
-                val rot = autoRotate(app)
-                if (rot != lastRotate) {
-                    lastRotate = rot
-                    fire(
-                        if (rot) CapsuleEvent.AUTO_ROTATE_ENABLED else CapsuleEvent.AUTO_ROTATE_DISABLED,
-                        if (rot) "Auto-rotate On" else "Auto-rotate Off"
-                    )
-                }
+                settingsCoalesce = runnable
+                handler.postDelayed(
+                    runnable, VolumeLogic.OBSERVER_COALESCE_MS
+                )
             }
         }.also { settingsObserver = it }
         if (!adaptiveObserverRegistered) try {
@@ -598,6 +767,9 @@ object CapsuleHub {
                     "kind=$mergedKind name=${name != null} " +
                     "battery=${battery != null}"
             )
+            // Pet wears the device on the capsule mark slot, or
+            // bounces later in idle when buds %/name owns it.
+            if (connected) PetBondStore.defer(PetReaction.WORKER)
             if (BtClassifier.isAudio(mergedKind)) {
                 fire(
                     if (connected) CapsuleEvent.HEADPHONES_CONNECTED
@@ -624,6 +796,23 @@ object CapsuleHub {
                 event, text,
                 batteryPercent = BudsLogic.validBattery(batteryPercent),
                 btKind = btKind
+            )
+        )
+    }
+
+    /** Quick-alert test preview: every story reachable even
+     *  when its row is off (master switch still gates). */
+    fun firePreview(
+        event: CapsuleEvent, text: String,
+        batteryPercent: Int? = null,
+        btKind: BtKind? = null
+    ) {
+        IslandState.showCapsule(
+            CapsuleData(
+                event, text,
+                batteryPercent = BudsLogic.validBattery(batteryPercent),
+                btKind = btKind,
+                isPreview = true
             )
         )
     }
